@@ -5,14 +5,19 @@ import {
   CatalogoAdminRepositorio,
   CaminhoMidiaDoLugar,
   CategoriaAdmin,
+  CidadeAdmin,
   CidadeResumoAdmin,
   EnderecoEntrada,
   FalhaCatalogo,
   HorarioEntrada,
   IdiomaCatalogo,
   LugarAdmin,
+  LugarRelevanteAdmin,
   LugarResumo,
+  PaginaDeCidades,
   PaginaDeLugares,
+  PaginaDePaises,
+  PaisAdmin,
   PrecoEntrada,
   ReferenciaEntrada,
   SalvarCategoria,
@@ -91,6 +96,288 @@ export class CatalogoAdminPgRepositorio implements CatalogoAdminRepositorio {
       [texto, comoBusca(texto)],
     );
     return linhas.map((linha) => ({ id: linha.id, name: linha.name, countryName: linha.country_name }));
+  }
+
+  async listarPaises(texto: string, page: number, pageSize: number): Promise<PaginaDePaises> {
+    const offset = (page - 1) * pageSize;
+    const [contagem] = await this.dados.query<{ total: string }[]>(
+      `SELECT COUNT(*)::int AS total FROM geography.countries
+       WHERE ($1::text = '' OR name ILIKE $2 ESCAPE '\\' OR COALESCE(iso2,'') ILIKE $2 ESCAPE '\\')`,
+      [texto, comoBusca(texto)],
+    );
+    const linhas = await this.dados.query<
+      {
+        id: string;
+        name: string;
+        iso2: string | null;
+        iso3: string | null;
+        cities_count: string;
+        cover_storage_key: string | null;
+        is_popular: boolean;
+        popular_sort: number;
+      }[]
+    >(
+      `SELECT p.id, p.name, p.iso2, p.iso3, p.cover_storage_key, p.is_popular, p.popular_sort,
+              (SELECT COUNT(*)::int FROM geography.cities c WHERE c.country_id = p.id) AS cities_count
+       FROM geography.countries p
+       WHERE ($1::text = '' OR p.name ILIKE $2 ESCAPE '\\' OR COALESCE(p.iso2,'') ILIKE $2 ESCAPE '\\')
+       ORDER BY p.is_popular DESC, p.popular_sort ASC, p.name, p.id
+       LIMIT $3 OFFSET $4`,
+      [texto, comoBusca(texto), pageSize, offset],
+    );
+    return {
+      items: linhas.map((l) => ({
+        id: l.id,
+        name: l.name,
+        iso2: l.iso2,
+        iso3: l.iso3,
+        citiesCount: Number(l.cities_count),
+        coverStorageKey: l.cover_storage_key,
+        isPopular: Boolean(l.is_popular),
+        popularSort: Number(l.popular_sort ?? 0),
+      })),
+      total: Number(contagem?.total ?? 0),
+      page,
+      pageSize,
+    };
+  }
+
+  async salvarPais(
+    id: string | null,
+    entrada: {
+      name: string;
+      iso2: string | null;
+      iso3: string | null;
+      isPopular?: boolean;
+      popularSort?: number;
+      coverStorageKey?: string | null;
+    },
+  ): Promise<PaisAdmin | FalhaCatalogo> {
+    const nome = entrada.name.trim();
+    if (!nome) return 'invalido';
+    const iso2 = entrada.iso2?.trim().toUpperCase() || null;
+    const iso3 = entrada.iso3?.trim().toUpperCase() || null;
+    const isPopular = entrada.isPopular ?? false;
+    const popularSort = entrada.popularSort ?? 0;
+    try {
+      if (id) {
+        const linhas = await this.dados.query<{ id: string }[]>(
+          `UPDATE geography.countries
+           SET name = $2, iso2 = $3, iso3 = $4, is_popular = $5, popular_sort = $6
+           WHERE id = $1 RETURNING id`,
+          [id, nome, iso2, iso3, isPopular, popularSort],
+        );
+        if (!linhas[0]) return 'ausente';
+        if (entrada.coverStorageKey !== undefined) {
+          await this.dados.query(`UPDATE geography.countries SET cover_storage_key = $2 WHERE id = $1`, [
+            id,
+            entrada.coverStorageKey,
+          ]);
+        }
+      } else {
+        await this.dados.query(
+          `INSERT INTO geography.countries (name, iso2, iso3, is_popular, popular_sort)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [nome, iso2, iso3, isPopular, popularSort],
+        );
+      }
+    } catch {
+      return 'slug';
+    }
+    const pagina = await this.listarPaises(nome, 1, 1);
+    return pagina.items[0] ?? 'ausente';
+  }
+
+  async definirCapaPais(id: string, chave: string): Promise<PaisAdmin | 'ausente'> {
+    const linhas = await this.dados.query<{ id: string }[]>(
+      `UPDATE geography.countries SET cover_storage_key = $2 WHERE id = $1 RETURNING id`,
+      [id, chave],
+    );
+    if (!linhas[0]) return 'ausente';
+    return (await this.obterPais(id)) ?? 'ausente';
+  }
+
+  async listarCidadesAdmin(
+    texto: string,
+    countryId: string | null,
+    page: number,
+    pageSize: number,
+  ): Promise<PaginaDeCidades> {
+    const offset = (page - 1) * pageSize;
+    const [contagem] = await this.dados.query<{ total: string }[]>(
+      `SELECT COUNT(*)::int AS total
+       FROM geography.cities c
+       LEFT JOIN geography.countries p ON p.id = c.country_id
+       WHERE ($1::text = '' OR c.name ILIKE $2 ESCAPE '\\' OR p.name ILIKE $2 ESCAPE '\\')
+         AND ($3::uuid IS NULL OR c.country_id = $3)`,
+      [texto, comoBusca(texto), countryId],
+    );
+    const linhas = await this.dados.query<
+      {
+        id: string;
+        name: string;
+        country_id: string;
+        country_name: string | null;
+        latitude: string | null;
+        longitude: string | null;
+        cover_storage_key: string | null;
+        is_popular: boolean;
+        popular_sort: number;
+      }[]
+    >(
+      `SELECT c.id, c.name, c.country_id, p.name AS country_name, c.latitude, c.longitude,
+              c.cover_storage_key, c.is_popular, c.popular_sort
+       FROM geography.cities c
+       LEFT JOIN geography.countries p ON p.id = c.country_id
+       WHERE ($1::text = '' OR c.name ILIKE $2 ESCAPE '\\' OR p.name ILIKE $2 ESCAPE '\\')
+         AND ($3::uuid IS NULL OR c.country_id = $3)
+       ORDER BY c.name ASC, c.id
+       LIMIT $4 OFFSET $5`,
+      [texto, comoBusca(texto), countryId, pageSize, offset],
+    );
+    return {
+      items: linhas.map((l) => ({
+        id: l.id,
+        name: l.name,
+        countryId: l.country_id,
+        countryName: l.country_name,
+        latitude: l.latitude === null ? null : Number(l.latitude),
+        longitude: l.longitude === null ? null : Number(l.longitude),
+        coverStorageKey: l.cover_storage_key,
+        isPopular: Boolean(l.is_popular),
+        popularSort: Number(l.popular_sort ?? 0),
+      })),
+      total: Number(contagem?.total ?? 0),
+      page,
+      pageSize,
+    };
+  }
+
+  async salvarCidade(
+    id: string | null,
+    entrada: {
+      name: string;
+      countryId: string;
+      latitude: number | null;
+      longitude: number | null;
+      isPopular?: boolean;
+      popularSort?: number;
+      coverStorageKey?: string | null;
+    },
+  ): Promise<CidadeAdmin | FalhaCatalogo> {
+    const nome = entrada.name.trim();
+    if (!nome || !entrada.countryId) return 'invalido';
+    const pais = await this.dados.query<{ id: string }[]>(`SELECT id FROM geography.countries WHERE id = $1`, [
+      entrada.countryId,
+    ]);
+    if (!pais[0]) return 'cidade';
+    const isPopular = entrada.isPopular ?? false;
+    const popularSort = entrada.popularSort ?? 0;
+    try {
+      if (id) {
+        const linhas = await this.dados.query<{ id: string }[]>(
+          `UPDATE geography.cities
+           SET name = $2, country_id = $3, latitude = $4, longitude = $5,
+               is_popular = $6, popular_sort = $7
+           WHERE id = $1 RETURNING id`,
+          [id, nome, entrada.countryId, entrada.latitude, entrada.longitude, isPopular, popularSort],
+        );
+        if (!linhas[0]) return 'ausente';
+        if (entrada.coverStorageKey !== undefined) {
+          await this.dados.query(`UPDATE geography.cities SET cover_storage_key = $2 WHERE id = $1`, [
+            id,
+            entrada.coverStorageKey,
+          ]);
+        }
+      } else {
+        await this.dados.query(
+          `INSERT INTO geography.cities (country_id, name, latitude, longitude, is_popular, popular_sort)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [entrada.countryId, nome, entrada.latitude, entrada.longitude, isPopular, popularSort],
+        );
+      }
+    } catch {
+      return 'invalido';
+    }
+    const pagina = await this.listarCidadesAdmin(nome, entrada.countryId, 1, 1);
+    return pagina.items[0] ?? 'ausente';
+  }
+
+  async definirCapaCidade(id: string, chave: string): Promise<CidadeAdmin | 'ausente'> {
+    const linhas = await this.dados.query<{ id: string; country_id: string; name: string }[]>(
+      `UPDATE geography.cities SET cover_storage_key = $2 WHERE id = $1 RETURNING id, country_id, name`,
+      [id, chave],
+    );
+    if (!linhas[0]) return 'ausente';
+    return (await this.obterCidade(id)) ?? 'ausente';
+  }
+
+  async obterPais(id: string): Promise<PaisAdmin | null> {
+    const linhas = await this.dados.query<
+      {
+        id: string;
+        name: string;
+        iso2: string | null;
+        iso3: string | null;
+        cities_count: string;
+        cover_storage_key: string | null;
+        is_popular: boolean;
+        popular_sort: number;
+      }[]
+    >(
+      `SELECT p.id, p.name, p.iso2, p.iso3, p.cover_storage_key, p.is_popular, p.popular_sort,
+              (SELECT COUNT(*)::int FROM geography.cities c WHERE c.country_id = p.id) AS cities_count
+       FROM geography.countries p WHERE p.id = $1`,
+      [id],
+    );
+    const l = linhas[0];
+    if (!l) return null;
+    return {
+      id: l.id,
+      name: l.name,
+      iso2: l.iso2,
+      iso3: l.iso3,
+      citiesCount: Number(l.cities_count),
+      coverStorageKey: l.cover_storage_key,
+      isPopular: Boolean(l.is_popular),
+      popularSort: Number(l.popular_sort ?? 0),
+    };
+  }
+
+  async obterCidade(id: string): Promise<CidadeAdmin | null> {
+    const linhas = await this.dados.query<
+      {
+        id: string;
+        name: string;
+        country_id: string;
+        country_name: string | null;
+        latitude: string | null;
+        longitude: string | null;
+        cover_storage_key: string | null;
+        is_popular: boolean;
+        popular_sort: number;
+      }[]
+    >(
+      `SELECT c.id, c.name, c.country_id, p.name AS country_name, c.latitude, c.longitude,
+              c.cover_storage_key, c.is_popular, c.popular_sort
+       FROM geography.cities c
+       LEFT JOIN geography.countries p ON p.id = c.country_id
+       WHERE c.id = $1`,
+      [id],
+    );
+    const l = linhas[0];
+    if (!l) return null;
+    return {
+      id: l.id,
+      name: l.name,
+      countryId: l.country_id,
+      countryName: l.country_name,
+      latitude: l.latitude === null ? null : Number(l.latitude),
+      longitude: l.longitude === null ? null : Number(l.longitude),
+      coverStorageKey: l.cover_storage_key,
+      isPopular: Boolean(l.is_popular),
+      popularSort: Number(l.popular_sort ?? 0),
+    };
   }
 
   async ficha(id: string): Promise<LugarAdmin | null> {
@@ -433,6 +720,71 @@ export class CatalogoAdminPgRepositorio implements CatalogoAdminRepositorio {
            updated_at = now()`,
       [ids],
     );
+  }
+
+  async listarRelevantes(): Promise<LugarRelevanteAdmin[]> {
+    const linhas = await this.dados.query<
+      {
+        place_id: string;
+        name: string;
+        city_name: string | null;
+        status: StatusLugar;
+        sort_order: number;
+        total_reviews: string;
+      }[]
+    >(
+      `SELECT rp.place_id, p.name, c.name AS city_name, p.status::text AS status,
+              rp.sort_order, COALESCE(rs.total_reviews, 0)::text AS total_reviews
+       FROM catalog.relevant_places rp
+       JOIN catalog.places p ON p.id = rp.place_id
+       LEFT JOIN geography.cities c ON c.id = p.city_id
+       LEFT JOIN catalog.place_ratings_summary rs ON rs.place_id = p.id
+       ORDER BY rp.sort_order ASC, p.name ASC`,
+    );
+    return linhas.map((l) => ({
+      placeId: l.place_id,
+      name: l.name,
+      cityName: l.city_name,
+      status: l.status,
+      sortOrder: Number(l.sort_order),
+      totalReviews: Number(l.total_reviews),
+    }));
+  }
+
+  async adicionarRelevante(placeId: string, sortOrder?: number): Promise<LugarRelevanteAdmin | 'ausente' | 'duplicado'> {
+    const existe = await this.dados.query<{ id: string }[]>(
+      `SELECT id FROM catalog.places WHERE id = $1`,
+      [placeId],
+    );
+    if (!existe[0]) return 'ausente';
+    const ordem =
+      sortOrder ??
+      Number(
+        (
+          await this.dados.query<{ n: string }[]>(
+            `SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM catalog.relevant_places`,
+          )
+        )[0]?.n ?? 1,
+      );
+    try {
+      await this.dados.query(
+        `INSERT INTO catalog.relevant_places (place_id, sort_order) VALUES ($1, $2)`,
+        [placeId, ordem],
+      );
+    } catch (erro) {
+      if (falhaDe(erro) === 'slug') return 'duplicado';
+      throw erro;
+    }
+    const lista = await this.listarRelevantes();
+    return lista.find((item) => item.placeId === placeId) ?? 'ausente';
+  }
+
+  async removerRelevante(placeId: string): Promise<'ok' | 'ausente'> {
+    const linhas = await this.dados.query<{ place_id: string }[]>(
+      `DELETE FROM catalog.relevant_places WHERE place_id = $1 RETURNING place_id`,
+      [placeId],
+    );
+    return linhas[0] ? 'ok' : 'ausente';
   }
 }
 

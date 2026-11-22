@@ -12,9 +12,12 @@ export function prepararAplicacao(app: INestApplication): void {
     defaultVersion: VERSAO_API,
   });
 
-  const ambiente = process.env.NODE_ENV ?? 'development';
-  if (ambiente === 'development' || ambiente === 'test') {
-    app.enableCors({ origin: process.env.PANEL_ORIGIN ?? 'http://127.0.0.1:4200' });
+  const origins = origensCors();
+  if (origins === true || origins.length > 0) {
+    app.enableCors({
+      origin: origins === true ? true : origins.length === 1 ? origins[0] : origins,
+      credentials: true,
+    });
   }
 
   app.useGlobalPipes(
@@ -25,4 +28,37 @@ export function prepararAplicacao(app: INestApplication): void {
       transformOptions: { enableImplicitConversion: true },
     }),
   );
+}
+
+/**
+ * Preferência: `CORS_ALLOWED_ORIGINS` (vírgula).
+ * Fallback legado: `PANEL_ORIGIN`.
+ * `*` libera qualquer origem (útil no ambiente de teste / celular).
+ * Em development/test sem config: libera origens locais comuns (painel, Flutter web).
+ */
+function origensCors(): string[] | true {
+  const bruto = (process.env.CORS_ALLOWED_ORIGINS ?? process.env.PANEL_ORIGIN ?? '').trim();
+  if (bruto === '*' || bruto.toLowerCase() === 'true') {
+    return true;
+  }
+  if (bruto) {
+    return bruto
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter((origin) => origin.length > 0);
+  }
+
+  const ambiente = process.env.NODE_ENV ?? 'development';
+  if (ambiente === 'development' || ambiente === 'test') {
+    return [
+      'http://127.0.0.1:4200',
+      'http://localhost:4200',
+      'http://127.0.0.1:8080',
+      'http://localhost:8080',
+      'http://127.0.0.1:5173',
+      'http://localhost:5173',
+    ];
+  }
+
+  return [];
 }

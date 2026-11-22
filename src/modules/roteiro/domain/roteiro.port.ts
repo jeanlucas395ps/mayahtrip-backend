@@ -2,6 +2,7 @@ export const ROTEIRO = Symbol('ROTEIRO');
 
 export interface ParadaLida {
   id: string;
+  placeId: string | null;
   title: string | null;
   sortOrder: number;
   startTime: string | null;
@@ -44,6 +45,7 @@ export interface ParadaNova {
   sortOrder: number;
   startTime?: string;
   durationMinutes?: number;
+  placeId?: string;
 }
 
 export interface DeslocamentoNovo {
@@ -72,6 +74,13 @@ export interface RoteiroRepositorio {
   criarParada(userId: string, viagemId: string, diaId: string, parada: ParadaNova): Promise<RoteiroLido | FalhaRoteiro>;
   criarDeslocamento(userId: string, viagemId: string, diaId: string, deslocamento: DeslocamentoNovo): Promise<RoteiroLido | FalhaRoteiro>;
   marcarFeito(userId: string, viagemId: string, paradaId: string, feito: boolean): Promise<RoteiroLido | FalhaRoteiro>;
+  removerParada(userId: string, viagemId: string, paradaId: string): Promise<RoteiroLido | FalhaRoteiro>;
+  reordenarParadas(
+    userId: string,
+    viagemId: string,
+    diaId: string,
+    stopIds: string[],
+  ): Promise<RoteiroLido | FalhaRoteiro>;
   gerar(userId: string, viagemId: string, pedido: PedidoDeGeracao, chave?: string | null): Promise<GeracaoLida | FalhaRoteiro>;
   otimizar(userId: string, viagemId: string): Promise<RoteiroLido | FalhaRoteiro>;
 }

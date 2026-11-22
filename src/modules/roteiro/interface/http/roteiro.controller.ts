@@ -1,9 +1,9 @@
-import { Body, Controller, Delete, Get, Headers, HttpCode, HttpException, HttpStatus, Inject, Param, Post, Req, UseGuards, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, HttpCode, HttpException, HttpStatus, Inject, Param, Patch, Post, Req, UseGuards, ValidationPipe } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface/http/guards/access-token.guard';
 import { RoteiroUseCase } from '../../application/roteiro.use-case';
 import { FalhaRoteiro, GeracaoLida, RoteiroLido } from '../../domain/roteiro.port';
-import { DeslocamentoDto, DiaDto, GerarDto, ParadaDto } from './dto/roteiro.dto';
+import { DeslocamentoDto, DiaDto, GerarDto, ParadaDto, ReordenarParadasDto } from './dto/roteiro.dto';
 
 @ApiTags('trips')
 @Controller('trips/:id/itinerary')
@@ -70,6 +70,21 @@ export class RoteiroController {
   @Delete('stops/:stopId/done')
   async desfazer(@Req() request: RequestComConta, @Param('id') id: string, @Param('stopId') stopId: string): Promise<RoteiroLido> {
     return responder(this.roteiros.marcarFeito(request.contaId, id, stopId, false));
+  }
+
+  @Delete('stops/:stopId')
+  async removerParada(@Req() request: RequestComConta, @Param('id') id: string, @Param('stopId') stopId: string): Promise<RoteiroLido> {
+    return responder(this.roteiros.removerParada(request.contaId, id, stopId));
+  }
+
+  @Patch('days/:dayId/stops/order')
+  async reordenar(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Param('dayId') dayId: string,
+    @Body(corpo(ReordenarParadasDto)) dto: ReordenarParadasDto,
+  ): Promise<RoteiroLido> {
+    return responder(this.roteiros.reordenarParadas(request.contaId, id, dayId, dto.stopIds));
   }
 }
 

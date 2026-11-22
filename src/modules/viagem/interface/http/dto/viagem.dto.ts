@@ -54,6 +54,32 @@ export class DestinoDto {
   customName?: string | null;
 }
 
+export class AtualizarViagemDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  title?: string | null;
+
+  @IsOptional()
+  @Matches(DATA)
+  startDate?: string | null;
+
+  @IsOptional()
+  @Matches(DATA)
+  endDate?: string | null;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  durationDays?: number | null;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => DestinoDto)
+  destinations?: DestinoDto[];
+}
+
 export class CriarViagemDto {
   @IsOptional()
   @IsString()

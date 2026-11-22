@@ -7,10 +7,15 @@ import {
   CATALOGO_ADMIN,
   CatalogoAdminRepositorio,
   CategoriaAdmin,
+  CidadeAdmin,
   CidadeResumoAdmin,
   FalhaCatalogo,
   LugarAdmin,
+  LugarRelevanteAdmin,
+  PaginaDeCidades,
   PaginaDeLugares,
+  PaginaDePaises,
+  PaisAdmin,
   SalvarCategoria,
   SalvarLugar,
   StatusLugar,
@@ -18,8 +23,10 @@ import {
 
 const IDIOMAS = ['pt-BR', 'pt-PT', 'en', 'es'] as const;
 const MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'video/mp4']);
+const MIMES_IMAGEM = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const LIMITE_BYTES = 10 * 1024 * 1024;
 const PAGE_SIZE = 10;
+const GEO_PAGE_SIZE = 50;
 
 @Injectable()
 export class CatalogoAdminUseCase {
@@ -42,6 +49,114 @@ export class CatalogoAdminUseCase {
 
   buscarCidades(texto: string | undefined): Promise<CidadeResumoAdmin[]> {
     return this.catalogo.buscarCidades(texto?.trim().slice(0, 80) ?? '');
+  }
+
+  listarPaises(texto: string | undefined, pageBruta: string | undefined): Promise<PaginaDePaises> {
+    const page = Math.max(1, Number.parseInt(pageBruta ?? '1', 10) || 1);
+    return this.catalogo.listarPaises(texto?.trim().slice(0, 80) ?? '', page, GEO_PAGE_SIZE);
+  }
+
+  salvarPais(
+    id: string | null,
+    entrada: {
+      name: string;
+      iso2?: string | null;
+      iso3?: string | null;
+      isPopular?: boolean;
+      popularSort?: number;
+    },
+  ): Promise<PaisAdmin | FalhaCatalogo> {
+    return this.catalogo.salvarPais(id, {
+      name: entrada.name,
+      iso2: entrada.iso2 ?? null,
+      iso3: entrada.iso3 ?? null,
+      isPopular: entrada.isPopular,
+      popularSort: entrada.popularSort,
+    });
+  }
+
+  listarCidadesAdmin(
+    texto: string | undefined,
+    countryId: string | undefined,
+    pageBruta: string | undefined,
+  ): Promise<PaginaDeCidades> {
+    const page = Math.max(1, Number.parseInt(pageBruta ?? '1', 10) || 1);
+    return this.catalogo.listarCidadesAdmin(
+      texto?.trim().slice(0, 80) ?? '',
+      countryId?.trim() || null,
+      page,
+      GEO_PAGE_SIZE,
+    );
+  }
+
+  salvarCidade(
+    id: string | null,
+    entrada: {
+      name: string;
+      countryId: string;
+      latitude?: number | null;
+      longitude?: number | null;
+      isPopular?: boolean;
+      popularSort?: number;
+    },
+  ): Promise<CidadeAdmin | FalhaCatalogo> {
+    return this.catalogo.salvarCidade(id, {
+      name: entrada.name,
+      countryId: entrada.countryId,
+      latitude: entrada.latitude ?? null,
+      longitude: entrada.longitude ?? null,
+      isPopular: entrada.isPopular,
+      popularSort: entrada.popularSort,
+    });
+  }
+
+  /** Capa do país → `countries/{pais}/.images/{uuid}.ext`. */
+  async capaPais(
+    id: string,
+    bytes: Buffer,
+    mime: string,
+  ): Promise<PaisAdmin | 'ausente' | 'invalido'> {
+    if (!MIMES_IMAGEM.has(mime) || bytes.length === 0 || bytes.length > LIMITE_BYTES) return 'invalido';
+    const pais = await this.catalogo.obterPais(id);
+    if (!pais) return 'ausente';
+    const ext = extensaoDe(mime);
+    const chave = `countries/${slugPath(pais.name) || id}/.images/${randomUUID()}.${ext}`;
+    const bucket = this.storage.bucketPlaces || this.storage.bucket;
+    await this.arquivos.guardar(chave, bytes, mime, { bucket });
+    const gravada = await this.catalogo.definirCapaPais(id, chave);
+    if (gravada === 'ausente') {
+      await this.arquivos.apagar(chave, { bucket });
+      return 'ausente';
+    }
+    return gravada;
+  }
+
+  /** Capa da cidade → `countries/{pais}/cities/{cidade}/.images/{uuid}.ext`. */
+  async capaCidade(
+    id: string,
+    bytes: Buffer,
+    mime: string,
+  ): Promise<CidadeAdmin | 'ausente' | 'invalido'> {
+    if (!MIMES_IMAGEM.has(mime) || bytes.length === 0 || bytes.length > LIMITE_BYTES) return 'invalido';
+    const cidade = await this.catalogo.obterCidade(id);
+    if (!cidade) return 'ausente';
+    const ext = extensaoDe(mime);
+    const chave = [
+      'countries',
+      slugPath(cidade.countryName) || cidade.countryId,
+      'cities',
+      slugPath(cidade.name) || id,
+      '.images',
+      `${randomUUID()}.${ext}`,
+    ].join('/');
+    const bucket = this.storage.bucketPlaces || this.storage.bucket;
+    await this.arquivos.guardar(chave, bytes, mime, { bucket });
+    const gravada = await this.catalogo.definirCapaCidade(id, chave);
+    if (gravada === 'ausente') {
+      await this.arquivos.apagar(chave, { bucket });
+      return 'ausente';
+    }
+    return gravada;
   }
 
   ficha(id: string): Promise<LugarAdmin | null> {
@@ -101,6 +216,7 @@ export class CatalogoAdminUseCase {
       'cities',
       slugPath(caminho.cityName) || '_',
       slugPath(caminho.placeSlug || caminho.placeName) || lugarId,
+      '.images',
       `${randomUUID()}.${ext}`,
     ].join('/');
 
@@ -120,6 +236,21 @@ export class CatalogoAdminUseCase {
     const bucket = this.storage.bucketPlaces || this.storage.bucket;
     await this.arquivos.apagar(removida.chave, { bucket });
     return 'ok';
+  }
+
+  listarRelevantes(): Promise<LugarRelevanteAdmin[]> {
+    return this.catalogo.listarRelevantes();
+  }
+
+  adicionarRelevante(
+    placeId: string,
+    sortOrder?: number,
+  ): Promise<LugarRelevanteAdmin | 'ausente' | 'duplicado'> {
+    return this.catalogo.adicionarRelevante(placeId, sortOrder);
+  }
+
+  removerRelevante(placeId: string): Promise<'ok' | 'ausente'> {
+    return this.catalogo.removerRelevante(placeId);
   }
 }
 

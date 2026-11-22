@@ -29,32 +29,59 @@ describe('Geografia (e2e, Postgres real)', () => {
     await app.close();
   });
 
-  it('lê destino, cidade e mapa no idioma pedido', async () => {
-    const access = await entrar(app, enviarCodigoDeVerificacao);
-    const auth = { Authorization: `Bearer ${access}` };
+  it('lista cidades paginadas em público e lê ficha no idioma pedido', async () => {
     const lugar = await semear(dados);
 
-    const semToken = await request(app.getHttpServer()).get('/v1/geography/destinations').query({ q: lugar.marca });
-    expect(semToken.status).toBe(401);
-    const vazio = await request(app.getHttpServer()).get('/v1/geography/destinations').set(auth);
-    expect(vazio.body).toEqual([]);
+    // Público: sem token.
+    const semToken = await request(app.getHttpServer())
+      .get('/v1/geography/cities')
+      .query({ q: lugar.marca, page: 1, pageSize: 20 });
+    expect(semToken.status).toBe(200);
+    expect(semToken.body).toMatchObject({
+      page: 1,
+      pageSize: 20,
+      total: expect.any(Number),
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          cityId: lugar.cidadeId,
+          cityName: `Cidade ${lugar.marca}`,
+          countryName: `Pais ${lugar.marca}`,
+        }),
+      ]),
+    });
 
-    const porApelido = await request(app.getHttpServer()).get('/v1/geography/destinations').query({ q: lugar.apelido, idioma: 'es' }).set(auth);
+    const porApelido = await request(app.getHttpServer())
+      .get('/v1/geography/cities')
+      .query({ q: lugar.apelido, idioma: 'es', page: 1, pageSize: 20 });
     expect(porApelido.status).toBe(200);
-    expect(porApelido.body).toEqual([
-      expect.objectContaining({
-        cityId: lugar.cidadeId,
-        cityName: `Ciudad ${lugar.marca}`,
-        countryName: `País ${lugar.marca}`,
-        continentName: `Continente ${lugar.marca}`,
-        regionName: `Región ${lugar.marca}`,
-      }),
-    ]);
+    expect(porApelido.body.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          cityId: lugar.cidadeId,
+          cityName: `Ciudad ${lugar.marca}`,
+          countryName: `País ${lugar.marca}`,
+          continentName: `Continente ${lugar.marca}`,
+          regionName: `Región ${lugar.marca}`,
+        }),
+      ]),
+    );
 
-    const porPais = await request(app.getHttpServer()).get('/v1/geography/destinations').query({ q: `Seed Country ${lugar.marca}`, idioma: 'en' }).set(auth);
-    expect(porPais.body).toEqual([expect.objectContaining({ cityId: lugar.cidadeId, cityName: `Seed City ${lugar.marca}`, countryName: `Seed Country ${lugar.marca}` })]);
+    const porPais = await request(app.getHttpServer())
+      .get('/v1/geography/destinations')
+      .query({ q: `Seed Country ${lugar.marca}`, idioma: 'en', page: 1, pageSize: 20 });
+    expect(porPais.body.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          cityId: lugar.cidadeId,
+          cityName: `Seed City ${lugar.marca}`,
+          countryName: `Seed Country ${lugar.marca}`,
+        }),
+      ]),
+    );
 
-    const ficha = await request(app.getHttpServer()).get(`/v1/geography/cities/${lugar.cidadeId}`).query({ idioma: 'pt-PT' }).set(auth);
+    const ficha = await request(app.getHttpServer())
+      .get(`/v1/geography/cities/${lugar.cidadeId}`)
+      .query({ idioma: 'pt-PT' });
     expect(ficha.status).toBe(200);
     expect(ficha.body).toMatchObject({
       cityName: `Cidade ${lugar.marca}`,
@@ -65,13 +92,31 @@ describe('Geografia (e2e, Postgres real)', () => {
       longitude: -46.6,
       timezone: 'America/Sao_Paulo',
     });
-    expect(await request(app.getHttpServer()).get(`/v1/geography/cities/${randomUUID()}`).set(auth)).toMatchObject({ status: 404 });
+    expect(await request(app.getHttpServer()).get(`/v1/geography/cities/${randomUUID()}`)).toMatchObject({
+      status: 404,
+    });
 
-    const paises = await request(app.getHttpServer()).get('/v1/geography/countries').query({ idioma: 'pt-BR' }).set(auth);
-    expect(paises.body).toEqual(expect.arrayContaining([expect.objectContaining({ id: lugar.paisId, name: `País ${lugar.marca}`, continentName: `Continente ${lugar.marca}` })]));
-    const continentes = await request(app.getHttpServer()).get('/v1/geography/continents').query({ idioma: 'pt-BR' }).set(auth);
+    const paises = await request(app.getHttpServer()).get('/v1/geography/countries').query({ idioma: 'pt-BR' });
+    expect(paises.body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: lugar.paisId,
+          name: `País ${lugar.marca}`,
+          continentName: `Continente ${lugar.marca}`,
+        }),
+      ]),
+    );
+    const populares = await request(app.getHttpServer()).get('/v1/geography/countries/popular');
+    expect(populares.status).toBe(200);
+    expect(Array.isArray(populares.body)).toBe(true);
+
+    const continentes = await request(app.getHttpServer())
+      .get('/v1/geography/continents')
+      .query({ idioma: 'pt-BR' });
     expect(continentes.body).toEqual(
-      expect.arrayContaining([expect.objectContaining({ id: lugar.continenteId, name: `Continente ${lugar.marca}`, countryCount: 1 })]),
+      expect.arrayContaining([
+        expect.objectContaining({ id: lugar.continenteId, name: `Continente ${lugar.marca}`, countryCount: 1 }),
+      ]),
     );
 
     const lido = await dados.query<{ translated_name: string }[]>(
@@ -82,25 +127,30 @@ describe('Geografia (e2e, Postgres real)', () => {
   });
 });
 
-async function entrar(app: INestApplication, enviar: ReturnType<typeof vi.fn>): Promise<string> {
-  const email = `geo-${randomUUID()}@exemplo.com`;
-  expect((await request(app.getHttpServer()).post('/v1/auth/sign-up').send({ nome: 'Pessoa E2E', usuario: email.split('@')[0].replace(/[^a-zA-Z0-9._$#&-]+/g, '').slice(0, 60) || 'viajante', email, senha: 'umaSenhaForte123', aceitouTermos: true })).status).toBe(202);
-  const codigo = enviar.mock.calls.at(-1)?.[0].codigo as string;
-  expect((await request(app.getHttpServer()).post('/v1/auth/confirm').send({ email, codigo })).status).toBe(200);
-  const login = await request(app.getHttpServer()).post('/v1/auth/sign-in').send({ email, senha: 'umaSenhaForte123' });
-  return login.body.accessToken as string;
-}
-
-async function semear(dados: DataSource): Promise<{ marca: string; apelido: string; continenteId: string; paisId: string; cidadeId: string }> {
+async function semear(
+  dados: DataSource,
+): Promise<{ marca: string; apelido: string; continenteId: string; paisId: string; cidadeId: string }> {
   const marca = randomUUID().slice(0, 8);
   const continenteId = randomUUID();
   const paisId = randomUUID();
   const regiaoId = randomUUID();
   const cidadeId = randomUUID();
   const apelido = `apelido-${marca}`;
-  await dados.query(`INSERT INTO geography.continents (id, name, code) VALUES ($1, $2, $3)`, [continenteId, `Continente ${marca}`, marca.slice(0, 8)]);
-  await dados.query(`INSERT INTO geography.countries (id, continent_id, name) VALUES ($1, $2, $3)`, [paisId, continenteId, `Pais ${marca}`]);
-  await dados.query(`INSERT INTO geography.regions (id, country_id, name, region_type) VALUES ($1, $2, $3, 'state')`, [regiaoId, paisId, `Regiao ${marca}`]);
+  await dados.query(`INSERT INTO geography.continents (id, name, code) VALUES ($1, $2, $3)`, [
+    continenteId,
+    `Continente ${marca}`,
+    marca.slice(0, 8),
+  ]);
+  await dados.query(`INSERT INTO geography.countries (id, continent_id, name) VALUES ($1, $2, $3)`, [
+    paisId,
+    continenteId,
+    `Pais ${marca}`,
+  ]);
+  await dados.query(`INSERT INTO geography.regions (id, country_id, name, region_type) VALUES ($1, $2, $3, 'state')`, [
+    regiaoId,
+    paisId,
+    `Regiao ${marca}`,
+  ]);
   await dados.query(
     `INSERT INTO geography.cities (id, country_id, region_id, name, latitude, longitude, timezone) VALUES ($1, $2, $3, $4, -23.5, -46.6, 'America/Sao_Paulo')`,
     [cidadeId, paisId, regiaoId, `Cidade ${marca}`],

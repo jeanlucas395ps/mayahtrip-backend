@@ -60,10 +60,17 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
       [diaId, viagemId],
     );
     if (dias.length === 0) return 'dia';
+    if (parada.placeId) {
+      const lugares = await this.dados.query<{ id: string }[]>(
+        `SELECT id FROM catalog.places WHERE id = $1 AND status = 'active'`,
+        [parada.placeId],
+      );
+      if (lugares.length === 0) return 'parada';
+    }
     await this.dados.query(
-      `INSERT INTO itinerary.itinerary_stops (itinerary_day_id, title, sort_order, start_time, duration_minutes)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [diaId, parada.title, parada.sortOrder, parada.startTime ?? null, parada.durationMinutes ?? null],
+      `INSERT INTO itinerary.itinerary_stops (itinerary_day_id, place_id, title, sort_order, start_time, duration_minutes)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [diaId, parada.placeId ?? null, parada.title, parada.sortOrder, parada.startTime ?? null, parada.durationMinutes ?? null],
     );
     return this.montar(viagemId);
   }
@@ -113,6 +120,66 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     );
     const linhas = Array.isArray(atualizadas[0]) ? atualizadas[0] : atualizadas;
     if (linhas.length === 0) return 'parada';
+    return this.montar(viagemId);
+  }
+
+  async removerParada(userId: string, viagemId: string, paradaId: string): Promise<RoteiroLido | FalhaRoteiro> {
+    const edicao = await this.podeEditar(viagemId, userId);
+    if (edicao !== 'ok') return edicao;
+    return this.dados.transaction(async (tx) => {
+      const alvo = await tx.query<{ id: string; itinerary_day_id: string }[]>(
+        `SELECT s.id, s.itinerary_day_id
+         FROM itinerary.itinerary_stops s
+         JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
+         JOIN itinerary.trip_itineraries i ON i.id = d.itinerary_id
+         WHERE s.id = $1 AND i.trip_id = $2`,
+        [paradaId, viagemId],
+      );
+      if (alvo.length === 0) return 'parada';
+      await tx.query(`DELETE FROM itinerary.itinerary_transfers WHERE from_stop_id = $1 OR to_stop_id = $1`, [paradaId]);
+      await tx.query(`DELETE FROM itinerary.itinerary_stops WHERE id = $1`, [paradaId]);
+      await tx.query(
+        `WITH ordenadas AS (
+           SELECT id, row_number() OVER (ORDER BY sort_order, id) - 1 AS nova
+           FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1
+         )
+         UPDATE itinerary.itinerary_stops s SET sort_order = ordenadas.nova
+         FROM ordenadas WHERE s.id = ordenadas.id`,
+        [alvo[0].itinerary_day_id],
+      );
+      return this.montar(viagemId, tx);
+    });
+  }
+
+  async reordenarParadas(
+    userId: string,
+    viagemId: string,
+    diaId: string,
+    stopIds: string[],
+  ): Promise<RoteiroLido | FalhaRoteiro> {
+    const edicao = await this.podeEditar(viagemId, userId);
+    if (edicao !== 'ok') return edicao;
+    const dia = await this.dados.query<{ id: string }[]>(
+      `SELECT d.id FROM itinerary.itinerary_days d
+       JOIN itinerary.trip_itineraries i ON i.id = d.itinerary_id
+       WHERE d.id = $1 AND i.trip_id = $2`,
+      [diaId, viagemId],
+    );
+    if (dia.length === 0) return 'dia';
+    const atuais = await this.dados.query<{ id: string; start_time: string | null }[]>(
+      `SELECT id, start_time::text AS start_time FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1 ORDER BY sort_order, id`,
+      [diaId],
+    );
+    if (atuais.length !== stopIds.length || !atuais.every((p) => stopIds.includes(p.id))) return 'parada';
+    const horarios = atuais.map((p) => (p.start_time ? p.start_time.slice(0, 5) : null));
+    await this.dados.transaction(async (tx) => {
+      for (let i = 0; i < stopIds.length; i += 1) {
+        await tx.query(
+          `UPDATE itinerary.itinerary_stops SET sort_order = $2, start_time = $3 WHERE id = $1 AND itinerary_day_id = $4`,
+          [stopIds[i], i, horarios[i], diaId],
+        );
+      }
+    });
     return this.montar(viagemId);
   }
 
@@ -240,7 +307,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
       [roteiros[0].id],
     );
     const paradas = await tx.query<ParadaLinha[]>(
-      `SELECT s.id, s.itinerary_day_id, s.title, s.sort_order, s.start_time::text AS start_time, s.duration_minutes, s.completed_at
+      `SELECT s.id, s.itinerary_day_id, s.place_id, s.title, s.sort_order, s.start_time::text AS start_time, s.duration_minutes, s.completed_at
        FROM itinerary.itinerary_stops s
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
        WHERE d.itinerary_id = $1
@@ -311,6 +378,7 @@ async function garantirRoteiro(tx: { query: DataSource['query'] }, viagemId: str
 function paradaDe(linha: ParadaLinha): ParadaLida {
   return {
     id: linha.id,
+    placeId: linha.place_id,
     title: linha.title,
     sortOrder: linha.sort_order,
     startTime: linha.start_time ? linha.start_time.slice(0, 5) : null,
@@ -340,6 +408,7 @@ interface DiaLinha {
 interface ParadaLinha {
   id: string;
   itinerary_day_id: string;
+  place_id: string | null;
   title: string | null;
   sort_order: number;
   start_time: string | null;

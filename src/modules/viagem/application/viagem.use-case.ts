@@ -5,6 +5,7 @@ import { REMETENTE_DE_EMAIL, RemetenteDeEmail } from '../../identidade/domain/po
 import { VisitasUseCase } from '../../identidade/application/use-cases/visitas.use-case';
 import { Idioma } from '../../identidade/domain/value-objects/idioma.vo';
 import {
+  AtualizarViagem,
   Carteira,
   ConviteAberto,
   ConviteNovo,
@@ -41,6 +42,14 @@ export interface NovaViagem {
   invites?: { email: string; role: PapelDoConvite }[];
 }
 
+export interface NovaViagemAtualizacao {
+  title?: string | null;
+  startDate?: string | null;
+  endDate?: string | null;
+  durationDays?: number | null;
+  destinations?: { cityId?: string | null; customName?: string | null }[];
+}
+
 @Injectable()
 export class ViagemUseCase {
   constructor(
@@ -59,6 +68,59 @@ export class ViagemUseCase {
     await this.enviar(criada.convites);
     const ficha = await this.viagens.ficha(donoId, criada.id);
     return ficha ?? 'ausente';
+  }
+
+  async atualizar(userId: string, viagemId: string, entrada: NovaViagemAtualizacao): Promise<ViagemLida | FalhaViagem> {
+    const atual = await this.viagens.ficha(userId, viagemId);
+    if (!atual) return 'ausente';
+    if (!atual.view.edit) return 'proibido';
+
+    const patch: AtualizarViagem = {};
+    if (entrada.title !== undefined && entrada.title !== null) {
+      const titulo = entrada.title.trim();
+      if (!titulo || titulo.length > 255) return 'nome';
+      patch.title = titulo;
+    }
+
+    const mexeDatas =
+      entrada.startDate !== undefined ||
+      entrada.endDate !== undefined ||
+      entrada.durationDays !== undefined;
+    if (mexeDatas) {
+      const datas = await this.periodo({
+        startDate: entrada.startDate ?? null,
+        endDate: entrada.endDate ?? null,
+        durationDays: entrada.durationDays ?? null,
+        startMode: atual.startMode,
+        destinations: [],
+      });
+      if (typeof datas === 'string') return datas;
+      patch.startDate = datas.startDate;
+      patch.endDate = datas.endDate;
+      patch.durationDays = datas.durationDays;
+    }
+
+    if (entrada.destinations !== undefined) {
+      const destinos = entrada.destinations.map((item) => ({
+        cityId: item.cityId ?? null,
+        customName: item.customName?.trim() || null,
+      }));
+      if (destinos.length === 0 || destinos.some((item) => !item.cityId && !item.customName)) return 'destino';
+      const ids = destinos.flatMap((item) => (item.cityId ? [item.cityId] : []));
+      const nomes = await this.viagens.nomesDasCidades(ids);
+      if (!nomes) return 'cidade';
+      patch.destinations = destinos;
+      if (patch.title === undefined && !entrada.title) {
+        // Mantém título atual; não sobrescreve automaticamente.
+      }
+    }
+
+    if (Object.keys(patch).length === 0) return atual;
+
+    const resultado = await this.viagens.atualizar(userId, viagemId, patch);
+    if (resultado !== 'ok') return resultado;
+    await this.visitas.registrarDaViagem(viagemId);
+    return (await this.viagens.ficha(userId, viagemId)) ?? 'ausente';
   }
 
   async convidar(userId: string, viagemId: string, convites: { email: string; role: PapelDoConvite }[]): Promise<ViagemLida | FalhaViagem> {
@@ -84,6 +146,17 @@ export class ViagemUseCase {
 
   async recusarConvite(userId: string, token: string): Promise<'ok' | FalhaViagem> {
     return this.viagens.recusarConvite(userId, token);
+  }
+
+  async aceitarConvitePorId(userId: string, inviteId: string): Promise<ViagemLida | FalhaViagem> {
+    const aceito = await this.viagens.aceitarConvitePorId(userId, inviteId);
+    if (typeof aceito !== 'object') return aceito;
+    const ficha = await this.viagens.ficha(userId, aceito.tripId);
+    return ficha ?? 'ausente';
+  }
+
+  async recusarConvitePorId(userId: string, inviteId: string): Promise<'ok' | FalhaViagem> {
+    return this.viagens.recusarConvitePorId(userId, inviteId);
   }
 
   async alterarPapel(userId: string, viagemId: string, participanteId: string, papel: PapelDoConvite): Promise<ViagemLida | FalhaViagem> {
@@ -222,9 +295,8 @@ export class ViagemUseCase {
     if (!comData && duracao === null) return 'data';
     if (comData && duracao !== null) return 'data';
 
-    const tetoCalendario = await this.viagens.teto('trip_calendar_max_days');
-    const tetoFlexivel = await this.viagens.teto('trip_flexible_max_days');
-    if (tetoCalendario === null || tetoFlexivel === null) return 'config';
+    const tetoCalendario = (await this.viagens.teto('trip_calendar_max_days')) ?? 92;
+    const tetoFlexivel = (await this.viagens.teto('trip_flexible_max_days')) ?? 30;
 
     if (!inicio || !fim) {
       if (duracao === null || duracao > tetoFlexivel) return 'dias';

@@ -42,6 +42,18 @@ export class ParadaDto {
   @IsInt()
   @Min(1)
   durationMinutes?: number;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+  placeId?: string;
+}
+
+export class ReordenarParadasDto {
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  stopIds!: string[];
 }
 
 export class GerarDto {

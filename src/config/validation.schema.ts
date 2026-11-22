@@ -38,4 +38,10 @@ export const validationSchema = Joi.object({
 
   GCS_BUCKET: Joi.string().allow('').default(''),
   GCS_BUCKET_PLACES: Joi.string().allow('').default(''),
+
+  // Opcional: sem brokers o outbox de convite fica no Postgres até configurar.
+  KAFKA_BROKERS: Joi.string().allow('').default(''),
+  KAFKA_CLIENT_ID: Joi.string().allow('').default('mayahtrip-api'),
+  KAFKA_GROUP_ID: Joi.string().allow('').default('mayahtrip-notification'),
+  KAFKA_TOPIC_TRIP_INVITE: Joi.string().allow('').default('notification.trip_invite'),
 });

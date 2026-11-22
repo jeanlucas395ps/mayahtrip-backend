@@ -31,6 +31,29 @@ export interface LugarBuscado {
   categories: CategoriaLida[];
   averageRating: number | null;
   totalReviews: number;
+  mediaCount: number;
+  coverMediaId: string | null;
+  /** Distância em km do ponto de busca (quando lat/lng foram enviados). */
+  distanceKm?: number | null;
+}
+
+/** São Paulo — fallback quando o usuário recusa localização. */
+export const GEO_FALLBACK_SAO_PAULO = { lat: -23.5505, lng: -46.6333 } as const;
+
+export interface BuscaLugaresOpcoes {
+  texto: string;
+  idioma: IdiomaCatalogo;
+  page: number;
+  pageSize: number;
+  lat: number;
+  lng: number;
+}
+
+export interface PaginaDeLugares {
+  items: LugarBuscado[];
+  total: number;
+  page: number;
+  pageSize: number;
 }
 
 export interface EnderecoLido {
@@ -96,7 +119,7 @@ export interface LugarLido extends LugarBuscado {
 }
 
 export interface CatalogoRepositorio {
-  buscar(texto: string, idioma: IdiomaCatalogo): Promise<LugarBuscado[]>;
+  buscar(opcoes: BuscaLugaresOpcoes): Promise<PaginaDeLugares>;
   lugar(id: string, idioma: IdiomaCatalogo): Promise<LugarLido | null>;
   chaveDeMidia(lugarId: string, midiaId: string): Promise<string | null>;
 }

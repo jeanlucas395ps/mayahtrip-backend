@@ -9,7 +9,7 @@ import { Idioma } from '../../domain/value-objects/idioma.vo';
 import { CODIGO_TTL_MINUTOS } from './criar-conta.use-case';
 
 export type ResultadoConfirmarConta =
-  | { tipo: 'confirmada' }
+  | { tipo: 'confirmada'; userId: string; email: string }
   | { tipo: 'incorreto'; tentativasRestantes: number }
   | { tipo: 'bloqueada' };
 
@@ -34,7 +34,7 @@ export class ConfirmarContaUseCase {
     await this.repositorio.salvar(conta);
 
     if (resultado === 'confirmada') {
-      return { tipo: 'confirmada' };
+      return { tipo: 'confirmada', userId: conta.id, email: conta.email.valor };
     }
 
     return { tipo: 'incorreto', tentativasRestantes: conta.tentativasRestantes() };

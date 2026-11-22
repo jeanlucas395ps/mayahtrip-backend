@@ -9,11 +9,37 @@ export interface AvisoLido {
   message: string | null;
   read: boolean;
   createdAt: string;
+  payload: Record<string, string>;
 }
 
 @Injectable()
 export class NotificacaoUseCase {
   constructor(@Inject(DataSource) private readonly dados: DataSource) {}
+
+  /**
+   * Convite de viagem (worker Kafka). Idempotente por `(userId, inviteId)`.
+   */
+  async publicarConviteViagem(entrada: {
+    userId: string;
+    inviteId: string;
+    tripId: string;
+    nome: string;
+    viagem: string;
+  }): Promise<void> {
+    const existentes = await this.dados.query<{ id: string }[]>(
+      `SELECT id FROM notification.notifications
+       WHERE user_id = $1 AND event_type = 'trip.invite' AND payload->>'inviteId' = $2
+       LIMIT 1`,
+      [entrada.userId, entrada.inviteId],
+    );
+    if (existentes.length > 0) return;
+    await this.publicar(
+      entrada.userId,
+      'trip.invite',
+      { nome: entrada.nome, viagem: entrada.viagem },
+      { inviteId: entrada.inviteId, tripId: entrada.tripId, tripTitle: entrada.viagem },
+    );
+  }
 
   async publicar(userId: string, evento: EventoDeAviso, vars: Record<string, string>, payload: Record<string, string> = {}): Promise<void> {
     const locais = await this.dados.query<{ locale: string }[]>(
@@ -57,8 +83,18 @@ export class NotificacaoUseCase {
   }
 
   async listar(userId: string): Promise<AvisoLido[]> {
-    const linhas = await this.dados.query<{ id: string; event_type: string; title: string; message: string | null; read_at: Date | null; created_at: Date }[]>(
-      `SELECT id, event_type, title, message, read_at, created_at
+    const linhas = await this.dados.query<
+      {
+        id: string;
+        event_type: string;
+        title: string;
+        message: string | null;
+        read_at: Date | null;
+        created_at: Date;
+        payload: Record<string, string> | string | null;
+      }[]
+    >(
+      `SELECT id, event_type, title, message, read_at, created_at, payload
        FROM notification.notifications
        WHERE user_id = $1
        ORDER BY created_at DESC
@@ -72,7 +108,60 @@ export class NotificacaoUseCase {
       message: linha.message,
       read: linha.read_at !== null,
       createdAt: new Date(linha.created_at).toISOString(),
+      payload: normalizarPayload(linha.payload),
     }));
+  }
+
+  /**
+   * Após confirmar cadastro: liga convites pendentes do e-mail ao user e
+   * enfileira notificação in-app/push via outbox (Kafka).
+   */
+  async vincularConvitesPendentesDoEmail(userId: string, email: string): Promise<void> {
+    const emailNorm = email.trim().toLowerCase();
+    const convites = await this.dados.query<
+      { id: string; trip_id: string; title: string; inviter_name: string }[]
+    >(
+      `UPDATE travel.trip_invitations i
+       SET invited_user_id = $1
+       FROM travel.trips t,
+            identity.user_profiles p
+       WHERE lower(i.invited_email) = $2
+         AND i.status = 'pending'
+         AND (i.invited_user_id IS NULL OR i.invited_user_id = $1)
+         AND t.id = i.trip_id
+         AND p.user_id = i.invited_by_user_id
+       RETURNING i.id, i.trip_id, t.title, coalesce(p.display_name, 'Alguém') AS inviter_name`,
+      [userId, emailNorm],
+    );
+
+    for (const convite of convites) {
+      await this.dados.query(
+        `INSERT INTO platform.outbox_events (aggregate_type, aggregate_id, event_type, payload)
+         SELECT 'trip_invitation', $1, 'notification.trip_invite', $2::jsonb
+         WHERE NOT EXISTS (
+           SELECT 1 FROM platform.outbox_events
+           WHERE aggregate_id = $1 AND event_type = 'notification.trip_invite'
+         )`,
+        [
+          convite.id,
+          JSON.stringify({
+            inviteId: convite.id,
+            tripId: convite.trip_id,
+            inviteeUserId: userId,
+            inviterName: convite.inviter_name,
+            tripTitle: convite.title,
+          }),
+        ],
+      );
+      // Também publica direto para o sino aparecer sem esperar o worker.
+      await this.publicarConviteViagem({
+        userId,
+        inviteId: convite.id,
+        tripId: convite.trip_id,
+        nome: convite.inviter_name,
+        viagem: convite.title,
+      });
+    }
   }
 
   async marcarLidas(userId: string): Promise<void> {
@@ -131,4 +220,21 @@ function linhasRetornadas<T>(resultado: T[] | [T[], number]): T[] {
 
 function preencher(modelo: string, vars: Record<string, string>): string {
   return modelo.replace(/\{([a-z]+)\}/g, (_tudo, chave: string) => vars[chave] ?? '');
+}
+
+function normalizarPayload(payload: Record<string, string> | string | null | undefined): Record<string, string> {
+  if (!payload) return {};
+  if (typeof payload === 'string') {
+    try {
+      const parsed = JSON.parse(payload) as Record<string, unknown>;
+      return Object.fromEntries(
+        Object.entries(parsed).map(([k, v]) => [k, v == null ? '' : String(v)]),
+      );
+    } catch {
+      return {};
+    }
+  }
+  return Object.fromEntries(
+    Object.entries(payload).map(([k, v]) => [k, v == null ? '' : String(v)]),
+  );
 }

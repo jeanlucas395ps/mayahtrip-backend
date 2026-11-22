@@ -57,6 +57,15 @@ export interface CriarViagem {
   invites: ConviteNovo[];
 }
 
+/** Campos mutáveis de `PATCH /v1/trips/:id`. */
+export interface AtualizarViagem {
+  title?: string;
+  startDate?: string | null;
+  endDate?: string | null;
+  durationDays?: number | null;
+  destinations?: DestinoNovo[];
+}
+
 export interface ConviteNovo {
   email: string;
   role: PapelDoConvite;
@@ -68,6 +77,10 @@ export interface ConviteParaEnviar {
   idioma: IdiomaDoConvite;
   nomeDeQuemConvida: string;
   titulo: string;
+  inviteId: string;
+  tripId: string;
+  /** Preenchido só quando o e-mail já tem conta MayahTrip. */
+  inviteeUserId: string | null;
 }
 
 export interface ConviteAberto {
@@ -138,10 +151,14 @@ export interface ViagemRepositorio {
   nomesDasCidades(ids: string[]): Promise<Map<string, string> | null>;
   moedaAtiva(codigo: string): Promise<boolean>;
   criar(entrada: CriarViagem): Promise<{ id: string; convites: ConviteParaEnviar[] } | 'pessoa' | 'duplicado'>;
+  atualizar(userId: string, viagemId: string, entrada: AtualizarViagem): Promise<'ok' | 'ausente' | 'proibido'>;
   convidar(userId: string, viagemId: string, convites: ConviteNovo[]): Promise<ConviteParaEnviar[] | 'ausente' | 'semConvite' | 'pessoa' | 'duplicado'>;
   abrirConvite(userId: string, token: string): Promise<ConviteAberto | 'convite' | 'alheio' | 'usado'>;
   aceitarConvite(userId: string, token: string): Promise<{ tripId: string } | 'convite' | 'alheio' | 'usado' | 'pessoa'>;
   recusarConvite(userId: string, token: string): Promise<'ok' | 'convite' | 'alheio' | 'usado'>;
+  /** Aceite/recusa pelo id do convite (notificação in-app do convidado). */
+  aceitarConvitePorId(userId: string, inviteId: string): Promise<{ tripId: string } | 'convite' | 'alheio' | 'usado' | 'pessoa'>;
+  recusarConvitePorId(userId: string, inviteId: string): Promise<'ok' | 'convite' | 'alheio' | 'usado'>;
   alterarPapel(userId: string, viagemId: string, participanteId: string, papel: PapelDoConvite): Promise<'ok' | 'ausente' | 'papel' | 'crianca' | 'sumido'>;
   remover(userId: string, viagemId: string, participanteId: string): Promise<'ok' | 'ausente' | 'remover' | 'saida' | 'sumido'>;
   sair(userId: string, viagemId: string): Promise<'ok' | 'ausente' | 'saida'>;

@@ -54,6 +54,7 @@ import { Argon2HashDeSenhaAdapter } from './infrastructure/security/argon2-hash-
 import { GoogleValidadorTokenAdapter } from './infrastructure/security/google-validador-token.adapter';
 import { RedisListaDeRevogacao } from './infrastructure/security/redis-lista-de-revogacao.adapter';
 import { GcsArmazenamento } from './infrastructure/storage/gcs-armazenamento.adapter';
+import { LocalArmazenamento } from './infrastructure/storage/local-armazenamento.adapter';
 import { SistemaRelogioAdapter } from './infrastructure/time/sistema-relogio.adapter';
 import { AuthController } from './interface/http/controllers/auth.controller';
 import { MeuPerfilController, PerfilPublicoController } from './interface/http/controllers/perfil.controller';
@@ -102,7 +103,14 @@ import { AccessTokenGuard, AccessTokenOpcionalGuard } from './interface/http/gua
     { provide: DOCUMENTO_REPOSITORIO, useClass: DocumentoTypeOrmRepositorio },
     { provide: VISITA_REPOSITORIO, useClass: VisitaTypeOrmRepositorio },
     { provide: LOCALIZADOR, useClass: IpapiLocalizador },
-    { provide: ARMAZENAMENTO, useClass: GcsArmazenamento },
+    {
+      provide: ARMAZENAMENTO,
+      inject: [storageConfig.KEY],
+      useFactory: (storage: ConfigType<typeof storageConfig>) => {
+        if ((storage.uploadsDir || '').trim()) return new LocalArmazenamento(storage);
+        return new GcsArmazenamento(storage);
+      },
+    },
     { provide: PREPARADOR_DE_AVATAR, useClass: SharpPreparadorDeAvatar },
     { provide: RECUPERACAO_DE_SENHA_REPOSITORIO, useClass: RecuperacaoDeSenhaTypeOrmRepositorio },
     { provide: CODIGO_HANDOFF_REPOSITORIO, useClass: CodigoHandoffTypeOrmRepositorio },

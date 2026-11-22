@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import {
+  BuscaLugaresOpcoes,
   CatalogoRepositorio,
   CategoriaLida,
   EnderecoLido,
@@ -10,50 +11,163 @@ import {
   LugarLido,
   DicaLida,
   MidiaLida,
+  PaginaDeLugares,
   PrecoLido,
   ReferenciaLida,
   ResumoLido,
   VisitaLida,
 } from '../../domain/ports/catalogo.port';
 
-const LIMITE_LUGARES = 20;
 const LIMITE_DICAS = 20;
 
 @Injectable()
 export class CatalogoPgRepositorio implements CatalogoRepositorio {
   constructor(@Inject(DataSource) private readonly dados: DataSource) {}
 
-  async buscar(texto: string, idioma: IdiomaCatalogo): Promise<LugarBuscado[]> {
-    const linhas = await this.dados.query<LinhaLugar[]>(
-      `${baseLugar}
-       WHERE p.status = 'active'
-         AND (
-           p.name ILIKE $2 ESCAPE '\\'
-           OR COALESCE(t.name, '') ILIKE $2 ESCAPE '\\'
-           OR c.name ILIKE $2 ESCAPE '\\'
-           OR COALESCE(tc.translated_name, '') ILIKE $2 ESCAPE '\\'
-           OR EXISTS (
-             SELECT 1 FROM catalog.place_addresses e
-             WHERE e.place_id = p.id
-               AND COALESCE(e.neighborhood, '') ILIKE $2 ESCAPE '\\'
-           )
-           OR EXISTS (
-             SELECT 1
-             FROM catalog.place_category_relations r
-             JOIN catalog.place_categories cat ON cat.id = r.category_id
-             LEFT JOIN catalog.place_category_translations ct
-               ON ct.category_id = cat.id AND ct.locale = $1
-             WHERE r.place_id = p.id
-               AND COALESCE(ct.name, cat.slug) ILIKE $2 ESCAPE '\\'
-           )
-         )
-       ORDER BY COALESCE(t.name, p.name), p.id
-       LIMIT ${LIMITE_LUGARES}`,
-      [idioma, comoBusca(texto)],
+  async buscar(opcoes: BuscaLugaresOpcoes): Promise<PaginaDeLugares> {
+    const { texto, idioma, page, pageSize, lat, lng } = opcoes;
+    const offset = (page - 1) * pageSize;
+    const temBusca = texto.length > 0;
+    // Listagem: $1 idioma, $2 lat, $3 lng, [$4 q], limit, offset
+    const qList = temBusca ? '$4' : null;
+    const limitParam = temBusca ? '$5' : '$4';
+    const offsetParam = temBusca ? '$6' : '$5';
+    const filtroTexto = (qPlaceholder: string) =>
+      temBusca
+        ? `AND (
+             p.name ILIKE ${qPlaceholder} ESCAPE '\\'
+             OR COALESCE(t.name, '') ILIKE ${qPlaceholder} ESCAPE '\\'
+             OR c.name ILIKE ${qPlaceholder} ESCAPE '\\'
+             OR COALESCE(tc.translated_name, '') ILIKE ${qPlaceholder} ESCAPE '\\'
+             OR EXISTS (
+               SELECT 1 FROM catalog.place_addresses e
+               WHERE e.place_id = p.id
+                 AND (
+                   COALESCE(e.neighborhood, '') ILIKE ${qPlaceholder} ESCAPE '\\'
+                   OR COALESCE(e.line1, '') ILIKE ${qPlaceholder} ESCAPE '\\'
+                 )
+             )
+             OR EXISTS (
+               SELECT 1
+               FROM catalog.place_category_relations r
+               JOIN catalog.place_categories cat ON cat.id = r.category_id
+               LEFT JOIN catalog.place_category_translations ct
+                 ON ct.category_id = cat.id AND ct.locale = $1
+               WHERE r.place_id = p.id
+                 AND COALESCE(ct.name, cat.slug) ILIKE ${qPlaceholder} ESCAPE '\\'
+             )
+           )`
+        : '';
+
+    const distanciaSql = `
+      CASE
+        WHEN p.latitude IS NULL OR p.longitude IS NULL THEN 999999::float
+        ELSE (
+          6371 * acos(LEAST(1.0, GREATEST(-1.0,
+            cos(radians($2)) * cos(radians(p.latitude::float))
+              * cos(radians(p.longitude::float) - radians($3))
+            + sin(radians($2)) * sin(radians(p.latitude::float))
+          )))
+        )
+      END
+    `;
+
+    const [contagem] = await this.dados.query<{ total: string }[]>(
+      `SELECT COUNT(*)::int AS total
+       FROM catalog.places p
+       LEFT JOIN catalog.place_translations t ON t.place_id = p.id AND t.locale = $1
+       LEFT JOIN geography.cities c ON c.id = p.city_id
+       LEFT JOIN geography.geographic_translations tc
+         ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $1
+       WHERE p.status = 'active' ${filtroTexto('$2')}`,
+      temBusca ? [idioma, comoBusca(texto)] : [idioma],
     );
+
+    const listParams = temBusca
+      ? [idioma, lat, lng, comoBusca(texto), pageSize, offset]
+      : [idioma, lat, lng, pageSize, offset];
+
+    const ordenacao = temBusca
+      ? `ORDER BY distance_km ASC, COALESCE(total_reviews, 0) DESC, name ASC, id ASC`
+      : `ORDER BY
+           CASE WHEN id IN (SELECT id FROM top5) THEN 0 ELSE 1 END,
+           CASE WHEN id IN (SELECT id FROM top5) THEN relevance_score ELSE NULL END DESC NULLS LAST,
+           distance_km ASC,
+           name ASC,
+           id ASC`;
+
+    const cteTopo = temBusca
+      ? ''
+      : `,
+       top5 AS (
+         SELECT id
+         FROM base
+         WHERE distance_km <= 3
+         ORDER BY
+           CASE WHEN is_relevant THEN 0 ELSE 1 END,
+           relevant_sort ASC,
+           relevance_score DESC,
+           distance_km ASC
+         LIMIT 5
+       )`;
+
+    const linhas = await this.dados.query<(LinhaLugar & { distance_km: string; total_reviews: string | null })[]>(
+      `WITH base AS (
+         SELECT p.id, p.slug,
+                COALESCE(t.name, p.name) AS name,
+                COALESCE(t.description, p.description) AS description,
+                p.latitude, p.longitude, p.website_url, p.phone,
+                c.id AS city_id,
+                COALESCE(tc.translated_name, c.name) AS city_name,
+                (${distanciaSql}) AS distance_km,
+                COALESCE(rs.total_reviews, 0) AS total_reviews,
+                COALESCE(posts.cnt, 0) AS posts_count,
+                (rp.place_id IS NOT NULL) AS is_relevant,
+                COALESCE(rp.sort_order, 2147483647) AS relevant_sort,
+                (COALESCE(rs.total_reviews, 0) + COALESCE(posts.cnt, 0) * 3
+                  + CASE WHEN rp.place_id IS NOT NULL THEN 1000 ELSE 0 END) AS relevance_score
+         FROM catalog.places p
+         LEFT JOIN catalog.place_translations t ON t.place_id = p.id AND t.locale = $1
+         LEFT JOIN geography.cities c ON c.id = p.city_id
+         LEFT JOIN geography.geographic_translations tc
+           ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $1
+         LEFT JOIN catalog.place_ratings_summary rs ON rs.place_id = p.id
+         LEFT JOIN catalog.relevant_places rp ON rp.place_id = p.id
+         LEFT JOIN (
+           SELECT place_id, COUNT(*)::int AS cnt
+           FROM community.post_places
+           GROUP BY place_id
+         ) posts ON posts.place_id = p.id
+         WHERE p.status = 'active'
+           ${filtroTexto(qList ?? "''")}
+       )${cteTopo}
+       SELECT id, slug, name, description, latitude, longitude, website_url, phone, city_id, city_name,
+              distance_km, total_reviews
+       FROM base
+       ${ordenacao}
+       LIMIT ${limitParam} OFFSET ${offsetParam}`,
+      listParams,
+    );
+
     const ids = linhas.map((linha) => linha.id);
-    const [categorias, resumos] = await Promise.all([this.categorias(ids, idioma), this.resumos(ids)]);
-    return linhas.map((linha) => paraBusca(linha, categorias.get(linha.id) ?? [], resumos.get(linha.id)));
+    const [categorias, resumos, midias] = await Promise.all([
+      this.categorias(ids, idioma),
+      this.resumos(ids),
+      this.contagemMidias(ids),
+    ]);
+    return {
+      items: linhas.map((linha) => {
+        const item = paraBusca(linha, categorias.get(linha.id) ?? [], resumos.get(linha.id), midias.get(linha.id));
+        const dist = Number(linha.distance_km);
+        return {
+          ...item,
+          distanceKm: Number.isFinite(dist) && dist < 900000 ? Math.round(dist * 10) / 10 : null,
+        };
+      }),
+      total: Number(contagem?.total ?? 0),
+      page,
+      pageSize,
+    };
   }
 
   async lugar(id: string, idioma: IdiomaCatalogo): Promise<LugarLido | null> {
@@ -72,7 +186,10 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
       this.dicas(linha.id),
     ]);
     return {
-      ...paraBusca(linha, categorias.get(linha.id) ?? [], resumos.get(linha.id)),
+      ...paraBusca(linha, categorias.get(linha.id) ?? [], resumos.get(linha.id), {
+        count: media.length,
+        coverId: media[0]?.id ?? null,
+      }),
       description: linha.description,
       latitude: numero(linha.latitude),
       longitude: numero(linha.longitude),
@@ -215,31 +332,35 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
   private async resumos(ids: string[]): Promise<Map<string, ResumoLido>> {
     const mapa = new Map<string, ResumoLido>();
     if (ids.length === 0) return mapa;
-    const linhas = linhasDe<LinhaResumo>(
-      await this.dados.query(
-        `INSERT INTO catalog.place_ratings_summary (place_id, average_rating, total_reviews, updated_at)
-         SELECT p.id,
-                ROUND(AVG(r.rating)::numeric, 2),
-                COUNT(r.id)::int,
-                now()
-         FROM catalog.places p
-         LEFT JOIN community.place_reviews r
-           ON r.place_id = p.id AND r.status = 'published'
-         WHERE p.id = ANY($1::uuid[])
-         GROUP BY p.id
-         ON CONFLICT (place_id) DO UPDATE
-         SET average_rating = EXCLUDED.average_rating,
-             total_reviews = EXCLUDED.total_reviews,
-             updated_at = now()
-         RETURNING place_id, average_rating, total_reviews`,
-        [ids],
-      ),
+    const linhas = await this.dados.query<LinhaResumo[]>(
+      `SELECT place_id, average_rating, total_reviews
+       FROM catalog.place_ratings_summary
+       WHERE place_id = ANY($1::uuid[])`,
+      [ids],
     );
     for (const linha of linhas) {
       mapa.set(linha.place_id, {
         averageRating: numero(linha.average_rating),
         totalReviews: Number(linha.total_reviews),
       });
+    }
+    return mapa;
+  }
+
+  private async contagemMidias(ids: string[]): Promise<Map<string, { count: number; coverId: string | null }>> {
+    const mapa = new Map<string, { count: number; coverId: string | null }>();
+    if (ids.length === 0) return mapa;
+    const linhas = await this.dados.query<{ place_id: string; media_count: string; cover_id: string | null }[]>(
+      `SELECT place_id,
+              COUNT(*)::int AS media_count,
+              (ARRAY_AGG(id ORDER BY sort_order NULLS LAST, id))[1] AS cover_id
+       FROM catalog.place_media
+       WHERE place_id = ANY($1::uuid[]) AND storage_key IS NOT NULL
+       GROUP BY place_id`,
+      [ids],
+    );
+    for (const linha of linhas) {
+      mapa.set(linha.place_id, { count: Number(linha.media_count), coverId: linha.cover_id });
     }
     return mapa;
   }
@@ -276,6 +397,7 @@ const baseLugar = `
   LEFT JOIN geography.cities c ON c.id = p.city_id
   LEFT JOIN geography.geographic_translations tc
     ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $1
+  LEFT JOIN catalog.place_ratings_summary rs ON rs.place_id = p.id
 `;
 
 interface LinhaLugar {
@@ -360,7 +482,12 @@ interface LinhaDica {
   display_name: string | null;
 }
 
-function paraBusca(linha: LinhaLugar, categories: CategoriaLida[], resumo: ResumoLido | undefined): LugarBuscado {
+function paraBusca(
+  linha: LinhaLugar,
+  categories: CategoriaLida[],
+  resumo: ResumoLido | undefined,
+  midia: { count: number; coverId: string | null } | undefined,
+): LugarBuscado {
   return {
     id: linha.id,
     slug: linha.slug,
@@ -370,6 +497,8 @@ function paraBusca(linha: LinhaLugar, categories: CategoriaLida[], resumo: Resum
     categories,
     averageRating: resumo?.averageRating ?? null,
     totalReviews: resumo?.totalReviews ?? 0,
+    mediaCount: midia?.count ?? 0,
+    coverMediaId: midia?.coverId ?? null,
   };
 }
 

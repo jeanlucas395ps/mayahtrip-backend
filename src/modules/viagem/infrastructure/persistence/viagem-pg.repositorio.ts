@@ -164,6 +164,66 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
     }
   }
 
+  async atualizar(
+    userId: string,
+    viagemId: string,
+    entrada: {
+      title?: string;
+      startDate?: string | null;
+      endDate?: string | null;
+      durationDays?: number | null;
+      destinations?: { cityId: string | null; customName: string | null }[];
+    },
+  ): Promise<'ok' | 'ausente' | 'proibido'> {
+    return this.dados.transaction(async (tx) => {
+      const papel = await papelDe(tx, viagemId, userId, true);
+      if (papel === 'ausente') return 'ausente';
+      if (!visaoDe(papel).edit) return 'proibido';
+
+      const sets: string[] = [];
+      const vals: unknown[] = [];
+      let i = 1;
+      if (entrada.title !== undefined) {
+        sets.push(`title = $${i++}`);
+        vals.push(entrada.title);
+      }
+      if (entrada.startDate !== undefined || entrada.endDate !== undefined || entrada.durationDays !== undefined) {
+        sets.push(`start_date = $${i++}`);
+        vals.push(entrada.startDate ?? null);
+        sets.push(`end_date = $${i++}`);
+        vals.push(entrada.endDate ?? null);
+        sets.push(`duration_days = $${i++}`);
+        vals.push(entrada.durationDays ?? null);
+      }
+      if (sets.length > 0) {
+        vals.push(viagemId);
+        await tx.query(
+          `UPDATE travel.trips SET ${sets.join(', ')}, updated_at = clock_timestamp()
+           WHERE id = $${i} AND deleted_at IS NULL AND is_active`,
+          vals,
+        );
+      }
+
+      if (entrada.destinations) {
+        await tx.query(
+          `UPDATE itinerary.itinerary_days d
+           SET trip_destination_id = NULL
+           FROM itinerary.itineraries i
+           WHERE d.itinerary_id = i.id AND i.trip_id = $1`,
+          [viagemId],
+        );
+        await tx.query(`DELETE FROM travel.trip_destinations WHERE trip_id = $1`, [viagemId]);
+        for (const [ordem, destino] of entrada.destinations.entries()) {
+          await tx.query(
+            `INSERT INTO travel.trip_destinations (trip_id, city_id, custom_name, sort_order) VALUES ($1, $2, $3, $4)`,
+            [viagemId, destino.cityId, destino.customName, ordem],
+          );
+        }
+      }
+      return 'ok';
+    });
+  }
+
   async convidar(userId: string, viagemId: string, convites: ConviteNovo[]): Promise<ConviteParaEnviar[] | 'ausente' | 'semConvite' | 'pessoa' | 'duplicado'> {
     const papel = await papelDe(this.dados, viagemId, userId, false);
     if (papel === 'ausente') return 'ausente';
@@ -188,30 +248,50 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
   }
 
   async aceitarConvite(userId: string, token: string): Promise<{ tripId: string } | 'convite' | 'alheio' | 'usado' | 'pessoa'> {
-    return this.comToken(userId, token, async (tx, convite) => {
-      await tx.query(
-        `UPDATE travel.trip_invitations
-         SET status = 'accepted', accepted_at = clock_timestamp(), invited_user_id = $2
-         WHERE id = $1`,
-        [convite.id, userId],
-      );
-      await tx.query(
-        `UPDATE travel.trip_participants
-         SET user_id = $2, joined_at = clock_timestamp()
-         WHERE id = $1 AND removed_at IS NULL`,
-        [convite.participant_id, userId],
-      );
-      return { tripId: convite.trip_id };
-    });
+    return this.comToken(userId, token, async (tx, convite) => this.efetivarAceite(tx, convite, userId));
   }
 
   async recusarConvite(userId: string, token: string): Promise<'ok' | 'convite' | 'alheio' | 'usado'> {
-    const resultado = await this.comToken(userId, token, async (tx, convite) => {
-      await tx.query(`UPDATE travel.trip_invitations SET status = 'declined', declined_at = clock_timestamp() WHERE id = $1`, [convite.id]);
-      await tx.query(`UPDATE travel.trip_participants SET removed_at = clock_timestamp() WHERE id = $1 AND removed_at IS NULL`, [convite.participant_id]);
-      return 'ok' as const;
-    });
+    const resultado = await this.comToken(userId, token, async (tx, convite) => this.efetivarRecusa(tx, convite));
     return resultado === 'pessoa' ? 'usado' : resultado;
+  }
+
+  async aceitarConvitePorId(userId: string, inviteId: string): Promise<{ tripId: string } | 'convite' | 'alheio' | 'usado' | 'pessoa'> {
+    return this.comConviteId(userId, inviteId, async (tx, convite) => this.efetivarAceite(tx, convite, userId));
+  }
+
+  async recusarConvitePorId(userId: string, inviteId: string): Promise<'ok' | 'convite' | 'alheio' | 'usado'> {
+    const resultado = await this.comConviteId(userId, inviteId, async (tx, convite) => this.efetivarRecusa(tx, convite));
+    return resultado === 'pessoa' ? 'usado' : resultado;
+  }
+
+  private async efetivarAceite(
+    tx: { query: DataSource['query'] },
+    convite: LinhaConvite,
+    userId: string,
+  ): Promise<{ tripId: string }> {
+    await tx.query(
+      `UPDATE travel.trip_invitations
+       SET status = 'accepted', accepted_at = clock_timestamp(), invited_user_id = $2
+       WHERE id = $1`,
+      [convite.id, userId],
+    );
+    await tx.query(
+      `UPDATE travel.trip_participants
+       SET user_id = $2, joined_at = clock_timestamp()
+       WHERE id = $1 AND removed_at IS NULL`,
+      [convite.participant_id, userId],
+    );
+    return { tripId: convite.trip_id };
+  }
+
+  private async efetivarRecusa(
+    tx: { query: DataSource['query'] },
+    convite: LinhaConvite,
+  ): Promise<'ok'> {
+    await tx.query(`UPDATE travel.trip_invitations SET status = 'declined', declined_at = clock_timestamp() WHERE id = $1`, [convite.id]);
+    await tx.query(`UPDATE travel.trip_participants SET removed_at = clock_timestamp() WHERE id = $1 AND removed_at IS NULL`, [convite.participant_id]);
+    return 'ok';
   }
 
   async alterarPapel(userId: string, viagemId: string, participanteId: string, papel: PapelDoConvite): Promise<'ok' | 'ausente' | 'papel' | 'crianca' | 'sumido'> {
@@ -412,7 +492,7 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
       return await this.dados.transaction(async (tx) => {
         const linhas = await tx.query<LinhaConvite[]>(
           `SELECT i.id, i.trip_id, i.participant_id, i.status::text AS status, i.invited_email,
-                  i.role::text AS role, tr.title, lower(caller.email) AS caller_email
+                  i.invited_user_id, i.role::text AS role, tr.title, lower(caller.email) AS caller_email
            FROM travel.trip_invitation_tokens tok
            JOIN travel.trip_invitations i ON i.id = tok.invitation_id
            JOIN travel.trips tr ON tr.id = i.trip_id AND tr.deleted_at IS NULL AND tr.is_active
@@ -424,6 +504,42 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
         const convite = linhas[0];
         if (!convite) return 'convite';
         if (convite.caller_email !== convite.invited_email.toLowerCase()) return 'alheio';
+        if (convite.status !== 'pending') return 'usado';
+        await tx.query(
+          `UPDATE travel.trip_invitation_tokens SET opened_at = COALESCE(opened_at, clock_timestamp()) WHERE invitation_id = $1`,
+          [convite.id],
+        );
+        return efeito(tx, convite);
+      });
+    } catch (erro) {
+      if (codigoDe(erro) === '23505') return 'pessoa';
+      throw erro;
+    }
+  }
+
+  private async comConviteId<T>(
+    userId: string,
+    inviteId: string,
+    efeito: (tx: { query: DataSource['query'] }, convite: LinhaConvite) => Promise<T>,
+  ): Promise<T | 'convite' | 'alheio' | 'usado' | 'pessoa'> {
+    try {
+      return await this.dados.transaction(async (tx) => {
+        const linhas = await tx.query<(LinhaConvite & { invited_user_id: string | null })[]>(
+          `SELECT i.id, i.trip_id, i.participant_id, i.status::text AS status, i.invited_email,
+                  i.invited_user_id, i.role::text AS role, tr.title, lower(caller.email) AS caller_email
+           FROM travel.trip_invitations i
+           JOIN travel.trips tr ON tr.id = i.trip_id AND tr.deleted_at IS NULL AND tr.is_active
+           JOIN identity.users caller ON caller.id = $2 AND caller.deleted_at IS NULL
+           WHERE i.id = $1
+           FOR UPDATE OF i`,
+          [inviteId, userId],
+        );
+        const convite = linhas[0];
+        if (!convite) return 'convite';
+        const ehConvidado =
+          convite.invited_user_id === userId ||
+          convite.caller_email === convite.invited_email.toLowerCase();
+        if (!ehConvidado) return 'alheio';
         if (convite.status !== 'pending') return 'usado';
         await tx.query(
           `UPDATE travel.trip_invitation_tokens SET opened_at = COALESCE(opened_at, clock_timestamp()) WHERE invitation_id = $1`,
@@ -698,6 +814,7 @@ interface LinhaConvite {
   participant_id: string;
   status: string;
   invited_email: string;
+  invited_user_id?: string | null;
   role: PapelDoConvite;
   title: string;
   caller_email: string;
@@ -768,12 +885,32 @@ async function gravarConvites(
     );
     const token = randomBytes(32).toString('base64url');
     await tx.query(`INSERT INTO travel.trip_invitation_tokens (invitation_id, token_hash) VALUES ($1, $2)`, [convitesGravados[0].id, hashDe(token)]);
+    const inviteId = convitesGravados[0].id;
+    if (conta) {
+      await tx.query(
+        `INSERT INTO platform.outbox_events (aggregate_type, aggregate_id, event_type, payload)
+         VALUES ('trip_invitation', $1, 'notification.trip_invite', $2::jsonb)`,
+        [
+          inviteId,
+          JSON.stringify({
+            inviteId,
+            tripId: viagemId,
+            inviteeUserId: conta.id,
+            inviterName: nomeDeQuemConvida,
+            tripTitle: titulo,
+          }),
+        ],
+      );
+    }
     enviados.push({
       email,
       token,
       idioma: conta ? conta.locale : idiomaDeQuemConvida,
       nomeDeQuemConvida,
       titulo,
+      inviteId,
+      tripId: viagemId,
+      inviteeUserId: conta?.id ?? null,
     });
   }
   return enviados;

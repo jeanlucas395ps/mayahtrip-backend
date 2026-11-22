@@ -1,17 +1,22 @@
-import { Controller, Get, HttpException, HttpStatus, Inject, Param, Query, StreamableFile, UseGuards } from '@nestjs/common';
+import { Controller, Get, HttpException, HttpStatus, Inject, Param, Query, StreamableFile } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { CatalogoUseCase, LugarAusenteError, MidiaAusenteError } from '../../application/catalogo.use-case';
-import { AccessTokenGuard } from '../../../identidade/interface/http/guards/access-token.guard';
 
 @ApiTags('catalog')
 @Controller('catalog/places')
-@UseGuards(AccessTokenGuard)
 export class CatalogoController {
   constructor(@Inject(CatalogoUseCase) private readonly catalogo: CatalogoUseCase) {}
 
   @Get()
-  buscar(@Query('q') q?: string, @Query('idioma') idioma?: string) {
-    return this.catalogo.buscar(q, idioma);
+  buscar(
+    @Query('q') q?: string,
+    @Query('idioma') idioma?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+    @Query('lat') lat?: string,
+    @Query('lng') lng?: string,
+  ) {
+    return this.catalogo.buscar(q, idioma, page, pageSize, lat, lng);
   }
 
   @Get(':id')

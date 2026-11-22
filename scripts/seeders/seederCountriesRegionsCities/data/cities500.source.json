@@ -1,0 +1,14 @@
+{
+  "description": "Fonte do dump completo de cidades (cities500 + alternate names em pt/en/es).",
+  "license": "CC BY 4.0 — crédito a GeoNames (https://www.geonames.org)",
+  "upstream": {
+    "cities500": "https://download.geonames.org/export/dump/cities500.zip",
+    "alternateNamesV2": "https://download.geonames.org/export/dump/alternateNamesV2.zip",
+    "admin1": "https://download.geonames.org/export/dump/admin1CodesASCII.txt",
+    "countryInfo": "https://download.geonames.org/export/dump/countryInfo.txt"
+  },
+  "githubMirrorExample": "https://raw.githubusercontent.com/JulienChebance/geonames-cities-json/master/geonames.json",
+  "note": "O mirror do GitHub traz alternatenames sem idioma. O nosso formato (cities500.mayahtrip.json) é gerado por build-cities500-json.sh e inclui translations + aliases tipados.",
+  "localSample": "cities500.sample.json",
+  "generatedFull": "cities500.mayahtrip.json"
+}

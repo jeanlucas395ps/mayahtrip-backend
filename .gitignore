@@ -21,6 +21,9 @@ pnpm-debug.log*
 
 # Cache e sistema
 .cache/
+scripts/seeders/seederCountriesRegionsCities/.cache/
+scripts/seeders/seederCountriesRegionsCities/data/cities500.mayahtrip.json
+scripts/seeders/seederCountriesRegionsCities/sql/03-cities.generated.sql
 .eslintcache
 .DS_Store
 Thumbs.db
@@ -28,3 +31,4 @@ Thumbs.db
 # Editores
 .idea/
 .vscode/
+uploads/

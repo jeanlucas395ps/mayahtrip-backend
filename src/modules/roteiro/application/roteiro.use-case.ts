@@ -40,6 +40,19 @@ export class RoteiroUseCase {
     return this.roteiros.marcarFeito(userId, viagemId, paradaId, feito);
   }
 
+  removerParada(userId: string, viagemId: string, paradaId: string): Promise<RoteiroLido | FalhaRoteiro> {
+    return this.roteiros.removerParada(userId, viagemId, paradaId);
+  }
+
+  reordenarParadas(
+    userId: string,
+    viagemId: string,
+    diaId: string,
+    stopIds: string[],
+  ): Promise<RoteiroLido | FalhaRoteiro> {
+    return this.roteiros.reordenarParadas(userId, viagemId, diaId, stopIds);
+  }
+
   gerar(userId: string, viagemId: string, pedido: PedidoDeGeracao, chave?: string | null): Promise<GeracaoLida | FalhaRoteiro> {
     return this.roteiros.gerar(userId, viagemId, pedido, chave);
   }

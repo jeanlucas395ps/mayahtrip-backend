@@ -55,16 +55,20 @@ describe('Catálogo (e2e, Postgres real)', () => {
     const lugar = await semear(dados);
 
     const semToken = await request(app.getHttpServer()).get('/v1/catalog/places').query({ q: lugar.marca });
-    expect(semToken.status).toBe(401);
-    const vazio = await request(app.getHttpServer()).get('/v1/catalog/places').set(auth);
-    expect(vazio.body).toEqual([]);
+    expect(semToken.status).toBe(200);
+    expect(semToken.body).toMatchObject({ page: 1, pageSize: 10, total: expect.any(Number) });
+    expect(semToken.body.items.length).toBeGreaterThan(0);
+
+    const paginaVaziaQ = await request(app.getHttpServer()).get('/v1/catalog/places').query({ page: 1, pageSize: 10 });
+    expect(paginaVaziaQ.status).toBe(200);
+    expect(paginaVaziaQ.body).toMatchObject({ page: 1, pageSize: 10, items: expect.any(Array), total: expect.any(Number) });
 
     const porCategoria = await request(app.getHttpServer())
       .get('/v1/catalog/places')
       .query({ q: `Trattoria ${lugar.marca}`.toUpperCase(), idioma: 'es' })
       .set(auth);
     expect(porCategoria.status).toBe(200);
-    expect(porCategoria.body).toEqual([
+    expect(porCategoria.body.items).toEqual([
       {
         id: lugar.lugarId,
         slug: `lugar-${lugar.marca}`,
@@ -81,6 +85,8 @@ describe('Catálogo (e2e, Postgres real)', () => {
         ],
         averageRating: null,
         totalReviews: 0,
+        mediaCount: 0,
+        coverMediaId: null,
       },
     ]);
 
@@ -88,18 +94,20 @@ describe('Catálogo (e2e, Postgres real)', () => {
       .get('/v1/catalog/places')
       .query({ q: `Seed City ${lugar.marca}`, idioma: 'en' })
       .set(auth);
-    expect(porCidade.body).toEqual([expect.objectContaining({ id: lugar.lugarId, name: `Place ${lugar.marca}`, cityName: `Seed City ${lugar.marca}` })]);
+    expect(porCidade.body.items).toEqual([
+      expect.objectContaining({ id: lugar.lugarId, name: `Place ${lugar.marca}`, cityName: `Seed City ${lugar.marca}` }),
+    ]);
 
     const porNomeBase = await request(app.getHttpServer())
       .get('/v1/catalog/places')
       .query({ q: `Lugar ${lugar.marca}`, idioma: 'en' })
       .set(auth);
-    expect(porNomeBase.body).toEqual([expect.objectContaining({ id: lugar.lugarId, name: `Place ${lugar.marca}` })]);
+    expect(porNomeBase.body.items).toEqual([expect.objectContaining({ id: lugar.lugarId, name: `Place ${lugar.marca}` })]);
 
     const porPai = await request(app.getHttpServer()).get('/v1/catalog/places').query({ q: `Comer ${lugar.marca}` }).set(auth);
-    expect(porPai.body).toEqual([]);
+    expect(porPai.body.items).toEqual([]);
     const arquivado = await request(app.getHttpServer()).get('/v1/catalog/places').query({ q: `Arquivado ${lugar.marca}` }).set(auth);
-    expect(arquivado.body).toEqual([]);
+    expect(arquivado.body.items).toEqual([]);
 
     const ficha = await request(app.getHttpServer()).get(`/v1/catalog/places/${lugar.lugarId}`).query({ idioma: 'pt-PT' }).set(auth);
     expect(ficha.status).toBe(200);
@@ -148,9 +156,9 @@ describe('Catálogo (e2e, Postgres real)', () => {
     const ficha = await semearFicha(dados, lugar, armazenamento);
 
     const porBairro = await request(app.getHttpServer()).get('/v1/catalog/places').query({ q: `Trastevere ${lugar.marca}` }).set(auth);
-    expect(porBairro.body).toEqual([expect.objectContaining({ id: lugar.lugarId })]);
+    expect(porBairro.body.items).toEqual([expect.objectContaining({ id: lugar.lugarId })]);
     const bairroArquivado = await request(app.getHttpServer()).get('/v1/catalog/places').query({ q: `Sumido ${lugar.marca}` }).set(auth);
-    expect(bairroArquivado.body).toEqual([]);
+    expect(bairroArquivado.body.items).toEqual([]);
 
     const pagina = await request(app.getHttpServer()).get(`/v1/catalog/places/${lugar.lugarId}`).set(auth);
     expect(pagina.status).toBe(200);
@@ -225,6 +233,16 @@ describe('Catálogo (e2e, Postgres real)', () => {
        ($1, $2, 4, 'published'), ($1, $2, 5, 'published'), ($1, $2, 1, 'hidden')`,
       [lugar.lugarId, contaId],
     );
+    // Read model do catálogo: summary (não recalcula no GET — evita sobrescrever seeds).
+    await dados.query(
+      `INSERT INTO catalog.place_ratings_summary (place_id, average_rating, total_reviews)
+       VALUES ($1, 4.5, 2)
+       ON CONFLICT (place_id) DO UPDATE
+       SET average_rating = EXCLUDED.average_rating,
+           total_reviews = EXCLUDED.total_reviews,
+           updated_at = now()`,
+      [lugar.lugarId],
+    );
     await dados.query(
       `INSERT INTO catalog.place_community_tips (id, place_id, user_id, content, created_at) VALUES
        ($1, $2, $3, $4, '2026-11-01T00:00:00.000Z'),
@@ -242,7 +260,9 @@ describe('Catálogo (e2e, Postgres real)', () => {
     ]);
 
     const busca = await request(app.getHttpServer()).get('/v1/catalog/places').query({ q: `Lugar ${lugar.marca}` }).set(auth);
-    expect(busca.body).toEqual([expect.objectContaining({ id: lugar.lugarId, averageRating: 4.5, totalReviews: 2 })]);
+    expect(busca.body.items).toEqual([
+      expect.objectContaining({ id: lugar.lugarId, averageRating: 4.5, totalReviews: 2 }),
+    ]);
 
     const resumo = await dados.query<{ average_rating: string; total_reviews: number }[]>(
       `SELECT average_rating, total_reviews FROM catalog.place_ratings_summary WHERE place_id = $1`,

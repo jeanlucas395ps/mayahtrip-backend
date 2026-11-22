@@ -14,6 +14,7 @@ import { readmeConfig } from './config/readme.config';
 import { redisConfig } from './config/redis.config';
 import { signUpConfig } from './config/sign-up.config';
 import { storageConfig } from './config/storage.config';
+import { kafkaConfig } from './config/kafka.config';
 import { validationSchema } from './config/validation.schema';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { CorrelationIdMiddleware } from './common/logging/correlation-id.middleware';
@@ -37,7 +38,7 @@ import { ViagemModule } from './modules/viagem/viagem.module';
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
-      load: [appConfig, databaseConfig, authConfig, emailConfig, signUpConfig, readmeConfig, redisConfig, rateLimitConfig, storageConfig],
+      load: [appConfig, databaseConfig, authConfig, emailConfig, signUpConfig, readmeConfig, redisConfig, rateLimitConfig, storageConfig, kafkaConfig],
       validationSchema,
     }),
     TypeOrmModule.forRootAsync({

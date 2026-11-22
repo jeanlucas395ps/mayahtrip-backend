@@ -43,10 +43,146 @@ export class CatalogoAdminController {
     return lista;
   }
 
+  @Get('relevant-places')
+  listarRelevantes() {
+    return this.catalogo.listarRelevantes();
+  }
+
+  @Post('relevant-places')
+  async adicionarRelevante(
+    @Req() request: RequestComAdmin,
+    @Body(new ValidationPipe({ whitelist: true, transform: true }))
+    dto: { placeId: string; sortOrder?: number },
+  ) {
+    const lugar = await this.catalogo.adicionarRelevante(dto.placeId, dto.sortOrder);
+    if (lugar === 'ausente') throw new HttpException({ message: 'Lugar não encontrado.' }, HttpStatus.NOT_FOUND);
+    if (lugar === 'duplicado') throw new HttpException({ message: 'Lugar já está na lista.' }, HttpStatus.CONFLICT);
+    await this.auditar(request, 'relevant_place.add', lugar.placeId, { name: lugar.name });
+    return lugar;
+  }
+
+  @Delete('relevant-places/:placeId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async removerRelevante(@Req() request: RequestComAdmin, @Param('placeId') placeId: string) {
+    const ok = await this.catalogo.removerRelevante(placeId);
+    if (ok === 'ausente') throw new HttpException({ message: 'Lugar não está na lista.' }, HttpStatus.NOT_FOUND);
+    await this.auditar(request, 'relevant_place.remove', placeId, {});
+  }
+
   /** Busca read-only para o seletor de cidade do lugar. */
   @Get('cities')
-  cidades(@Query('q') q?: string) {
+  cidades(@Query('q') q?: string, @Query('page') page?: string, @Query('countryId') countryId?: string) {
+    if (page !== undefined || countryId !== undefined) {
+      return this.catalogo.listarCidadesAdmin(q, countryId, page);
+    }
     return this.catalogo.buscarCidades(q);
+  }
+
+  @Get('countries')
+  paises(@Query('q') q?: string, @Query('page') page?: string) {
+    return this.catalogo.listarPaises(q, page);
+  }
+
+  @Post('countries')
+  async criarPais(
+    @Req() request: RequestComAdmin,
+    @Body(new ValidationPipe({ whitelist: true, transform: true }))
+    dto: { name: string; iso2?: string; iso3?: string; isPopular?: boolean; popularSort?: number },
+  ) {
+    const pais = await this.catalogo.salvarPais(null, dto);
+    if (typeof pais === 'string') throw falhaGeo(pais);
+    await this.auditar(request, 'country.create', pais.id, { name: pais.name });
+    return pais;
+  }
+
+  @Patch('countries/:id')
+  async editarPais(
+    @Req() request: RequestComAdmin,
+    @Param('id') id: string,
+    @Body(new ValidationPipe({ whitelist: true, transform: true }))
+    dto: { name: string; iso2?: string; iso3?: string; isPopular?: boolean; popularSort?: number },
+  ) {
+    const pais = await this.catalogo.salvarPais(id, dto);
+    if (typeof pais === 'string') throw falhaGeo(pais);
+    await this.auditar(request, 'country.update', pais.id, { name: pais.name });
+    return pais;
+  }
+
+  @Post('countries/:id/cover')
+  @UseInterceptors(FileInterceptor('arquivo', { limits: { fileSize: LIMITE_MULTER } }))
+  async capaPais(
+    @Req() request: RequestComAdmin,
+    @Param('id') id: string,
+    @UploadedFile() arquivo: { buffer?: Buffer; mimetype?: string } | undefined,
+  ) {
+    if (!arquivo?.buffer || !arquivo.mimetype) {
+      throw new HttpException({ message: 'Envie uma imagem JPG, PNG ou WebP.' }, HttpStatus.BAD_REQUEST);
+    }
+    const pais = await this.catalogo.capaPais(id, arquivo.buffer, arquivo.mimetype);
+    if (pais === 'ausente') throw new HttpException({ message: 'País não encontrado.' }, HttpStatus.NOT_FOUND);
+    if (pais === 'invalido') {
+      throw new HttpException({ message: 'Envie uma imagem JPG, PNG ou WebP.' }, HttpStatus.BAD_REQUEST);
+    }
+    await this.auditar(request, 'country.cover', pais.id, { coverStorageKey: pais.coverStorageKey });
+    return pais;
+  }
+
+  @Post('cities')
+  async criarCidade(
+    @Req() request: RequestComAdmin,
+    @Body(new ValidationPipe({ whitelist: true, transform: true }))
+    dto: {
+      name: string;
+      countryId: string;
+      latitude?: number;
+      longitude?: number;
+      isPopular?: boolean;
+      popularSort?: number;
+    },
+  ) {
+    const cidade = await this.catalogo.salvarCidade(null, dto);
+    if (typeof cidade === 'string') throw falhaGeo(cidade);
+    await this.auditar(request, 'city.create', cidade.id, { name: cidade.name });
+    return cidade;
+  }
+
+  @Patch('cities/:id')
+  async editarCidade(
+    @Req() request: RequestComAdmin,
+    @Param('id') id: string,
+    @Body(new ValidationPipe({ whitelist: true, transform: true }))
+    dto: {
+      name: string;
+      countryId: string;
+      latitude?: number;
+      longitude?: number;
+      isPopular?: boolean;
+      popularSort?: number;
+    },
+  ) {
+    const cidade = await this.catalogo.salvarCidade(id, dto);
+    if (typeof cidade === 'string') throw falhaGeo(cidade);
+    await this.auditar(request, 'city.update', cidade.id, { name: cidade.name });
+    return cidade;
+  }
+
+  @Post('cities/:id/cover')
+  @UseInterceptors(FileInterceptor('arquivo', { limits: { fileSize: LIMITE_MULTER } }))
+  async capaCidade(
+    @Req() request: RequestComAdmin,
+    @Param('id') id: string,
+    @UploadedFile() arquivo: { buffer?: Buffer; mimetype?: string } | undefined,
+  ) {
+    if (!arquivo?.buffer || !arquivo.mimetype) {
+      throw new HttpException({ message: 'Envie uma imagem JPG, PNG ou WebP.' }, HttpStatus.BAD_REQUEST);
+    }
+    const cidade = await this.catalogo.capaCidade(id, arquivo.buffer, arquivo.mimetype);
+    if (cidade === 'ausente') throw new HttpException({ message: 'Cidade não encontrada.' }, HttpStatus.NOT_FOUND);
+    if (cidade === 'invalido') {
+      throw new HttpException({ message: 'Envie uma imagem JPG, PNG ou WebP.' }, HttpStatus.BAD_REQUEST);
+    }
+    await this.auditar(request, 'city.cover', cidade.id, { coverStorageKey: cidade.coverStorageKey });
+    return cidade;
   }
 
   @Post('places')
@@ -236,6 +372,13 @@ function httpDe(falha: FalhaCatalogo): HttpException {
   if (falha === 'referencia') return new HttpException({ message: 'Já existe essa referência externa.' }, HttpStatus.CONFLICT);
   if (falha === 'em_uso') return new HttpException({ message: 'A categoria está em uso.' }, HttpStatus.CONFLICT);
   if (falha === 'mesmo') return new HttpException({ message: 'Escolha outro lugar.' }, HttpStatus.CONFLICT);
+  return new HttpException({ message: 'Dados inválidos.' }, HttpStatus.BAD_REQUEST);
+}
+
+function falhaGeo(falha: FalhaCatalogo): HttpException {
+  if (falha === 'ausente') return new HttpException({ message: 'Registro não encontrado.' }, HttpStatus.NOT_FOUND);
+  if (falha === 'slug') return new HttpException({ message: 'ISO já em uso.' }, HttpStatus.CONFLICT);
+  if (falha === 'cidade') return new HttpException({ message: 'País não encontrado.' }, HttpStatus.BAD_REQUEST);
   return new HttpException({ message: 'Dados inválidos.' }, HttpStatus.BAD_REQUEST);
 }
 

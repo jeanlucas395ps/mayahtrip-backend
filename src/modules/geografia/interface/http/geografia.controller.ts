@@ -1,22 +1,66 @@
-import { Controller, Get, HttpException, HttpStatus, Inject, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, HttpException, HttpStatus, Inject, Param, Query, StreamableFile } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { CidadeAusenteError, GeografiaUseCase } from '../../application/geografia.use-case';
-import { AccessTokenGuard } from '../../../identidade/interface/http/guards/access-token.guard';
+import {
+  CidadeAusenteError,
+  GeografiaUseCase,
+  MidiaAusenteError,
+} from '../../application/geografia.use-case';
 
+/**
+ * Leitura pública da geografia (Nova Viagem / mapa).
+ * Escrita de capas e popularidade fica no admin.
+ */
 @ApiTags('geography')
 @Controller('geography')
-@UseGuards(AccessTokenGuard)
 export class GeografiaController {
   constructor(@Inject(GeografiaUseCase) private readonly geografia: GeografiaUseCase) {}
 
+  /** Alias legado: mesma busca paginada de cidades. */
   @Get('destinations')
-  destinos(@Query('q') q?: string, @Query('idioma') idioma?: string) {
-    return this.geografia.destinos(q, idioma);
+  destinos(
+    @Query('q') q?: string,
+    @Query('idioma') idioma?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    return this.geografia.destinos(q, idioma, page, pageSize);
+  }
+
+  @Get('cities/popular')
+  cidadesPopulares(@Query('idioma') idioma?: string) {
+    return this.geografia.cidadesPopulares(idioma);
+  }
+
+  @Get('cities')
+  cidades(
+    @Query('q') q?: string,
+    @Query('idioma') idioma?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    return this.geografia.destinos(q, idioma, page, pageSize);
+  }
+
+  @Get('cities/:id/cover')
+  async capaCidade(@Param('id') id: string): Promise<StreamableFile> {
+    const arquivo = await executar(() => this.geografia.capaCidade(id));
+    return new StreamableFile(arquivo.bytes, { type: arquivo.mime });
   }
 
   @Get('cities/:id')
   cidade(@Param('id') id: string, @Query('idioma') idioma?: string) {
     return executar(() => this.geografia.cidade(id, idioma));
+  }
+
+  @Get('countries/popular')
+  paisesPopulares(@Query('idioma') idioma?: string) {
+    return this.geografia.paisesPopulares(idioma);
+  }
+
+  @Get('countries/:id/cover')
+  async capaPais(@Param('id') id: string): Promise<StreamableFile> {
+    const arquivo = await executar(() => this.geografia.capaPais(id));
+    return new StreamableFile(arquivo.bytes, { type: arquivo.mime });
   }
 
   @Get('countries')
@@ -36,6 +80,9 @@ async function executar<T>(acao: () => Promise<T>): Promise<T> {
   } catch (erro) {
     if (erro instanceof CidadeAusenteError) {
       throw new HttpException({ message: 'Cidade não encontrada.' }, HttpStatus.NOT_FOUND);
+    }
+    if (erro instanceof MidiaAusenteError) {
+      throw new HttpException({ message: 'Mídia não encontrada.' }, HttpStatus.NOT_FOUND);
     }
     throw erro;
   }

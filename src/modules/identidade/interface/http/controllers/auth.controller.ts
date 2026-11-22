@@ -6,13 +6,16 @@ import {
   HttpException,
   HttpStatus,
   Inject,
+  Logger,
   Post,
   Query,
   Req,
   UseGuards,
   ValidationPipe,
 } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { Request } from 'express';
+import { NotificacaoUseCase } from '../../../../notificacao/application/notificacao.use-case';
 import { ConfirmarContaUseCase, ReenviarCodigoUseCase } from '../../../application/use-cases/confirmar-conta.use-case';
 import { EntrarComGoogleUseCase, EntrarComSenhaUseCase } from '../../../application/use-cases/entrar.use-case';
 import { EmitirHandoffUseCase, TrocarHandoffUseCase } from '../../../application/use-cases/handoff.use-case';
@@ -52,7 +55,10 @@ const MENSAGEM_CADASTRO =
 
 @Controller('auth')
 export class AuthController {
+  private readonly log = new Logger(AuthController.name);
+
   constructor(
+    @Inject(ModuleRef) private readonly moduleRef: ModuleRef,
     @Inject(CriarContaUseCase) private readonly criarConta: CriarContaUseCase,
     @Inject(ConfirmarContaUseCase) private readonly confirmarConta: ConfirmarContaUseCase,
     @Inject(ReenviarCodigoUseCase) private readonly reenviarCodigo: ReenviarCodigoUseCase,
@@ -126,6 +132,14 @@ export class AuthController {
     const resultado = await this.confirmarConta.executar(dto.email, dto.codigo);
 
     if (resultado.tipo === 'confirmada') {
+      try {
+        const avisos = this.moduleRef.get(NotificacaoUseCase, { strict: false });
+        await avisos.vincularConvitesPendentesDoEmail(resultado.userId, resultado.email);
+      } catch (erro) {
+        this.log.warn(
+          `Convites pendentes pós-cadastro: ${erro instanceof Error ? erro.message : String(erro)}`,
+        );
+      }
       return { mensagem: mensagem('confirmada', locale) };
     }
 

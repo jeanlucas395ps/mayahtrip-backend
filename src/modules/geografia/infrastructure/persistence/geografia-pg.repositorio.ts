@@ -6,20 +6,26 @@ import {
   DestinoLido,
   GeografiaRepositorio,
   IdiomaGeografia,
+  PaginaDeDestinos,
   PaisLido,
 } from '../../domain/ports/geografia.port';
-
-const LIMITE_DESTINOS = 20;
 
 @Injectable()
 export class GeografiaPgRepositorio implements GeografiaRepositorio {
   constructor(@Inject(DataSource) private readonly dados: DataSource) {}
 
-  async buscarDestinos(texto: string, idioma: IdiomaGeografia): Promise<DestinoLido[]> {
-    const busca = comoBusca(texto);
-    const linhas = await this.dados.query<LinhaDestino[]>(
-      `${baseCidade}
-       WHERE c.name ILIKE $2 ESCAPE '\\'
+  async buscarDestinos(
+    texto: string,
+    idioma: IdiomaGeografia,
+    page: number,
+    pageSize: number,
+  ): Promise<PaginaDeDestinos> {
+    const offset = (page - 1) * pageSize;
+    const temBusca = texto.trim().length > 0;
+    const busca = temBusca ? comoBusca(texto) : null;
+
+    const where = temBusca
+      ? `WHERE c.name ILIKE $2 ESCAPE '\\'
           OR p.name ILIKE $2 ESCAPE '\\'
           OR COALESCE(tc.translated_name, '') ILIKE $2 ESCAPE '\\'
           OR COALESCE(tp.translated_name, '') ILIKE $2 ESCAPE '\\'
@@ -34,12 +40,42 @@ export class GeografiaPgRepositorio implements GeografiaRepositorio {
             WHERE a.entity_type = 'country' AND a.entity_id = p.id
               AND (a.locale IS NULL OR a.locale = $1)
               AND a.alias ILIKE $2 ESCAPE '\\'
-          )
-       ORDER BY city_name, country_name
-       LIMIT ${LIMITE_DESTINOS}`,
-      [idioma, busca],
+          )`
+      : '';
+
+    const paramsCount = temBusca ? [idioma, busca] : [idioma];
+    const totalLinhas = await this.dados.query<{ total: string }[]>(
+      `SELECT COUNT(*)::text AS total
+       FROM geography.cities c
+       JOIN geography.countries p ON p.id = c.country_id
+       LEFT JOIN geography.geographic_translations tc
+         ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $1
+       LEFT JOIN geography.geographic_translations tp
+         ON tp.entity_type = 'country' AND tp.entity_id = p.id AND tp.locale = $1
+       ${where}`,
+      paramsCount,
     );
-    return linhas.map(paraDestino);
+
+    const limitParam = temBusca ? 3 : 2;
+    const offsetParam = temBusca ? 4 : 3;
+    const paramsLista = temBusca
+      ? [idioma, busca, pageSize, offset]
+      : [idioma, pageSize, offset];
+
+    const linhas = await this.dados.query<LinhaDestino[]>(
+      `${baseCidade}
+       ${where}
+       ORDER BY city_name ASC, country_name ASC
+       LIMIT $${limitParam} OFFSET $${offsetParam}`,
+      paramsLista,
+    );
+
+    return {
+      items: linhas.map(paraDestino),
+      total: Number(totalLinhas[0]?.total ?? 0),
+      page,
+      pageSize,
+    };
   }
 
   async cidade(id: string, idioma: IdiomaGeografia): Promise<CidadeLida | null> {
@@ -54,9 +90,25 @@ export class GeografiaPgRepositorio implements GeografiaRepositorio {
     };
   }
 
+  async chaveCapaCidade(id: string): Promise<string | null> {
+    const linhas = await this.dados.query<{ cover_storage_key: string | null }[]>(
+      `SELECT cover_storage_key FROM geography.cities WHERE id = $1`,
+      [id],
+    );
+    return linhas[0]?.cover_storage_key ?? null;
+  }
+
+  async chaveCapaPais(id: string): Promise<string | null> {
+    const linhas = await this.dados.query<{ cover_storage_key: string | null }[]>(
+      `SELECT cover_storage_key FROM geography.countries WHERE id = $1`,
+      [id],
+    );
+    return linhas[0]?.cover_storage_key ?? null;
+  }
+
   async paises(idioma: IdiomaGeografia): Promise<PaisLido[]> {
     const linhas = await this.dados.query<LinhaPais[]>(
-      `SELECT p.id, p.iso2,
+      `SELECT p.id, p.iso2, p.cover_storage_key, p.is_popular, p.popular_sort,
               COALESCE(tp.translated_name, p.name) AS name,
               cont.id AS continent_id,
               COALESCE(tcont.translated_name, cont.name) AS continent_name
@@ -69,13 +121,36 @@ export class GeografiaPgRepositorio implements GeografiaRepositorio {
        ORDER BY name, p.id`,
       [idioma],
     );
-    return linhas.map((linha) => ({
-      id: linha.id,
-      iso2: linha.iso2,
-      name: linha.name,
-      continentId: linha.continent_id,
-      continentName: linha.continent_name,
-    }));
+    return linhas.map(paraPais);
+  }
+
+  async paisesPopulares(idioma: IdiomaGeografia): Promise<PaisLido[]> {
+    const linhas = await this.dados.query<LinhaPais[]>(
+      `SELECT p.id, p.iso2, p.cover_storage_key, p.is_popular, p.popular_sort,
+              COALESCE(tp.translated_name, p.name) AS name,
+              cont.id AS continent_id,
+              COALESCE(tcont.translated_name, cont.name) AS continent_name
+       FROM geography.countries p
+       LEFT JOIN geography.continents cont ON cont.id = p.continent_id
+       LEFT JOIN geography.geographic_translations tp
+         ON tp.entity_type = 'country' AND tp.entity_id = p.id AND tp.locale = $1
+       LEFT JOIN geography.geographic_translations tcont
+         ON tcont.entity_type = 'continent' AND tcont.entity_id = cont.id AND tcont.locale = $1
+       WHERE p.is_popular
+       ORDER BY p.popular_sort ASC, name ASC`,
+      [idioma],
+    );
+    return linhas.map(paraPais);
+  }
+
+  async cidadesPopulares(idioma: IdiomaGeografia): Promise<DestinoLido[]> {
+    const linhas = await this.dados.query<LinhaDestino[]>(
+      `${baseCidade}
+       WHERE c.is_popular
+       ORDER BY c.popular_sort ASC, city_name ASC`,
+      [idioma],
+    );
+    return linhas.map(paraDestino);
   }
 
   async continentes(idioma: IdiomaGeografia): Promise<ContinenteLido[]> {
@@ -105,8 +180,12 @@ const baseCidade = `
          COALESCE(tc.translated_name, c.name) AS city_name,
          p.id AS country_id,
          COALESCE(tp.translated_name, p.name) AS country_name,
+         p.iso2 AS country_iso2,
          COALESCE(tcont.translated_name, cont.name) AS continent_name,
          COALESCE(tr.translated_name, r.name) AS region_name,
+         c.cover_storage_key,
+         p.cover_storage_key AS country_cover_storage_key,
+         c.is_popular,
          c.latitude, c.longitude, c.timezone
   FROM geography.cities c
   JOIN geography.countries p ON p.id = c.country_id
@@ -127,8 +206,12 @@ interface LinhaDestino {
   city_name: string;
   country_id: string;
   country_name: string;
+  country_iso2: string | null;
   continent_name: string | null;
   region_name: string | null;
+  cover_storage_key: string | null;
+  country_cover_storage_key: string | null;
+  is_popular: boolean;
 }
 
 interface LinhaCidade extends LinhaDestino {
@@ -143,6 +226,9 @@ interface LinhaPais {
   name: string;
   continent_id: string | null;
   continent_name: string | null;
+  cover_storage_key: string | null;
+  is_popular: boolean;
+  popular_sort: number;
 }
 
 interface LinhaContinente {
@@ -158,8 +244,25 @@ function paraDestino(linha: LinhaDestino): DestinoLido {
     cityName: linha.city_name,
     countryId: linha.country_id,
     countryName: linha.country_name,
+    countryIso2: linha.country_iso2,
     continentName: linha.continent_name,
     regionName: linha.region_name,
+    coverStorageKey: linha.cover_storage_key,
+    countryCoverStorageKey: linha.country_cover_storage_key,
+    isPopular: Boolean(linha.is_popular),
+  };
+}
+
+function paraPais(linha: LinhaPais): PaisLido {
+  return {
+    id: linha.id,
+    iso2: linha.iso2,
+    name: linha.name,
+    continentId: linha.continent_id,
+    continentName: linha.continent_name,
+    coverStorageKey: linha.cover_storage_key,
+    isPopular: Boolean(linha.is_popular),
+    popularSort: Number(linha.popular_sort ?? 0),
   };
 }
 

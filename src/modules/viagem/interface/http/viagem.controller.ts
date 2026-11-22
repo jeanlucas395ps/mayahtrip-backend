@@ -23,7 +23,16 @@ import { ApiTags } from '@nestjs/swagger';
 import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface/http/guards/access-token.guard';
 import { ViagemUseCase } from '../../application/viagem.use-case';
 import { Carteira, ConviteAberto, FalhaViagem, ViagemLida } from '../../domain/ports/viagem.port';
-import { ConviteDto, CriarViagemDto, PapelDto, PosseDto, RenomearParticipanteDto, TokenDeConviteDto, VisibilidadeDto } from './dto/viagem.dto';
+import {
+  AtualizarViagemDto,
+  ConviteDto,
+  CriarViagemDto,
+  PapelDto,
+  PosseDto,
+  RenomearParticipanteDto,
+  TokenDeConviteDto,
+  VisibilidadeDto,
+} from './dto/viagem.dto';
 
 const LIMITE_MULTER = 10 * 1024 * 1024;
 
@@ -44,6 +53,15 @@ export class ViagemController {
   @HttpCode(HttpStatus.CREATED)
   async criar(@Req() request: RequestComConta, @Body(corpo(CriarViagemDto)) dto: CriarViagemDto): Promise<ViagemLida> {
     return responder(this.viagens.criar(request.contaId, dto));
+  }
+
+  @Patch(':id')
+  async atualizar(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Body(corpo(AtualizarViagemDto)) dto: AtualizarViagemDto,
+  ): Promise<ViagemLida> {
+    return responder(this.viagens.atualizar(request.contaId, id, dto));
   }
 
   @Post(':id/invitations')
@@ -153,6 +171,18 @@ export class ConviteController {
     if (resultado !== 'ok') throw httpDe(resultado);
     return { status: 'declined' };
   }
+
+  @Post(':inviteId/accept')
+  async aceitarPorId(@Req() request: RequestComConta, @Param('inviteId') inviteId: string): Promise<ViagemLida> {
+    return responder(this.viagens.aceitarConvitePorId(request.contaId, inviteId));
+  }
+
+  @Post(':inviteId/decline')
+  async recusarPorId(@Req() request: RequestComConta, @Param('inviteId') inviteId: string): Promise<{ status: 'declined' }> {
+    const resultado = await this.viagens.recusarConvitePorId(request.contaId, inviteId);
+    if (resultado !== 'ok') throw httpDe(resultado);
+    return { status: 'declined' };
+  }
 }
 
 async function responder(pedido: Promise<ViagemLida | FalhaViagem>): Promise<ViagemLida> {
@@ -191,7 +221,10 @@ function httpDe(falha: FalhaViagem): HttpException {
   if (falha === 'entrada') return new HttpException({ message: 'Escolha alguém que já entrou na viagem.' }, HttpStatus.CONFLICT);
   if (falha === 'privada') return new HttpException({ message: 'Esta viagem é privada.' }, HttpStatus.NOT_FOUND);
   if (falha === 'publicar') return new HttpException({ message: 'Só o dono publica a viagem.' }, HttpStatus.FORBIDDEN);
-  return new HttpException({ message: 'A configuração da viagem não está disponível.' }, HttpStatus.INTERNAL_SERVER_ERROR);
+  if (falha === 'config') {
+    return new HttpException({ message: 'A configuração da viagem não está disponível.' }, HttpStatus.INTERNAL_SERVER_ERROR);
+  }
+  return new HttpException({ message: 'Não foi possível concluir a operação da viagem.' }, HttpStatus.INTERNAL_SERVER_ERROR);
 }
 
 function corpo<T>(tipo: new () => T): ValidationPipe {
