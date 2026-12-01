@@ -236,6 +236,7 @@ pm2 save
 pm2 startup systemd -u root --hp /root >/dev/null 2>&1 || true
 sleep 2
 curl -sS -o /dev/null -w "local_docs=%{http_code}\n" "http://127.0.0.1:$API_PORT/docs" || true
+curl -sS -o /dev/null -w "local_metrics=%{http_code}\n" "http://127.0.0.1:$API_PORT/metrics" || true
 pm2 status "$PM2_NAME"
 EOF
 
@@ -251,4 +252,5 @@ info "6/6 Checagem pública"
 sleep 2
 curl -sS -o /dev/null -w "https_docs=%{http_code}\n" "https://$API_DOMAIN/docs"
 curl -sS -o /dev/null -w "https_readme=%{http_code}\n" "https://$API_DOMAIN/readme" || true
+curl -sS -o /dev/null -w "https_metrics=%{http_code}\n" "https://$API_DOMAIN/metrics" || true
 info "Deploy api-v2 OK (branch: $BRANCH) → https://$API_DOMAIN/docs"

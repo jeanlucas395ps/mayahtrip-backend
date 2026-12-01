@@ -12,6 +12,9 @@ async function bootstrap(): Promise<void> {
   });
 
   prepararAplicacao(app);
+  // O Apache local é o único proxy. Com isto, req.ip é o cliente e o
+  // scrape do Prometheus em 127.0.0.1 continua a ser loopback.
+  app.getHttpAdapter().getInstance().set('trust proxy', 'loopback');
 
   const config = app.get(ConfigService);
   const port = config.get<number>('app.port', 3000);
