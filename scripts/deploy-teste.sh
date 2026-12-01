@@ -151,13 +151,28 @@ rsync -az --delete \
   "$BACKEND_DIR/" "$SSH_HOST:$API_DIR/"
 
 info "3/6 Garantindo .env de teste"
-if ! ssh_teste "test -f $API_DIR/.env"; then
-  TMP_ENV="$(mktemp)"
+# CI: DEPLOY_ENV_FILE=.env gerado do GitHub Environment → sobe e aplica overlays HML.
+# Manual: se não existir .env no servidor, copia local/.env.example; depois overlays.
+TMP_ENV="$(mktemp)"
+if [[ -n "${DEPLOY_ENV_FILE:-}" ]]; then
+  if [[ ! -f "$DEPLOY_ENV_FILE" ]]; then
+    echo "DEPLOY_ENV_FILE=$DEPLOY_ENV_FILE não encontrado" >&2
+    exit 1
+  fi
+  cp "$DEPLOY_ENV_FILE" "$TMP_ENV"
+  UPLOAD_ENV=1
+elif ! ssh_teste "test -f $API_DIR/.env"; then
   if [[ -f "$BACKEND_DIR/.env" ]]; then
     cp "$BACKEND_DIR/.env" "$TMP_ENV"
   else
     cp "$BACKEND_DIR/.env.example" "$TMP_ENV"
   fi
+  UPLOAD_ENV=1
+else
+  UPLOAD_ENV=0
+fi
+
+if [[ "$UPLOAD_ENV" == "1" ]]; then
   python3 - "$TMP_ENV" <<'PY'
 import re, sys
 path = sys.argv[1]
@@ -186,8 +201,8 @@ for k, v in repl.items():
 open(path, "w").write(text)
 PY
   scp_teste "$TMP_ENV" "$SSH_HOST:$API_DIR/.env"
-  rm -f "$TMP_ENV"
 fi
+rm -f "$TMP_ENV"
 
 ssh_teste "bash -s" <<EOF
 set -euo pipefail

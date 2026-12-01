@@ -1,0 +1,124 @@
+name: Deploy HML
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: hml-api-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Testes unitários
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+
+  deploy:
+    name: Deploy HML
+    needs: test
+    runs-on: ubuntu-latest
+    environment: hml
+    env:
+      DEPLOY_SSH_HOST: ${{ vars.DEPLOY_SSH_HOST }}
+      # App secrets do GitHub Environment → render-dotenv → servidor
+      JWT_ACCESS_SECRET: ${{ secrets.JWT_ACCESS_SECRET }}
+      JWT_ACCESS_TTL_SECONDS: ${{ secrets.JWT_ACCESS_TTL_SECONDS }}
+      SMTP_HOST: ${{ secrets.SMTP_HOST }}
+      SMTP_PORT: ${{ secrets.SMTP_PORT }}
+      SMTP_USER: ${{ secrets.SMTP_USER }}
+      SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+      SMTP_FROM: ${{ secrets.SMTP_FROM }}
+      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      MAIL_MAILER: ${{ secrets.MAIL_MAILER }}
+      MAIL_HOST: ${{ secrets.MAIL_HOST }}
+      MAIL_PORT: ${{ secrets.MAIL_PORT }}
+      MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
+      MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+      MAIL_ENCRYPTION: ${{ secrets.MAIL_ENCRYPTION }}
+      MAIL_FROM_ADDRESS: ${{ secrets.MAIL_FROM_ADDRESS }}
+      MAIL_FROM_NAME: ${{ secrets.MAIL_FROM_NAME }}
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_IOS_CLIENT_ID: ${{ secrets.GOOGLE_IOS_CLIENT_ID }}
+      GOOGLE_ANDROID_CLIENT_ID: ${{ secrets.GOOGLE_ANDROID_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      GOOGLE_REDIRECT_URI: ${{ secrets.GOOGLE_REDIRECT_URI }}
+      GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+      GOOGLE_PLACES_API_KEY: ${{ secrets.GOOGLE_PLACES_API_KEY }}
+      GOOGLE_PLACES_CACHE_TTL_SECONDS: ${{ secrets.GOOGLE_PLACES_CACHE_TTL_SECONDS }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_GPT5_API_URL: ${{ secrets.OPENAI_GPT5_API_URL }}
+      OPENAI_GPT5_TIMEOUT: ${{ secrets.OPENAI_GPT5_TIMEOUT }}
+      CHAT_HIBRIDO_MAX_EXECUTION: ${{ secrets.CHAT_HIBRIDO_MAX_EXECUTION }}
+      OPENAI_GPT5_STORE: ${{ secrets.OPENAI_GPT5_STORE }}
+      OPENAI_GPT5_MODEL: ${{ secrets.OPENAI_GPT5_MODEL }}
+      OPENAI_GPT5_REASONING_EFFORT: ${{ secrets.OPENAI_GPT5_REASONING_EFFORT }}
+      OPENAI_GPT5_VERBOSITY: ${{ secrets.OPENAI_GPT5_VERBOSITY }}
+      FILESYSTEM_DISK: ${{ secrets.FILESYSTEM_DISK }}
+      GCS_PROJECT_ID: ${{ secrets.GCS_PROJECT_ID }}
+      GCS_KEY_FILE: ${{ secrets.GCS_KEY_FILE }}
+      GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+      GCS_BUCKET_PLACES: ${{ secrets.GCS_BUCKET_PLACES }}
+      GCS_BUCKET_DB_BACKUPS: ${{ secrets.GCS_BUCKET_DB_BACKUPS }}
+      ASAAS_API_KEY: ${{ secrets.ASAAS_API_KEY }}
+      ASAAS_ENV: ${{ secrets.ASAAS_ENV }}
+      ASAAS_API_URL: ${{ secrets.ASAAS_API_URL }}
+      ASAAS_WEBHOOK_TOKEN: ${{ secrets.ASAAS_WEBHOOK_TOKEN }}
+      TIKTOK_API_ENABLED: ${{ secrets.TIKTOK_API_ENABLED }}
+      TIKTOK_API_KEY: ${{ secrets.TIKTOK_API_KEY }}
+      TIKTOK_API_BASE_URL: ${{ secrets.TIKTOK_API_BASE_URL }}
+      TIKTOK_RAPIDAPI_HOST: ${{ secrets.TIKTOK_RAPIDAPI_HOST }}
+      ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+      ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+      UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
+      UNSPLASH_API_URL: ${{ secrets.UNSPLASH_API_URL }}
+      FCM_PROJECT_ID: ${{ secrets.FCM_PROJECT_ID }}
+      FCM_CLIENT_EMAIL: ${{ secrets.FCM_CLIENT_EMAIL }}
+      FCM_PRIVATE_KEY: ${{ secrets.FCM_PRIVATE_KEY }}
+      FCM_WEB_PUSH_VAPID_KEY: ${{ secrets.FCM_WEB_PUSH_VAPID_KEY }}
+      MAYA_FREE_DAILY_LIMIT: ${{ secrets.MAYA_FREE_DAILY_LIMIT }}
+      MAYA_PRO_DAILY_LIMIT: ${{ secrets.MAYA_PRO_DAILY_LIMIT }}
+      UPLOADS_DIR: ${{ secrets.UPLOADS_DIR }}
+      KAFKA_TOPIC_PLACE_UPSERT: ${{ secrets.KAFKA_TOPIC_PLACE_UPSERT }}
+      KAFKA_GROUP_ID_CATALOG: ${{ secrets.KAFKA_GROUP_ID_CATALOG }}
+      KAFKA_TOPIC_ITINERARY_GENERATION: ${{ secrets.KAFKA_TOPIC_ITINERARY_GENERATION }}
+      KAFKA_TOPIC_PUSH_DELIVERY: ${{ secrets.KAFKA_TOPIC_PUSH_DELIVERY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: SSH agent
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+
+      - name: Known hosts
+        env:
+          KNOWN: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          HOST="${DEPLOY_SSH_HOST:-root@72.62.138.110}"
+          HOST="${HOST#*@}"
+          if [ -n "$KNOWN" ]; then
+            printf '%s\n' "$KNOWN" >> ~/.ssh/known_hosts
+          else
+            ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+          fi
+
+      - name: Render .env do Environment
+        run: |
+          python3 scripts/ci/render-dotenv-from-env.py > .env.hml
+          test -s .env.hml
+
+      - name: Deploy (mesmo script do manual)
+        env:
+          DEPLOY_ENV_FILE: ${{ github.workspace }}/.env.hml
+        run: ./scripts/deploy-teste.sh
