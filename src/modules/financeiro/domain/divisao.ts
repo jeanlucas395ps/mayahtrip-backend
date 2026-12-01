@@ -31,27 +31,27 @@ export function fecharDivisao(valor: number, partes: ParteDaDivisao[]): ParteFec
       shareAmount: indice === ordenadas.length - 1 ? centavos(base + resto) : base,
     }));
   }
+  // Percentual e valor fixo exigem o valor em todas as partes; a partir daqui ele existe.
+  if (ordenadas.some((parte) => parte.allocationValue === undefined)) return 'divisao';
+  const alocados = ordenadas.map((parte) => ({ participantId: parte.participantId, valor: parte.allocationValue as number }));
+  const soma = alocados.reduce((total, parte) => total + parte.valor, 0);
   if (tipo === 'percent') {
-    if (ordenadas.some((parte) => parte.allocationValue === undefined)) return 'divisao';
-    const soma = ordenadas.reduce((total, parte) => total + (parte.allocationValue ?? 0), 0);
     if (Math.abs(soma - 100) > 0.01) return 'divisao';
-    const cotas = ordenadas.map((parte) => centavos((valor * (parte.allocationValue ?? 0)) / 100));
+    const cotas = alocados.map((parte) => centavos((valor * parte.valor) / 100));
     cotas[cotas.length - 1] = centavos(cotas[cotas.length - 1] + centavos(valor - cotas.reduce((a, b) => a + b, 0)));
-    return ordenadas.map((parte, indice) => ({
+    return alocados.map((parte, indice) => ({
       participantId: parte.participantId,
       allocationType: 'percent',
-      allocationValue: parte.allocationValue ?? null,
+      allocationValue: parte.valor,
       shareAmount: cotas[indice],
     }));
   }
-  if (ordenadas.some((parte) => parte.allocationValue === undefined)) return 'divisao';
-  const soma = ordenadas.reduce((total, parte) => total + (parte.allocationValue ?? 0), 0);
   if (Math.abs(soma - valor) > 0.01) return 'divisao';
-  return ordenadas.map((parte) => ({
+  return alocados.map((parte) => ({
     participantId: parte.participantId,
     allocationType: 'fixed',
-    allocationValue: parte.allocationValue ?? null,
-    shareAmount: centavos(parte.allocationValue ?? 0),
+    allocationValue: parte.valor,
+    shareAmount: centavos(parte.valor),
   }));
 }
 

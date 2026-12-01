@@ -1,0 +1,63 @@
+import { INestApplication } from '@nestjs/common';
+import request from 'supertest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CONTA_DE_TESTE, montarApp } from '../../../../testing/app-http';
+import { AccessTokenOpcionalGuard } from '../../../identidade/interface/http/guards/access-token.guard';
+import { CatalogoUseCase, LugarAusenteError, MidiaAusenteError } from '../../application/catalogo.use-case';
+import { CatalogoController } from './catalogo.controller';
+
+const BYTES = Buffer.from('imagem');
+
+describe('CatalogoController (HTTP)', () => {
+  const catalogo = { buscar: vi.fn(), capa: vi.fn(), lugar: vi.fn(), midia: vi.fn() };
+  let app: INestApplication;
+  const http = () => request(app.getHttpServer());
+
+  beforeEach(async () => {
+    for (const mock of Object.values(catalogo)) mock.mockReset();
+    app = await montarApp({ controllers: [CatalogoController], providers: [{ provide: CatalogoUseCase, useValue: catalogo }], guards: [AccessTokenOpcionalGuard] });
+  });
+  afterEach(() => app.close());
+
+  it('busca repassando todos os filtros e a conta (quando logada)', async () => {
+    catalogo.buscar.mockResolvedValue({ items: [] });
+    const res = await http().get('/v1/catalog/places?q=praia&idioma=en&page=2&pageSize=5&lat=1.5&lng=-2.5');
+    expect(res.body).toEqual({ items: [] });
+    expect(catalogo.buscar).toHaveBeenCalledWith('praia', 'en', '2', '5', '1.5', '-2.5', CONTA_DE_TESTE);
+  });
+
+  it('devolve a capa com o tipo da imagem', async () => {
+    catalogo.capa.mockResolvedValue({ bytes: BYTES, mime: 'image/webp' });
+    const res = await http().get('/v1/catalog/places/l1/cover?idioma=es');
+    expect(res.headers['content-type']).toBe('image/webp');
+    expect(res.body).toEqual(BYTES);
+    expect(catalogo.capa).toHaveBeenCalledWith('l1', 'es');
+  });
+
+  it('devolve o lugar e a mídia', async () => {
+    catalogo.lugar.mockResolvedValue({ id: 'l1' });
+    expect((await http().get('/v1/catalog/places/l1')).body).toEqual({ id: 'l1' });
+    expect(catalogo.lugar).toHaveBeenCalledWith('l1', undefined);
+    catalogo.midia.mockResolvedValue({ bytes: BYTES, mime: 'image/png' });
+    const res = await http().get('/v1/catalog/places/l1/media/m1');
+    expect(res.headers['content-type']).toBe('image/png');
+    expect(catalogo.midia).toHaveBeenCalledWith('l1', 'm1');
+  });
+
+  it.each([
+    ['lugar ausente', () => new LugarAusenteError(), 'Lugar não encontrado.'],
+    ['mídia ausente', () => new MidiaAusenteError(), 'Mídia não encontrada.'],
+  ])('%s vira 404 em lugar, capa e mídia', async (_nome, erro, mensagem) => {
+    for (const metodo of ['lugar', 'capa', 'midia']) catalogo[metodo as 'lugar'].mockRejectedValue(erro());
+    for (const rota of ['/v1/catalog/places/l1', '/v1/catalog/places/l1/cover', '/v1/catalog/places/l1/media/m1']) {
+      const res = await http().get(rota);
+      expect(res.status, rota).toBe(404);
+      expect(res.body.message).toBe(mensagem);
+    }
+  });
+
+  it('erro inesperado vira 500', async () => {
+    catalogo.lugar.mockRejectedValue(new Error('boom'));
+    await http().get('/v1/catalog/places/l1').expect(500);
+  });
+});

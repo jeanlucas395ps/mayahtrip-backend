@@ -1,0 +1,80 @@
+import { INestApplication } from '@nestjs/common';
+import request from 'supertest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { montarApp } from '../../../../testing/app-http';
+import { CidadeAusenteError, GeografiaUseCase, MidiaAusenteError } from '../../application/geografia.use-case';
+import { GeografiaController } from './geografia.controller';
+
+describe('GeografiaController (HTTP)', () => {
+  const uc = {
+    destinos: vi.fn(),
+    cidadesPopulares: vi.fn(),
+    cidade: vi.fn(),
+    capaCidade: vi.fn(),
+    paisesPopulares: vi.fn(),
+    paises: vi.fn(),
+    capaPais: vi.fn(),
+    continentes: vi.fn(),
+  };
+  let app: INestApplication;
+
+  beforeEach(async () => {
+    for (const mock of Object.values(uc)) mock.mockReset();
+    app = await montarApp({ controllers: [GeografiaController], providers: [{ provide: GeografiaUseCase, useValue: uc }] });
+  });
+  afterEach(() => app.close());
+
+  it.each(['/v1/geography/destinations', '/v1/geography/cities'])('%s repassa busca, idioma e paginação', async (rota) => {
+    uc.destinos.mockResolvedValue({ items: [], total: 0, page: 2, pageSize: 10 });
+    const res = await request(app.getHttpServer()).get(`${rota}?q=lis&idioma=en&page=2&pageSize=10`);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ items: [], total: 0, page: 2, pageSize: 10 });
+    expect(uc.destinos).toHaveBeenCalledWith('lis', 'en', '2', '10');
+  });
+
+  it('lista populares, países e continentes no idioma pedido', async () => {
+    uc.cidadesPopulares.mockResolvedValue([{ cityId: 'c' }]);
+    uc.paisesPopulares.mockResolvedValue([{ id: 'p' }]);
+    uc.paises.mockResolvedValue([{ id: 'p2' }]);
+    uc.continentes.mockResolvedValue([{ id: 'k' }]);
+    const http = request(app.getHttpServer());
+    expect((await http.get('/v1/geography/cities/popular?idioma=es')).body).toEqual([{ cityId: 'c' }]);
+    expect((await http.get('/v1/geography/countries/popular')).body).toEqual([{ id: 'p' }]);
+    expect((await http.get('/v1/geography/countries?idioma=en')).body).toEqual([{ id: 'p2' }]);
+    expect((await http.get('/v1/geography/continents')).body).toEqual([{ id: 'k' }]);
+    expect(uc.cidadesPopulares).toHaveBeenCalledWith('es');
+    expect(uc.paisesPopulares).toHaveBeenCalledWith(undefined);
+  });
+
+  it('a ficha da cidade devolve 404 em português quando ela não existe', async () => {
+    uc.cidade.mockResolvedValueOnce({ cityName: 'Lisboa' });
+    expect((await request(app.getHttpServer()).get('/v1/geography/cities/abc')).body).toEqual({ cityName: 'Lisboa' });
+    uc.cidade.mockRejectedValueOnce(new CidadeAusenteError());
+    const res = await request(app.getHttpServer()).get('/v1/geography/cities/abc');
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe('Cidade não encontrada.');
+  });
+
+  it('serve a capa como imagem com o mime devolvido e 404 quando não há mídia', async () => {
+    uc.capaCidade.mockResolvedValueOnce({ bytes: Buffer.from('jpg'), mime: 'image/jpeg' });
+    const ok = await request(app.getHttpServer()).get('/v1/geography/cities/c1/cover?idioma=en');
+    expect(ok.status).toBe(200);
+    expect(ok.headers['content-type']).toContain('image/jpeg');
+    expect(ok.body.toString()).toBe('jpg');
+    expect(uc.capaCidade).toHaveBeenCalledWith('c1', 'en');
+
+    uc.capaPais.mockResolvedValueOnce({ bytes: Buffer.from('png'), mime: 'image/png' });
+    const pais = await request(app.getHttpServer()).get('/v1/geography/countries/p1/cover');
+    expect(pais.headers['content-type']).toContain('image/png');
+
+    uc.capaPais.mockRejectedValueOnce(new MidiaAusenteError());
+    const falta = await request(app.getHttpServer()).get('/v1/geography/countries/p1/cover');
+    expect(falta.status).toBe(404);
+    expect(falta.body.message).toBe('Mídia não encontrada.');
+  });
+
+  it('erro inesperado não vira 404', async () => {
+    uc.cidade.mockRejectedValueOnce(new Error('banco fora'));
+    expect((await request(app.getHttpServer()).get('/v1/geography/cities/x')).status).toBe(500);
+  });
+});

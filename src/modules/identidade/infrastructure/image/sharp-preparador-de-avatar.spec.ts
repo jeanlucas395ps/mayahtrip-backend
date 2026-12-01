@@ -47,3 +47,35 @@ describe('SharpPreparadorDeAvatar', () => {
     await expect(preparador.preparar(Buffer.from('texto'), 'text/plain')).rejects.toThrow('mime');
   });
 });
+
+describe('SharpPreparadorDeAvatar — formatos', () => {
+  const preparador = new SharpPreparadorDeAvatar();
+  const imagem = (formato: 'png' | 'jpeg' | 'webp' | 'gif') =>
+    sharp({ create: { width: 64, height: 32, channels: 3, background: { r: 9, g: 9, b: 9 } } })[formato]().toBuffer();
+
+  it('PNG preserva o formato', async () => {
+    const pronto = await preparador.preparar(await imagem('png'), 'image/png');
+    expect(pronto.mime).toBe('image/png');
+    expect((await sharp(pronto.bytes).metadata()).format).toBe('png');
+  });
+
+  it.each(['image/jpg', ' IMAGE/JPEG '])('aceita o mime %j', async (mime) => {
+    expect((await preparador.preparar(await imagem('jpeg'), mime)).mime).toBe('image/jpeg');
+  });
+
+  it.each([
+    ['png', 'image/png'],
+    ['webp', 'image/jpeg'],
+    ['jpeg', 'image/jpeg'],
+  ] as const)('sem mime confiável, descobre %s pelo conteúdo', async (formato, esperado) => {
+    expect((await preparador.preparar(await imagem(formato), '')).mime).toBe(esperado);
+  });
+
+  it('formato real não suportado (GIF) com mime genérico é recusado', async () => {
+    await expect(preparador.preparar(await imagem('gif'), 'application/octet-stream')).rejects.toThrow('mime');
+  });
+
+  it('bytes corrompidos com mime de imagem falham ao processar', async () => {
+    await expect(preparador.preparar(Buffer.from('nao e imagem'), 'image/png')).rejects.toThrow();
+  });
+});

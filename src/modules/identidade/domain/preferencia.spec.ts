@@ -45,3 +45,28 @@ describe('preferência de idioma e moeda', () => {
     expect(deVolta.segueMoeda).toBe(false);
   });
 });
+
+describe('escolhas inválidas e atalhos', () => {
+  it('idioma fora dos três oficiais e moeda fora da lista de exibição são recusados com o motivo', () => {
+    expect(() => aplicarEscolha(atual, { idioma: 'fr' }, exibicao)).toThrowError(expect.objectContaining({ name: 'PreferenciaInvalidaError', motivo: 'idioma' }));
+    expect(() => aplicarEscolha(atual, { moeda: 'XYZ' }, exibicao)).toThrowError(expect.objectContaining({ name: 'PreferenciaInvalidaError', motivo: 'moeda' }));
+  });
+
+  it('valor ausente ou em branco mantém o que já estava gravado', () => {
+    const personalizada = { ...atual, segueIdioma: false, idioma: 'es' as const, segueMoeda: false, moeda: 'USD' };
+    expect(aplicarEscolha(personalizada, {}, exibicao)).toEqual(personalizada);
+    expect(aplicarEscolha(personalizada, { idioma: '  ', moeda: '' }, exibicao)).toEqual(personalizada);
+  });
+
+  it('"localizacao" volta a seguir o lugar sem mexer no valor gravado, para idioma e moeda', () => {
+    const personalizada = { ...atual, segueIdioma: false, idioma: 'es' as const, segueMoeda: false, moeda: 'USD' };
+    const voltou = aplicarEscolha(personalizada, { idioma: 'localizacao', moeda: 'localizacao' }, exibicao);
+    expect(voltou).toMatchObject({ segueIdioma: true, idioma: 'es', segueMoeda: true, moeda: 'USD' });
+    expect(modoDe(voltou)).toBe('localizacao');
+  });
+
+  it('sem lugar conhecido, quem segue a localização cai em pt-BR/BRL e o fuso gravado é mantido', () => {
+    const refletida = refletir({ ...atual, fuso: 'America/Sao_Paulo' }, null, exibicao);
+    expect(refletida).toMatchObject({ idioma: 'pt-BR', moeda: 'BRL', fuso: 'America/Sao_Paulo' });
+  });
+});

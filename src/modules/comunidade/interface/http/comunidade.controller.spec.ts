@@ -1,0 +1,305 @@
+import { INestApplication } from '@nestjs/common';
+import request from 'supertest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CONTA_DE_TESTE, montarApp } from '../../../../testing/app-http';
+import { AccessTokenGuard } from '../../../identidade/interface/http/guards/access-token.guard';
+import { ComunidadeUseCase } from '../../application/comunidade.use-case';
+import { ComunidadeController } from './comunidade.controller';
+
+const U1 = '0b8f0f2e-6d1c-4b1a-9a43-6a1a3a5d6c01';
+const U2 = '0b8f0f2e-6d1c-4b1a-9a43-6a1a3a5d6c02';
+const PNG = Buffer.from('png-bytes');
+
+describe('ComunidadeController (HTTP)', () => {
+  const uc = {
+    feed: vi.fn(), criar: vi.fn(), anexar: vi.fn(), salvar: vi.fn(), curtir: vi.fn(), comentarios: vi.fn(), comentar: vi.fn(),
+    apagarComentario: vi.fn(), curtirComentario: vi.fn(), seguir: vi.fn(), deixarDeSeguir: vi.fn(), responderPedido: vi.fn(),
+    bloquear: vi.fn(), silenciar: vi.fn(), avaliar: vi.fn(), categorias: vi.fn(), denunciar: vi.fn(),
+  };
+  let app: INestApplication;
+  const http = () => request(app.getHttpServer());
+
+  beforeEach(async () => {
+    for (const mock of Object.values(uc)) mock.mockReset();
+    app = await montarApp({ controllers: [ComunidadeController], providers: [{ provide: ComunidadeUseCase, useValue: uc }], guards: [AccessTokenGuard] });
+  });
+  afterEach(() => app.close());
+
+  describe('feed', () => {
+    it('usa a aba "para-voce" por padrão e aceita seguindo e salvos', async () => {
+      uc.feed.mockResolvedValue([{ id: 'p1' }]);
+      expect((await http().get('/v1/feed')).body).toEqual([{ id: 'p1' }]);
+      expect(uc.feed).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'para-voce');
+      await http().get('/v1/feed?aba=seguindo');
+      expect(uc.feed).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'seguindo');
+      await http().get('/v1/feed?aba=salvos');
+      expect(uc.feed).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'salvos');
+    });
+
+    it('aba desconhecida é 400', async () => {
+      const res = await http().get('/v1/feed?aba=populares');
+      expect(res.status).toBe(400);
+      expect(res.body.message).toBe('Escolha Para você, Seguindo ou Salvos.');
+      expect(uc.feed).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('publicar', () => {
+    it('cria com 201, aparando o texto e assumindo menções vazias', async () => {
+      uc.criar.mockResolvedValue({ id: 'p1' });
+      const res = await http().post('/v1/posts').send({ content: '  Que lugar!  ', visibility: 'public', placeIds: [U1] });
+      expect(res.status).toBe(201);
+      expect(uc.criar).toHaveBeenCalledWith(CONTA_DE_TESTE, { content: 'Que lugar!', visibility: 'public', placeIds: [U1], mentionIds: [] });
+    });
+
+    it('texto em branco vira null e menções são repassadas', async () => {
+      uc.criar.mockResolvedValue({ id: 'p1' });
+      await http().post('/v1/posts').send({ content: '   ', visibility: 'private', placeIds: [U1], mentionIds: [U2] });
+      expect(uc.criar).toHaveBeenCalledWith(CONTA_DE_TESTE, { content: null, visibility: 'private', placeIds: [U1], mentionIds: [U2] });
+    });
+
+    it.each([
+      ['visibilidade inválida', { visibility: 'friends', placeIds: [U1] }],
+      ['sem lugares', { visibility: 'public', placeIds: [] }],
+      ['lugar que não é UUID', { visibility: 'public', placeIds: ['x'] }],
+      ['menção que não é UUID', { visibility: 'public', placeIds: [U1], mentionIds: ['x'] }],
+      ['texto acima de 2000', { visibility: 'public', placeIds: [U1], content: 'a'.repeat(2001) }],
+    ])('recusa %s', async (_nome, corpo) => {
+      expect((await http().post('/v1/posts').send(corpo)).status).toBe(400);
+      expect(uc.criar).not.toHaveBeenCalled();
+    });
+
+    it('falhas do use case viram HTTP com mensagem em português', async () => {
+      const corpo = { visibility: 'public', placeIds: [U1] };
+      uc.criar.mockResolvedValueOnce('lugar');
+      const lugar = await http().post('/v1/posts').send(corpo);
+      expect([lugar.status, lugar.body.message]).toEqual([404, 'Lugar não encontrado.']);
+      uc.criar.mockResolvedValueOnce('pessoa');
+      const pessoa = await http().post('/v1/posts').send(corpo);
+      expect([pessoa.status, pessoa.body.message]).toEqual([404, 'Pessoa não encontrada.']);
+      uc.criar.mockResolvedValueOnce('proibido');
+      expect((await http().post('/v1/posts').send(corpo)).status).toBe(403);
+    });
+  });
+
+  describe('anexar mídia', () => {
+    it('envia bytes, mime e dimensões numéricas ao use case', async () => {
+      uc.anexar.mockResolvedValue({ id: 'p1' });
+      const res = await http()
+        .post('/v1/posts/p1/media')
+        .field('width', '800')
+        .field('height', '600')
+        .attach('arquivo', PNG, { filename: 'a.png', contentType: 'image/png' });
+      expect(res.status).toBe(201);
+      expect(uc.anexar).toHaveBeenCalledWith(CONTA_DE_TESTE, 'p1', { bytes: PNG, mime: 'image/png', width: 800, height: 600 });
+    });
+
+    it('sem arquivo o use case recebe bytes vazios (e decide recusar com "midia")', async () => {
+      uc.anexar.mockResolvedValue('midia');
+      const res = await http().post('/v1/posts/p1/media').field('width', '1').field('height', '1');
+      expect(uc.anexar.mock.calls[0][2].bytes).toHaveLength(0);
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain('Envie 1 a 10 fotos');
+    });
+
+    it('deduz o mime pela extensão quando o cliente manda application/octet-stream', async () => {
+      uc.anexar.mockResolvedValue({ id: 'p1' });
+      const enviar = (nome: string) =>
+        http().post('/v1/posts/p1/media').field('width', '1').field('height', '1').attach('arquivo', PNG, { filename: nome, contentType: 'application/octet-stream' });
+      const esperados: Record<string, string> = {
+        'a.png': 'image/png', 'a.webp': 'image/webp', 'a.mp4': 'video/mp4', 'a.MOV': 'video/quicktime',
+        'a.webm': 'video/webm', 'a.jpg': 'image/jpeg', 'a.JPEG': 'image/jpeg', 'a.bin': 'application/octet-stream',
+      };
+      for (const [nome, mime] of Object.entries(esperados)) {
+        await enviar(nome);
+        expect(uc.anexar.mock.lastCall![2].mime, nome).toBe(mime);
+      }
+    });
+
+    it('normaliza image/jpg do cliente para image/jpeg', async () => {
+      uc.anexar.mockResolvedValue({ id: 'p1' });
+      await http().post('/v1/posts/p1/media').field('width', '1').field('height', '1').attach('arquivo', PNG, { filename: 'a.jpg', contentType: 'image/jpg' });
+      expect(uc.anexar.mock.lastCall![2].mime).toBe('image/jpeg');
+    });
+  });
+
+  describe('salvar e curtir', () => {
+    it.each([
+      ['POST', '/v1/posts/p1/save', 'salvar', true],
+      ['DELETE', '/v1/posts/p1/save', 'salvar', false],
+      ['POST', '/v1/posts/p1/likes', 'curtir', true],
+      ['DELETE', '/v1/posts/p1/likes', 'curtir', false],
+    ])('%s %s liga/desliga', async (metodo, rota, acao, ligado) => {
+      (uc as Record<string, ReturnType<typeof vi.fn>>)[acao].mockResolvedValue({ id: 'p1' });
+      const res = await (http() as unknown as Record<string, (r: string) => request.Test>)[metodo.toLowerCase()](rota);
+      expect(res.status).toBe(metodo === 'POST' ? 201 : 200);
+      expect((uc as Record<string, ReturnType<typeof vi.fn>>)[acao]).toHaveBeenCalledWith(CONTA_DE_TESTE, 'p1', ligado);
+    });
+
+    it('publicação inexistente é 404 "Publicação não encontrada."', async () => {
+      uc.curtir.mockResolvedValue('ausente');
+      const res = await http().post('/v1/posts/x/likes');
+      expect([res.status, res.body.message]).toEqual([404, 'Publicação não encontrada.']);
+    });
+  });
+
+  describe('comentários', () => {
+    it('lista e cria com 201, enviando o pai quando é resposta', async () => {
+      uc.comentarios.mockResolvedValue([{ id: 'c1' }]);
+      expect((await http().get('/v1/posts/p1/comments')).body).toEqual([{ id: 'c1' }]);
+      uc.comentar.mockResolvedValue([{ id: 'c2' }]);
+      const res = await http().post('/v1/posts/p1/comments').send({ content: 'Boa!', parentId: U1 });
+      expect(res.status).toBe(201);
+      expect(uc.comentar).toHaveBeenCalledWith(CONTA_DE_TESTE, 'p1', 'Boa!', U1);
+      await http().post('/v1/posts/p1/comments').send({ content: 'Raiz' });
+      expect(uc.comentar).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'p1', 'Raiz', null);
+    });
+
+    it.each([
+      ['vazio', { content: '' }],
+      ['acima de 500 caracteres', { content: 'a'.repeat(501) }],
+      ['com pai que não é UUID', { content: 'x', parentId: 'abc' }],
+    ])('recusa comentário %s', async (_nome, corpo) => {
+      expect((await http().post('/v1/posts/p1/comments').send(corpo)).status).toBe(400);
+      expect(uc.comentar).not.toHaveBeenCalled();
+    });
+
+    it('resposta a resposta e comentário vazio têm mensagens próprias', async () => {
+      uc.comentar.mockResolvedValueOnce('nivel');
+      expect((await http().post('/v1/posts/p1/comments').send({ content: 'x' })).body.message).toBe('A resposta só tem um nível.');
+      uc.comentar.mockResolvedValueOnce('vazio');
+      expect((await http().post('/v1/posts/p1/comments').send({ content: 'x' })).body.message).toBe('Escreva o comentário.');
+    });
+
+    it('apaga, curte e descurte devolvendo 204; falha vira HTTP', async () => {
+      uc.apagarComentario.mockResolvedValue('ok');
+      uc.curtirComentario.mockResolvedValue('ok');
+      expect((await http().delete('/v1/comments/c1')).status).toBe(204);
+      expect((await http().post('/v1/comments/c1/likes')).status).toBe(204);
+      expect(uc.curtirComentario).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'c1', true);
+      expect((await http().delete('/v1/comments/c1/likes')).status).toBe(204);
+      expect(uc.curtirComentario).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'c1', false);
+      uc.apagarComentario.mockResolvedValue('proibido');
+      expect((await http().delete('/v1/comments/c1')).status).toBe(403);
+      uc.curtirComentario.mockResolvedValue('ausente');
+      expect((await http().post('/v1/comments/c1/likes')).status).toBe(404);
+      expect((await http().delete('/v1/comments/c1/likes')).status).toBe(404);
+    });
+  });
+
+  describe('pessoas', () => {
+    it('seguir devolve o status e deixar de seguir devolve 204', async () => {
+      uc.seguir.mockResolvedValueOnce('segue');
+      expect((await http().post('/v1/people/u1/follow')).body).toEqual({ status: 'segue' });
+      uc.seguir.mockResolvedValueOnce('pedido');
+      expect((await http().post('/v1/people/u1/follow')).body).toEqual({ status: 'pedido' });
+      uc.seguir.mockResolvedValueOnce('proibido');
+      expect((await http().post('/v1/people/u1/follow')).status).toBe(403);
+      uc.deixarDeSeguir.mockResolvedValueOnce('ok');
+      expect((await http().delete('/v1/people/u1/follow')).status).toBe(204);
+      uc.deixarDeSeguir.mockResolvedValueOnce('pessoa');
+      expect((await http().delete('/v1/people/u1/follow')).status).toBe(404);
+    });
+
+    it('aceita e recusa pedidos de seguir; pedido inexistente é 404', async () => {
+      uc.responderPedido.mockResolvedValue('ok');
+      expect((await http().post('/v1/people/u1/follow-request/accept')).status).toBe(204);
+      expect(uc.responderPedido).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'u1', true);
+      expect((await http().post('/v1/people/u1/follow-request/reject')).status).toBe(204);
+      expect(uc.responderPedido).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'u1', false);
+      uc.responderPedido.mockResolvedValue('pedido');
+      const res = await http().post('/v1/people/u1/follow-request/accept');
+      expect([res.status, res.body.message]).toEqual([404, 'Pedido não encontrado.']);
+    });
+
+    it.each([
+      ['POST', '/v1/people/u1/block', 'bloquear', true],
+      ['DELETE', '/v1/people/u1/block', 'bloquear', false],
+      ['POST', '/v1/people/u1/mute', 'silenciar', true],
+      ['DELETE', '/v1/people/u1/mute', 'silenciar', false],
+    ])('%s %s', async (metodo, rota, acao, ligado) => {
+      const mock = (uc as Record<string, ReturnType<typeof vi.fn>>)[acao];
+      mock.mockResolvedValueOnce('ok');
+      expect((await (http() as unknown as Record<string, (r: string) => request.Test>)[metodo.toLowerCase()](rota)).status).toBe(204);
+      expect(mock).toHaveBeenCalledWith(CONTA_DE_TESTE, 'u1', ligado);
+      mock.mockResolvedValueOnce('proibido');
+      expect((await (http() as unknown as Record<string, (r: string) => request.Test>)[metodo.toLowerCase()](rota)).status).toBe(403);
+    });
+  });
+
+  describe('avaliar lugar', () => {
+    const enviar = () => http().post('/v1/places/pl1/reviews');
+
+    it('múltiplas fotos: cada uma recebe sua largura, altura e mime; sobra usa o primeiro valor', async () => {
+      uc.avaliar.mockResolvedValue({ id: 'p1' });
+      const res = await enviar()
+        .field('rating', '5')
+        .field('reviewText', '  Maravilhoso  ')
+        .field('widths', '100, 200')
+        .field('heights', '50')
+        .field('mimes', 'image/jpg, video/mp4')
+        .field('stopId', ' s1 ')
+        .field('markStopDone', 'true')
+        .attach('arquivos', PNG, { filename: 'a.jpg', contentType: 'image/png' })
+        .attach('arquivos', PNG, { filename: 'b.mp4', contentType: 'video/mp4' })
+        .attach('arquivos', PNG, { filename: 'c.png', contentType: 'image/png' });
+      expect(res.status).toBe(201);
+      expect(uc.avaliar).toHaveBeenCalledWith(
+        CONTA_DE_TESTE,
+        'pl1',
+        5,
+        'Maravilhoso',
+        [
+          { bytes: PNG, mime: 'image/jpeg', width: 100, height: 50 },
+          { bytes: PNG, mime: 'video/mp4', width: 200, height: 50 },
+          { bytes: PNG, mime: 'image/png', width: 100, height: 50 },
+        ],
+        { stopId: 's1', markStopDone: true },
+      );
+    });
+
+    it('aceita width/height singulares, markStopDone "1" e avaliação sem fotos nem texto', async () => {
+      uc.avaliar.mockResolvedValue({ id: 'p1' });
+      await enviar().field('rating', '4').field('width', '10').field('height', '20').field('markStopDone', '1').attach('arquivos', PNG, { filename: 'x.webp', contentType: 'application/octet-stream' });
+      expect(uc.avaliar).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'pl1', 4, null, [{ bytes: PNG, mime: 'image/webp', width: 10, height: 20 }], { stopId: null, markStopDone: true });
+      await enviar().field('rating', '3');
+      expect(uc.avaliar).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'pl1', 3, null, [], { stopId: null, markStopDone: false });
+    });
+
+    it('nota não numérica chega como NaN e o use case recusa com "nota"', async () => {
+      uc.avaliar.mockResolvedValue('nota');
+      const res = await enviar().field('rating', 'ótimo');
+      expect(Number.isNaN(uc.avaliar.mock.calls[0][2])).toBe(true);
+      expect([res.status, res.body.message]).toEqual([400, 'A nota vai de 1 a 5.']);
+    });
+  });
+
+  describe('denúncias', () => {
+    it('lista categorias', async () => {
+      uc.categorias.mockResolvedValue([{ id: 'c', name: 'Spam' }]);
+      expect((await http().get('/v1/report-categories')).body).toEqual([{ id: 'c', name: 'Spam' }]);
+    });
+
+    it('registra a denúncia com 201, preenchendo alvos ausentes com null', async () => {
+      uc.denunciar.mockResolvedValue({ id: 'r1' });
+      const res = await http().post('/v1/reports').send({ categoryId: U1, postId: U2, description: '  ofensivo ' });
+      expect(res.status).toBe(201);
+      expect(uc.denunciar).toHaveBeenCalledWith(CONTA_DE_TESTE, {
+        categoryId: U1, description: 'ofensivo', postId: U2, commentId: null, reviewId: null, reportedUserId: null,
+      });
+      await http().post('/v1/reports').send({ categoryId: U1, commentId: U2, reviewId: U2, reportedUserId: U2, description: '  ' });
+      expect(uc.denunciar).toHaveBeenLastCalledWith(CONTA_DE_TESTE, {
+        categoryId: U1, description: null, postId: null, commentId: U2, reviewId: U2, reportedUserId: U2,
+      });
+    });
+
+    it('recusa denúncia sem categoria válida e traduz "categoria" e "alvo"', async () => {
+      expect((await http().post('/v1/reports').send({ categoryId: 'x' })).status).toBe(400);
+      uc.denunciar.mockResolvedValueOnce('categoria');
+      expect((await http().post('/v1/reports').send({ categoryId: U1 })).status).toBe(404);
+      uc.denunciar.mockResolvedValueOnce('alvo');
+      const res = await http().post('/v1/reports').send({ categoryId: U1 });
+      expect([res.status, res.body.message]).toEqual([400, 'Escolha uma publicação, um comentário, uma avaliação ou um perfil.']);
+    });
+  });
+});

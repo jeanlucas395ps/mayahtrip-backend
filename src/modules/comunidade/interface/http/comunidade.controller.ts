@@ -191,11 +191,9 @@ export class ComunidadeController {
       mimes?: string;
       stopId?: string;
       markStopDone?: string;
-      /** Compat: um único arquivo no campo `arquivo` ainda é aceito via fallback abaixo. */
     },
   ): Promise<PublicacaoLida> {
     const nota = Number(corpoBruto.rating);
-    const lista = arquivos?.length ? arquivos : [];
     const widths = (corpoBruto.widths ?? corpoBruto.width ?? '')
       .split(',')
       .map((v) => v.trim())
@@ -208,7 +206,7 @@ export class ComunidadeController {
       .split(',')
       .map((v) => v.trim())
       .filter(Boolean);
-    const midias = lista.map((arquivo, i) =>
+    const midias = (arquivos ?? []).map((arquivo, i) =>
       fotoDe(arquivo, widths[i] ?? widths[0], heights[i] ?? heights[0], mimes[i]),
     );
     const markStopDone = corpoBruto.markStopDone === 'true' || corpoBruto.markStopDone === '1';

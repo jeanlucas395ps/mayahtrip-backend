@@ -41,7 +41,7 @@ export async function enriquecerUpsertGoogle(
     lat: detalhe.lat,
     lng: detalhe.lng,
     line1: detalhe.address ?? payload.line1,
-    displayName: detalhe.address ?? detalhe.name ?? payload.displayName,
+    displayName: detalhe.address ?? (detalhe.name || payload.displayName),
     googlePhotoReference: fotosValidadas[0]?.reference ?? detalhe.photoReference ?? payload.googlePhotoReference ?? null,
     rating: detalhe.rating ?? payload.rating ?? null,
     userRatingsTotal: detalhe.userRatingsTotal ?? payload.userRatingsTotal ?? null,

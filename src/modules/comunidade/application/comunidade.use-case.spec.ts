@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ComunidadeUseCase } from './comunidade.use-case';
 
@@ -61,6 +62,12 @@ describe('ComunidadeUseCase', () => {
       repo.anexar.mockResolvedValue({ id: 'p' });
       expect(await uc.anexar('u', 'p', foto({ width: 0, height: 1.5 }) as never)).toEqual({ id: 'p' });
       expect(arquivos.guardar).toHaveBeenCalled();
+    });
+
+    it('limita a dimensão declarada a 1920 px em vez de recusar', async () => {
+      repo.anexar.mockResolvedValue({ id: 'p' });
+      await uc.anexar('u', 'p', foto({ width: 5000, height: 100 }) as never);
+      expect(repo.anexar).toHaveBeenCalledWith('u', 'p', expect.objectContaining({ width: 1920, height: 100 }));
     });
 
     it('guarda a foto e apaga se o repositório recusa', async () => {
@@ -153,10 +160,26 @@ describe('ComunidadeUseCase', () => {
       expect(arquivos.apagar).toHaveBeenCalledOnce();
     });
 
-    it('interrompe no primeiro arquivo inválido sem enviar a avaliação', async () => {
+    it('interrompe no primeiro arquivo inválido sem enviar a avaliação e apaga o que já tinha guardado', async () => {
       expect(await uc.avaliar('u', 'l', 4, null, [foto(), foto({ mime: 'text/plain' })])).toBe('midia');
       expect(arquivos.guardar).toHaveBeenCalledOnce();
+      expect(arquivos.apagar).toHaveBeenCalledWith(arquivos.guardar.mock.calls[0][0]);
       expect(repo.avaliar).not.toHaveBeenCalled();
+    });
+
+    it('sem dimensões lê o tamanho real da foto; imagem ilegível cai em 1080x1080', async () => {
+      const png = await sharp({ create: { width: 40, height: 30, channels: 3, background: '#fff' } }).png().toBuffer();
+      repo.avaliar.mockResolvedValue({ id: 'p' });
+      await uc.avaliar('u', 'l', 5, null, [foto({ bytes: png, width: Number.NaN, height: Number.NaN })]);
+      expect(repo.avaliar.mock.lastCall![2].midias[0]).toMatchObject({ width: 40, height: 30 });
+      await uc.avaliar('u', 'l', 5, null, [foto({ bytes: Buffer.from('não é imagem'), width: 0, height: 0 })]);
+      expect(repo.avaliar.mock.lastCall![2].midias[0]).toMatchObject({ width: 1080, height: 1080 });
+    });
+
+    it('foto acima de 1920 px é limitada a 1920', async () => {
+      repo.avaliar.mockResolvedValue({ id: 'p' });
+      await uc.avaliar('u', 'l', 5, null, [foto({ width: 5000, height: 4000 })]);
+      expect(repo.avaliar.mock.lastCall![2].midias[0]).toMatchObject({ width: 1920, height: 1920 });
     });
   });
 });

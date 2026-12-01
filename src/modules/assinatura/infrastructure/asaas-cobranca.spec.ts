@@ -175,6 +175,87 @@ describe('AsaasCobranca', () => {
   });
 });
 
+describe('AsaasCobranca — trocar cartão e dados parciais do pagador', () => {
+  const mudo = { userId: 'u1', name: '', email: 'ana@example.com', cpfCnpj: '12345678909' };
+
+  it('estorno falha quando a Asaas responde com erro', async () => {
+    const { cobranca } = httpFalso(() => ({ ok: false, status: 500, json: null }));
+    expect(await cobranca.estornar('pay_1')).toEqual({ estado: 'falhou', providerRefundId: null });
+  });
+
+  it('trocar o cartão sem cliente conhecido cria o cliente, tokeniza, atualiza e devolve o novo estado', async () => {
+    const { cobranca, pedidos } = httpFalso((method, caminho) => {
+      if (method === 'POST' && caminho === '/customers') return ok({ id: 'cus_novo' });
+      if (caminho === '/creditCard/tokenizeCreditCard') return ok({ creditCardToken: 'tok_x' });
+      if (method === 'PUT') return ok({});
+      if (caminho.endsWith('/payments')) return ok({ data: [{ id: 'pay_1', status: 'CONFIRMED' }] });
+      return ok({});
+    });
+    const resultado = await cobranca.trocarCartao(pedido({ subscriptionId: 'sub_1', customer: mudo, card: cartao() }));
+    expect(resultado).toMatchObject({ estado: 'pago', providerCustomerId: 'cus_novo', providerSubscriptionId: 'sub_1' });
+    const criacao = pedidos.find((item) => item.caminho === '/customers');
+    expect(criacao?.corpo).toMatchObject({ name: 'ana@example.com', phone: '', mobilePhone: '', postalCode: '', addressNumber: '' });
+    const tokenizacao = pedidos.find((item) => item.caminho === '/creditCard/tokenizeCreditCard');
+    expect(tokenizacao?.corpo).toMatchObject({ creditCardHolderInfo: { postalCode: '', addressNumber: '', phone: '' } });
+  });
+
+  it('trocar o cartão falha sem cliente, sem token ou quando a Asaas recusa a troca', async () => {
+    const semCliente = httpFalso(() => ({ ok: false, status: 400, json: null }));
+    const a = await semCliente.cobranca.trocarCartao(pedido({ subscriptionId: 'sub_1', card: cartao() }));
+    expect(a).toMatchObject({ estado: 'falhou', providerCustomerId: null });
+
+    const semToken = httpFalso(() => ok({}));
+    const b = await semToken.cobranca.trocarCartao(pedido({ subscriptionId: 'sub_1', customerId: 'cus_1', card: cartao() }));
+    expect(b).toMatchObject({ estado: 'falhou', providerCustomerId: 'cus_1' });
+
+    const recusa = httpFalso((method, caminho) => {
+      if (caminho === '/creditCard/tokenizeCreditCard') return ok({ creditCardToken: 'tok' });
+      return { ok: false, status: 422, json: null };
+    });
+    const c = await recusa.cobranca.trocarCartao(pedido({ subscriptionId: 'sub_1', customerId: 'cus_1', card: cartao() }));
+    expect(c).toMatchObject({ estado: 'falhou', providerCustomerId: 'cus_1' });
+  });
+
+  it('cobrança no cartão sem os dados do cartão falha já com o cliente criado; cliente conhecido falhando devolve o id', async () => {
+    const { cobranca } = httpFalso((method, caminho) => (caminho === '/customers' ? ok({ id: 'cus_1' }) : ok({})));
+    expect(await cobranca.cobrar(pedido({ method: 'credit_card' }))).toMatchObject({ estado: 'falhou', providerCustomerId: 'cus_1' });
+    const conhecido = httpFalso(() => ({ ok: false, status: 500, json: null }));
+    expect(await conhecido.cobranca.cobrar(pedido({ method: 'credit_card', customerId: 'cus_7' }))).toMatchObject({ estado: 'falhou', providerCustomerId: 'cus_7' });
+  });
+
+  it('cliente achado por e-mail sem id válido conta como falha', async () => {
+    const { cobranca } = httpFalso((method, caminho) => {
+      if (caminho === '/customers') return { ok: false, status: 400, json: null };
+      return ok({ data: ['texto'] });
+    });
+    expect((await cobranca.cobrar(pedido())).estado).toBe('falhou');
+  });
+
+  it('token com resposta de sucesso mas sem token, e pagador sem telefone/endereço', async () => {
+    const { cobranca } = httpFalso((method, caminho) => {
+      if (caminho === '/customers') return ok({ id: 'cus_1' });
+      if (caminho === '/creditCard/tokenizeCreditCard') return ok({ creditCard: 'texto' });
+      return ok({});
+    });
+    expect((await cobranca.cobrar(pedido({ method: 'credit_card', customer: mudo, card: cartao() }))).estado).toBe('falhou');
+  });
+
+  it('lista de cobranças com itens inválidos ignora os inválidos e usa o primeiro objeto', async () => {
+    const { cobranca } = httpFalso((method, caminho) => {
+      if (caminho === '/customers') return ok({ id: 'cus_1' });
+      if (caminho === '/subscriptions') return ok({ id: 'sub_1' });
+      if (caminho.endsWith('/payments')) return ok({ data: [null, 'x', { id: 'pay_2', status: 'RECEIVED' }] });
+      return ok({});
+    });
+    expect(await cobranca.cobrar(pedido({ method: 'boleto' }))).toMatchObject({ estado: 'pago', providerPaymentId: 'pay_2' });
+  });
+
+  it('detalhe sem corpo na resposta é null', async () => {
+    const { cobranca } = httpFalso(() => ({ ok: true, status: 200, json: null }));
+    expect(await cobranca.detalhe('pay_1')).toBeNull();
+  });
+});
+
 function cartao() {
   return { holderName: 'Ana Silva', number: '4111111111111111', expiryMonth: '12', expiryYear: '2030', ccv: '123' };
 }

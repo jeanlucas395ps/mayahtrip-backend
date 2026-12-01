@@ -1,0 +1,184 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BancoFalso } from '../../../testing/banco-falso';
+import { NotificacaoUseCase } from './notificacao.use-case';
+
+const MODELO = { title_template: 'Convite de {nome}', body_template: '{nome} te chamou para {viagem}{extra}' };
+
+describe('NotificacaoUseCase', () => {
+  let banco: BancoFalso;
+  let uc: NotificacaoUseCase;
+
+  beforeEach(() => {
+    banco = new BancoFalso();
+    uc = new NotificacaoUseCase(banco as never);
+    vi.stubEnv('FCM_PROJECT_ID', '');
+    vi.stubEnv('FCM_CLIENT_EMAIL', '');
+    vi.stubEnv('FCM_PRIVATE_KEY', '');
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  describe('publicar', () => {
+    function rotasDePublicacao(opcoes: { locale?: string; modeloNoLocale?: unknown; modeloPadrao?: unknown } = {}) {
+      banco
+        .quando('FROM identity.user_preferences', opcoes.locale ? [{ locale: opcoes.locale }] : [])
+        .quando("locale = 'pt-BR'", opcoes.modeloPadrao === undefined ? [MODELO] : (opcoes.modeloPadrao as unknown[]))
+        .quando('locale = $2', opcoes.modeloNoLocale === undefined ? [] : (opcoes.modeloNoLocale as unknown[]))
+        .quando('INSERT INTO notification.notifications', [{ id: 'n1' }])
+        .quando('notification_deliveries', [])
+        .quando('notification_events', []);
+    }
+
+    it('preenche o modelo, grava aviso, entrega in-app e push pendente com a pendência de credencial, e o evento', async () => {
+      rotasDePublicacao();
+      await uc.publicar('u1', 'trip.invite', { nome: 'Ana', viagem: 'Rio' }, { tripId: 't1' });
+
+      const [, , titulo, mensagem, payload] = banco.executadas('INSERT INTO notification.notifications')[0].parametros;
+      expect(titulo).toBe('Convite de Ana');
+      expect(mensagem).toBe('Ana te chamou para Rio'); // variável ausente vira vazio
+      expect(JSON.parse(payload as string)).toEqual({ tripId: 't1' });
+      const entregas = banco.executadas('notification_deliveries');
+      expect(entregas[0].sql).toContain("'in_app', 'sent'");
+      expect(entregas[1].sql).toContain("'push', 'pending'");
+      expect(entregas[1].parametros).toEqual(['n1', 'A credencial do Firebase FCM ainda não está no ambiente.']);
+      expect(JSON.parse(banco.executadas('notification_events')[0].parametros[1] as string)).toEqual({ locale: 'pt-BR', channel: 'in_app' });
+    });
+
+    it('com as três credenciais FCM, o push pendente nasce sem mensagem de erro', async () => {
+      vi.stubEnv('FCM_PROJECT_ID', 'proj');
+      vi.stubEnv('FCM_CLIENT_EMAIL', 'a@b.c');
+      vi.stubEnv('FCM_PRIVATE_KEY', 'chave');
+      rotasDePublicacao();
+      await uc.publicar('u1', 'welcome', {});
+      expect(banco.executadas("'push', 'pending'")[0].parametros).toEqual(['n1', null]);
+    });
+
+    it('credencial só com espaços ou incompleta conta como ausente', async () => {
+      vi.stubEnv('FCM_PROJECT_ID', 'proj');
+      vi.stubEnv('FCM_CLIENT_EMAIL', '   ');
+      vi.stubEnv('FCM_PRIVATE_KEY', 'chave');
+      rotasDePublicacao();
+      await uc.publicar('u1', 'welcome', {});
+      expect(banco.executadas("'push', 'pending'")[0].parametros[1]).toMatch(/credencial/);
+    });
+
+    it('usa o idioma preferido do usuário quando existe modelo nele', async () => {
+      rotasDePublicacao({ locale: 'en', modeloNoLocale: [{ title_template: 'Hi {nome}', body_template: 'Welcome' }] });
+      await uc.publicar('u1', 'welcome', { nome: 'Ana' });
+      expect(banco.executadas('locale = $2')[0].parametros).toEqual(['welcome', 'en']);
+      expect(banco.executadas('INSERT INTO notification.notifications')[0].parametros.slice(2, 4)).toEqual(['Hi Ana', 'Welcome']);
+    });
+
+    it('sem modelo no idioma do usuário cai no pt-BR', async () => {
+      rotasDePublicacao({ locale: 'es', modeloNoLocale: [] });
+      await uc.publicar('u1', 'welcome', { nome: 'Ana' });
+      expect(banco.executadas('INSERT INTO notification.notifications')[0].parametros[2]).toBe('Convite de Ana');
+    });
+
+    it('sem modelo algum, não grava nada', async () => {
+      rotasDePublicacao({ modeloPadrao: [], modeloNoLocale: [] });
+      await uc.publicar('u1', 'welcome', {});
+      expect(banco.executadas('INSERT')).toHaveLength(0);
+    });
+  });
+
+  describe('publicarConviteViagem', () => {
+    const convite = { userId: 'u1', inviteId: 'i1', tripId: 't1', nome: 'Ana', viagem: 'Rio' };
+
+    it('é idempotente: convite já notificado não publica de novo', async () => {
+      banco.quando("payload->>'inviteId'", [{ id: 'n0' }]);
+      await uc.publicarConviteViagem(convite);
+      expect(banco.chamadas).toHaveLength(1);
+    });
+
+    it('convite novo publica com o payload do convite', async () => {
+      banco
+        .quando("payload->>'inviteId'", [])
+        .quando('FROM identity.user_preferences', [])
+        .quando('locale = $2', [MODELO])
+        .quando('INSERT INTO notification.notifications', [{ id: 'n1' }])
+        .quando('notification_deliveries', [])
+        .quando('notification_events', []);
+      await uc.publicarConviteViagem(convite);
+      const parametros = banco.executadas('INSERT INTO notification.notifications')[0].parametros;
+      expect(parametros[1]).toBe('trip.invite');
+      expect(JSON.parse(parametros[4] as string)).toEqual({ inviteId: 'i1', tripId: 't1', tripTitle: 'Rio' });
+    });
+  });
+
+  describe('listar', () => {
+    it('mapeia as linhas: lido, data ISO e payload normalizado de string JSON, objeto ou nulo', async () => {
+      const criado = new Date('2026-05-01T10:00:00Z');
+      banco.quando('FROM notification.notifications', [
+        { id: 'a', event_type: 'welcome', title: 'T', message: null, read_at: null, created_at: criado, payload: '{"n":1,"v":null,"s":"x"}' },
+        { id: 'b', event_type: 'trip.invite', title: 'T2', message: 'M', read_at: new Date(), created_at: '2026-05-02T00:00:00Z', payload: { k: 5, z: null } },
+        { id: 'c', event_type: 'x', title: 'T3', message: null, read_at: null, created_at: criado, payload: 'isso não é json' },
+        { id: 'd', event_type: 'x', title: 'T4', message: null, read_at: null, created_at: criado, payload: null },
+      ]);
+      const avisos = await uc.listar('u1');
+      expect(banco.chamadas[0].parametros).toEqual(['u1']);
+      expect(avisos.map((a) => [a.id, a.read, a.payload])).toEqual([
+        ['a', false, { n: '1', v: '', s: 'x' }],
+        ['b', true, { k: '5', z: '' }],
+        ['c', false, {}],
+        ['d', false, {}],
+      ]);
+      expect(avisos[0]).toMatchObject({ eventType: 'welcome', message: null, createdAt: '2026-05-01T10:00:00.000Z' });
+      expect(avisos[1].createdAt).toBe('2026-05-02T00:00:00.000Z');
+    });
+  });
+
+  describe('vincularConvitesPendentesDoEmail', () => {
+    it('normaliza o e-mail, enfileira no outbox e publica direto para cada convite ligado', async () => {
+      banco
+        .quando('UPDATE travel.trip_invitations', [{ id: 'i1', trip_id: 't1', title: 'Rio', inviter_name: 'Ana' }])
+        .quando('platform.outbox_events', [])
+        .quando("payload->>'inviteId'", [{ id: 'ja' }]);
+      await uc.vincularConvitesPendentesDoEmail('u1', '  Eu@X.com ');
+      expect(banco.executadas('UPDATE travel.trip_invitations')[0].parametros).toEqual(['u1', 'eu@x.com']);
+      const [aggregateId, payload] = banco.executadas('platform.outbox_events')[0].parametros;
+      expect(aggregateId).toBe('i1');
+      expect(JSON.parse(payload as string)).toEqual({ inviteId: 'i1', tripId: 't1', inviteeUserId: 'u1', inviterName: 'Ana', tripTitle: 'Rio' });
+      expect(banco.executadas("payload->>'inviteId'")).toHaveLength(1); // já notificado → não duplica o sino
+    });
+
+    it('sem convites pendentes só executa o UPDATE', async () => {
+      banco.quando('UPDATE travel.trip_invitations', []);
+      await uc.vincularConvitesPendentesDoEmail('u1', 'eu@x.com');
+      expect(banco.chamadas).toHaveLength(1);
+    });
+  });
+
+  describe('marcarLidas', () => {
+    it('registra um evento "read" por aviso, com o retorno do driver em linhas simples', async () => {
+      banco.quando('SET read_at', [{ id: 'a' }, { id: 'b' }]).quando("'read'", []);
+      await uc.marcarLidas('u1');
+      expect(banco.executadas("'read'").map((c) => c.parametros)).toEqual([['a'], ['b']]);
+    });
+
+    it('aceita o formato [linhas, contagem] do driver do UPDATE ... RETURNING', async () => {
+      banco.quando('SET read_at', [[{ id: 'a' }], 1]).quando("'read'", []);
+      await uc.marcarLidas('u1');
+      expect(banco.executadas("'read'").map((c) => c.parametros)).toEqual([['a']]);
+    });
+
+    it('sem avisos não lidos não há eventos', async () => {
+      banco.quando('SET read_at', []);
+      await uc.marcarLidas('u1');
+      expect(banco.chamadas).toHaveLength(1);
+    });
+  });
+
+  describe('registrarToken', () => {
+    it('token já conhecido é reativado com a plataforma e o aparelho novos', async () => {
+      banco.quando('SELECT id FROM notification.device_push_tokens', [{ id: 'd1' }]).quando('SET is_active = true', []);
+      expect(await uc.registrarToken('u1', 'ios', 'token-abc-123', 'dev')).toEqual({ id: 'd1' });
+      expect(banco.executadas('SET is_active = true')[0].parametros).toEqual(['d1', 'ios', 'dev']);
+    });
+
+    it('token novo é inserido ativo', async () => {
+      banco.quando('SELECT id FROM notification.device_push_tokens', []).quando('INSERT INTO notification.device_push_tokens', [{ id: 'd2' }]);
+      expect(await uc.registrarToken('u1', 'web', 'token-abc-123', null)).toEqual({ id: 'd2' });
+      expect(banco.executadas('INSERT INTO notification.device_push_tokens')[0].parametros).toEqual(['u1', null, 'web', 'token-abc-123']);
+    });
+  });
+});

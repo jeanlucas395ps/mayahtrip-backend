@@ -69,7 +69,7 @@ export function prepararDocumento(entrada: {
 }
 
 function nomeDe(original: string | undefined, mime: string): string {
-  const base = (original ?? '').split(/[/\\]/).pop() ?? '';
+  const base = (original ?? '').split(/[/\\]/).pop() as string;
   const limpo = base.replace(/[^\p{L}\p{N} ._()-]/gu, '').trim().slice(0, LIMITE_NOME);
   if (limpo) return limpo;
   const extensao = mime === 'application/pdf' ? 'pdf' : mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';

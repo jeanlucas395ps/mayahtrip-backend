@@ -112,9 +112,6 @@ export class ViagemUseCase {
       const nomes = await this.viagens.nomesDasCidades(ids);
       if (!nomes) return 'cidade';
       patch.destinations = destinos;
-      if (patch.title === undefined && !entrada.title) {
-        // Mantém título atual; não sobrescreve automaticamente.
-      }
     }
 
     if (Object.keys(patch).length === 0) return atual;

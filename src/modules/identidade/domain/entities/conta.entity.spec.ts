@@ -88,3 +88,44 @@ describe('Conta', () => {
     expect(JSON.stringify(conta)).not.toContain('hash-opaco-bem-secreto');
   });
 });
+
+describe('Conta — estados e vínculos', () => {
+  const email = new Email('pessoa@exemplo.com');
+  const t0 = new Date('2026-11-16T15:00:00.000Z');
+  const pendente = () =>
+    Conta.criarPendente({ id: 'c1', nome: 'Jean', email, username: 'jean', hashSenha: 'h', codigoVerificacao: CodigoVerificacao.reconstituir('1234', t0, 10), criadaEm: t0 });
+
+  it('reenviar o cadastro de uma conta pendente atualiza nome, usuário e senha', () => {
+    const conta = pendente();
+    conta.atualizarCadastroPendente({ nome: 'Jean Lucas', username: 'jeanlucas', hashSenha: '$argon2id$novo' });
+    expect(conta).toMatchObject({ nome: 'Jean Lucas', username: 'jeanlucas', temSenha: true });
+  });
+
+  it('conta já confirmada ignora a atualização de cadastro pendente', () => {
+    const conta = pendente();
+    conta.confirmarPorGoogle('g-1');
+    conta.atualizarCadastroPendente({ nome: 'Outro', username: 'outro', hashSenha: 'x' });
+    expect(conta).toMatchObject({ nome: 'Jean', username: 'jean' });
+  });
+
+  it('o primeiro Google ID vinculado permanece; confirmar por Google confirma a conta', () => {
+    const conta = pendente();
+    conta.vincularGoogle('g-1');
+    conta.vincularGoogle('g-2');
+    expect(conta.googleSub).toBe('g-1');
+    conta.confirmarPorGoogle('g-3');
+    expect(conta).toMatchObject({ estado: 'confirmada', googleSub: 'g-1' });
+  });
+
+  it('conta confirmada não aceita nova confirmação nem reenvio de código', () => {
+    const conta = pendente();
+    conta.confirmarPorGoogle('g-1');
+    expect(conta.tentarConfirmar('1234', t0)).toBe('bloqueada');
+    expect(conta.tentarReenviar(CodigoVerificacao.gerar(t0, 10), new Date(t0.getTime() + 3_600_000))).toBe('cedo');
+  });
+
+  it('conta Google nunca teve código, então o reenvio também é "cedo"', () => {
+    const conta = Conta.criarPorGoogle({ id: 'g', nome: 'G', email, criadaEm: t0, googleSub: 'g-1' });
+    expect(conta.tentarReenviar(CodigoVerificacao.gerar(t0, 10), new Date(t0.getTime() + 3_600_000))).toBe('cedo');
+  });
+});

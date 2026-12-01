@@ -20,3 +20,18 @@ describe('Argon2HashDeSenhaAdapter (real, sem mock)', () => {
     expect(hash1).not.toBe(hash2);
   });
 });
+
+describe('Argon2HashDeSenhaAdapter.conferir', () => {
+  const adapter = new Argon2HashDeSenhaAdapter();
+
+  it('confere a senha certa e recusa a errada', async () => {
+    const hash = await adapter.gerar('umaSenhaForte123');
+    expect(await adapter.conferir('umaSenhaForte123', hash)).toBe(true);
+    expect(await adapter.conferir('outraSenha', hash)).toBe(false);
+  });
+
+  it('hash que não é argon2 (legado ou lixo) é recusado sem tentar verificar', async () => {
+    expect(await adapter.conferir('qualquer', 'texto-solto')).toBe(false);
+    expect(await adapter.conferir('qualquer', '')).toBe(false);
+  });
+});

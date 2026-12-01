@@ -13,7 +13,6 @@ import {
   IdiomaCatalogo,
   LugarAdmin,
   LugarRelevanteAdmin,
-  LugarResumo,
   PaginaDeCidades,
   PaginaDeLugares,
   PaginaDePaises,

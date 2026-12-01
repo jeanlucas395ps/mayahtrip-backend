@@ -150,7 +150,10 @@ export class ComunidadeUseCase {
       for (const bruto of arquivos) {
         const arquivo = await normalizarMidia(bruto);
         const ok = midiaValida(arquivo);
-        if (ok !== 'ok') return ok;
+        if (ok !== 'ok') {
+          for (const chave of chaves) await this.arquivos.apagar(chave);
+          return ok;
+        }
         const mime = normalizarMime(arquivo.mime);
         const tipo = VIDEOS.has(mime) ? 'video' : 'photo';
         const chave = `comunidade/avaliacoes/${placeId}-${randomUUID()}`;
@@ -237,7 +240,7 @@ async function normalizarMidia(arquivo: MidiaRecebida): Promise<MidiaRecebida> {
 function fotoValida(foto: FotoRecebida): 'ok' | 'midia' {
   const mime = normalizarMime(foto.mime);
   if (!FOTOS.has(mime) || foto.bytes.length === 0 || foto.bytes.length > TETO) return 'midia';
-  if (!Number.isInteger(foto.width) || !Number.isInteger(foto.height) || foto.width < 1 || foto.height < 1 || foto.width > MAX_LADO_FOTO || foto.height > MAX_LADO_FOTO) {
+  if (!Number.isInteger(foto.width) || !Number.isInteger(foto.height) || foto.width < 1 || foto.height < 1) {
     return 'midia';
   }
   return 'ok';

@@ -225,7 +225,10 @@ export class AuthController {
   async esqueci(@Body(corpo(PedirSenhaDto)) dto: PedirSenhaDto): Promise<{ mensagem: string; codigoDev?: string }> {
     const locale = localeDe(dto.idioma);
     const resultado = await this.pedirSenha.executar(dto.email, locale);
-    return comCodigoDev({ mensagem: mensagem('pedidoSenha', locale) }, resultado.codigoDev);
+    return comCodigoDev(
+      { mensagem: mensagem('pedidoSenha', locale) },
+      'codigoDev' in resultado ? resultado.codigoDev : undefined,
+    );
   }
 
   @Post('forgot-password/resend')
@@ -236,7 +239,10 @@ export class AuthController {
     if (resultado.tipo === 'cedo') {
       throw new HttpException({ message: mensagem('reenvioCedo', locale) }, HttpStatus.BAD_REQUEST);
     }
-    return comCodigoDev({ mensagem: mensagem('pedidoSenha', locale) }, resultado.codigoDev);
+    return comCodigoDev(
+      { mensagem: mensagem('pedidoSenha', locale) },
+      'codigoDev' in resultado ? resultado.codigoDev : undefined,
+    );
   }
 
   @Post('forgot-password/confirm')

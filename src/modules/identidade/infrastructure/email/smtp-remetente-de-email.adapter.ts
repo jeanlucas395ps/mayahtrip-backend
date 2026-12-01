@@ -44,9 +44,10 @@ export class SmtpRemetenteDeEmailAdapter implements RemetenteDeEmail {
       connectionTimeout: 12_000,
       greetingTimeout: 12_000,
       socketTimeout: 20_000,
+      // Força IPv4 (campo aceito em runtime; tipagem do nodemailer omite).
       family: 4,
       tls: { minVersion: 'TLSv1.2' },
-    };
+    } as SMTPTransport.Options;
   }
 
   private invalidarTransportador(): void {
