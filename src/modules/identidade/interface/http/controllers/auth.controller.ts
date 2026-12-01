@@ -49,6 +49,7 @@ import {
 import { AccessTokenGuard, RequestComConta } from '../guards/access-token.guard';
 import { mensagem, mensagemCodigoIncorreto } from '../mensagens-identidade';
 import { mensagemPerfil } from '../mensagens-perfil';
+import { exceptionFactoryIdentidade } from '../../../../../common/http/identidade-exception-factory';
 
 const MENSAGEM_CADASTRO =
   'Se o e-mail informado ainda não tiver conta, enviaremos um código de verificação para ele.';
@@ -286,6 +287,7 @@ function corpo<T>(tipo: new () => T): ValidationPipe {
     whitelist: true,
     forbidNonWhitelisted: true,
     transform: true,
+    exceptionFactory: exceptionFactoryIdentidade,
   });
 }
 
