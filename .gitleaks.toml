@@ -1,0 +1,10 @@
+title = "MayahTrip"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "url-com-credencial"
+description = "URL com utilizador e senha"
+regex = '''[a-zA-Z][a-zA-Z0-9+.-]*://[^:/\s]+:[^@/\s]+@'''
+keywords = ["redis://", "postgres://", "postgresql://", "mongodb://", "amqp://"]
