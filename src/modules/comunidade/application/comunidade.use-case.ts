@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
+import sharp from 'sharp';
+import { CatalogoUseCase } from '../../catalogo/application/catalogo.use-case';
 import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
 import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
 import {
@@ -14,8 +16,14 @@ import {
   PublicacaoNova,
 } from '../domain/comunidade.port';
 
-const FOTOS = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const FOTOS = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const VIDEOS = new Set(['video/mp4', 'video/quicktime', 'video/webm']);
 const TETO = 10 * 1024 * 1024;
+const TETO_VIDEO = 50 * 1024 * 1024;
+const MAX_MIDIAS_REVIEW = 10;
+/** Celulares mandam até ~2048; o metadata só precisa caber no banco. */
+/** Alinhado ao CHECK `width/height <= 1920` em `community.place_review_media` / `post_media`. */
+const MAX_LADO_FOTO = 1920;
 
 export interface FotoRecebida {
   bytes: Buffer;
@@ -24,12 +32,15 @@ export interface FotoRecebida {
   height: number;
 }
 
+export interface MidiaRecebida extends FotoRecebida {}
+
 @Injectable()
 export class ComunidadeUseCase {
   constructor(
     @Inject(COMUNIDADE) private readonly comunidade: ComunidadeRepositorio,
     @Inject(ARMAZENAMENTO) private readonly arquivos: ArmazenamentoDeArquivo,
     @Inject(NotificacaoUseCase) private readonly avisos: NotificacaoUseCase,
+    private readonly catalogo: CatalogoUseCase,
   ) {}
 
   feed(userId: string, aba: AbaDoFeed): Promise<PublicacaoLida[]> {
@@ -47,11 +58,19 @@ export class ComunidadeUseCase {
   }
 
   async anexar(userId: string, postId: string, foto: FotoRecebida): Promise<PublicacaoLida | FalhaComunidade> {
-    const midia = fotoValida(foto);
+    const normalizada = await normalizarMidia(foto);
+    const midia = fotoValida(normalizada);
     if (midia !== 'ok') return midia;
+    const mime = normalizarMime(normalizada.mime);
     const chave = `comunidade/${postId}/midia-${randomUUID()}`;
-    await this.arquivos.guardar(chave, foto.bytes, foto.mime);
-    const resultado = await this.comunidade.anexar(userId, postId, { storageKey: chave, mime: foto.mime, width: foto.width, height: foto.height, byteSize: foto.bytes.length });
+    await this.arquivos.guardar(chave, normalizada.bytes, mime);
+    const resultado = await this.comunidade.anexar(userId, postId, {
+      storageKey: chave,
+      mime,
+      width: normalizada.width,
+      height: normalizada.height,
+      byteSize: normalizada.bytes.length,
+    });
     if (typeof resultado === 'string') await this.arquivos.apagar(chave);
     return resultado;
   }
@@ -112,16 +131,56 @@ export class ComunidadeUseCase {
     return this.comunidade.silenciar(userId, alvoId, ativo);
   }
 
-  async avaliar(userId: string, placeId: string, rating: number, reviewText: string | null, foto: FotoRecebida): Promise<PublicacaoLida | FalhaComunidade> {
-    const midia = fotoValida(foto);
-    if (midia !== 'ok') return midia;
+  async avaliar(
+    userId: string,
+    placeId: string,
+    rating: number,
+    reviewText: string | null,
+    arquivos: MidiaRecebida[],
+    opcoes?: { stopId?: string | null; markStopDone?: boolean },
+  ): Promise<PublicacaoLida | FalhaComunidade> {
     if (rating < 1 || rating > 5) return 'nota';
-    const chave = `comunidade/avaliacoes/${placeId}-${randomUUID()}`;
-    await this.arquivos.guardar(chave, foto.bytes, foto.mime);
-    const entrada: AvaliacaoNova = { storageKey: chave, mime: foto.mime, width: foto.width, height: foto.height, byteSize: foto.bytes.length, rating, reviewText };
-    const resultado = await this.comunidade.avaliar(userId, placeId, entrada);
-    if (typeof resultado === 'string') await this.arquivos.apagar(chave);
-    return resultado;
+    if (!arquivos.length || arquivos.length > MAX_MIDIAS_REVIEW) return 'midia';
+    // Hits Google da busca podem ainda não ter sido persistidos (só Redis/Kafka).
+    const noBanco = await this.catalogo.garantirNoBanco(placeId);
+    if (!noBanco) return 'lugar';
+    const midias: AvaliacaoNova['midias'] = [];
+    const chaves: string[] = [];
+    try {
+      for (const bruto of arquivos) {
+        const arquivo = await normalizarMidia(bruto);
+        const ok = midiaValida(arquivo);
+        if (ok !== 'ok') return ok;
+        const mime = normalizarMime(arquivo.mime);
+        const tipo = VIDEOS.has(mime) ? 'video' : 'photo';
+        const chave = `comunidade/avaliacoes/${placeId}-${randomUUID()}`;
+        await this.arquivos.guardar(chave, arquivo.bytes, mime);
+        chaves.push(chave);
+        midias.push({
+          storageKey: chave,
+          mime,
+          width: arquivo.width,
+          height: arquivo.height,
+          byteSize: arquivo.bytes.length,
+          mediaType: tipo,
+        });
+      }
+      const entrada: AvaliacaoNova = {
+        rating,
+        reviewText,
+        midias,
+        stopId: opcoes?.stopId ?? null,
+        markStopDone: opcoes?.markStopDone === true,
+      };
+      const resultado = await this.comunidade.avaliar(userId, placeId, entrada);
+      if (typeof resultado === 'string') {
+        for (const chave of chaves) await this.arquivos.apagar(chave);
+      }
+      return resultado;
+    } catch (erro) {
+      for (const chave of chaves) await this.arquivos.apagar(chave);
+      throw erro;
+    }
   }
 
   categorias(): Promise<{ id: string; name: string }[]> {
@@ -133,8 +192,64 @@ export class ComunidadeUseCase {
   }
 }
 
+function normalizarMime(mime: string): string {
+  const m = (mime || '').toLowerCase().trim();
+  if (m === 'image/jpg') return 'image/jpeg';
+  if (m === 'video/mov') return 'video/quicktime';
+  return m;
+}
+
+async function normalizarMidia(arquivo: MidiaRecebida): Promise<MidiaRecebida> {
+  const mime = normalizarMime(arquivo.mime);
+  let width = Number(arquivo.width);
+  let height = Number(arquivo.height);
+  const precisa =
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < 1 ||
+    height < 1;
+
+  if (precisa && FOTOS.has(mime)) {
+    try {
+      const meta = await sharp(arquivo.bytes).metadata();
+      width = meta.width ?? 1080;
+      height = meta.height ?? 1080;
+    } catch {
+      width = 1080;
+      height = 1080;
+    }
+  } else if (precisa) {
+    width = 1280;
+    height = 720;
+  }
+
+  width = Math.max(1, Math.round(width));
+  height = Math.max(1, Math.round(height));
+  if (FOTOS.has(mime)) {
+    width = Math.min(width, MAX_LADO_FOTO);
+    height = Math.min(height, MAX_LADO_FOTO);
+  }
+  return { ...arquivo, mime, width, height };
+}
+
 function fotoValida(foto: FotoRecebida): 'ok' | 'midia' {
-  if (!FOTOS.has(foto.mime) || foto.bytes.length === 0 || foto.bytes.length > TETO) return 'midia';
-  if (!Number.isInteger(foto.width) || !Number.isInteger(foto.height) || foto.width < 1 || foto.height < 1 || foto.width > 1920 || foto.height > 1920) return 'midia';
+  const mime = normalizarMime(foto.mime);
+  if (!FOTOS.has(mime) || foto.bytes.length === 0 || foto.bytes.length > TETO) return 'midia';
+  if (!Number.isInteger(foto.width) || !Number.isInteger(foto.height) || foto.width < 1 || foto.height < 1 || foto.width > MAX_LADO_FOTO || foto.height > MAX_LADO_FOTO) {
+    return 'midia';
+  }
   return 'ok';
+}
+
+function midiaValida(arquivo: MidiaRecebida): 'ok' | 'midia' {
+  const mime = normalizarMime(arquivo.mime);
+  if (FOTOS.has(mime)) return fotoValida({ ...arquivo, mime });
+  if (VIDEOS.has(mime)) {
+    if (arquivo.bytes.length === 0 || arquivo.bytes.length > TETO_VIDEO) return 'midia';
+    if (!Number.isInteger(arquivo.width) || !Number.isInteger(arquivo.height) || arquivo.width < 1 || arquivo.height < 1) return 'midia';
+    return 'ok';
+  }
+  return 'midia';
 }

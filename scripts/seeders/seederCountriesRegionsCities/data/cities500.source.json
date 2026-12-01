@@ -1,14 +1,14 @@
 {
-  "description": "Fonte do dump completo de cidades (cities500 + alternate names em pt/en/es).",
+  "description": "Fonte do dump completo de cidades (cities500). O seeder baixa em tempo de execução e não versiona o JSON.",
   "license": "CC BY 4.0 — crédito a GeoNames (https://www.geonames.org)",
+  "defaultCitiesJsonUrl": "https://raw.githubusercontent.com/JulienChebance/geonames-cities-json/master/geonames.json",
   "upstream": {
     "cities500": "https://download.geonames.org/export/dump/cities500.zip",
     "alternateNamesV2": "https://download.geonames.org/export/dump/alternateNamesV2.zip",
     "admin1": "https://download.geonames.org/export/dump/admin1CodesASCII.txt",
     "countryInfo": "https://download.geonames.org/export/dump/countryInfo.txt"
   },
-  "githubMirrorExample": "https://raw.githubusercontent.com/JulienChebance/geonames-cities-json/master/geonames.json",
-  "note": "O mirror do GitHub traz alternatenames sem idioma. O nosso formato (cities500.mayahtrip.json) é gerado por build-cities500-json.sh e inclui translations + aliases tipados.",
-  "localSample": "cities500.sample.json",
-  "generatedFull": "cities500.mayahtrip.json"
+  "githubMirror": "https://raw.githubusercontent.com/JulienChebance/geonames-cities-json/master/geonames.json",
+  "note": "import-cities.sh usa CITIES_JSON_URL (default = githubMirror). Baixa para /tmp, aplica no Postgres e apaga.",
+  "localSample": "cities500.sample.json"
 }

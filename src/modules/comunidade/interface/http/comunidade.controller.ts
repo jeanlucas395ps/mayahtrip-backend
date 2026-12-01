@@ -12,18 +12,19 @@ import {
   Query,
   Req,
   UploadedFile,
+  UploadedFiles,
   UseGuards,
   UseInterceptors,
   ValidationPipe,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { ApiTags } from '@nestjs/swagger';
 import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface/http/guards/access-token.guard';
 import { ComunidadeUseCase } from '../../application/comunidade.use-case';
 import { AbaDoFeed, ComentarioLido, FalhaComunidade, PublicacaoLida } from '../../domain/comunidade.port';
 import { ComentarioDto, DenunciaDto, PublicacaoDto } from './dto/comunidade.dto';
 
-const LIMITE_MULTER = 10 * 1024 * 1024;
+const LIMITE_MULTER = 50 * 1024 * 1024;
 const ABAS = new Set<AbaDoFeed>(['para-voce', 'seguindo', 'salvos']);
 
 @ApiTags('community')
@@ -174,15 +175,49 @@ export class ComunidadeController {
 
   @Post('places/:id/reviews')
   @HttpCode(HttpStatus.CREATED)
-  @UseInterceptors(FileInterceptor('arquivo', { limits: { fileSize: LIMITE_MULTER } }))
+  @UseInterceptors(FilesInterceptor('arquivos', 10, { limits: { fileSize: LIMITE_MULTER } }))
   avaliar(
     @Req() request: RequestComConta,
     @Param('id') id: string,
-    @UploadedFile() arquivo: { buffer?: Buffer; mimetype?: string } | undefined,
-    @Body() corpoBruto: { rating?: string; reviewText?: string; width?: string; height?: string },
+    @UploadedFiles() arquivos: { buffer?: Buffer; mimetype?: string; originalname?: string }[] | undefined,
+    @Body()
+    corpoBruto: {
+      rating?: string;
+      reviewText?: string;
+      widths?: string;
+      heights?: string;
+      width?: string;
+      height?: string;
+      mimes?: string;
+      stopId?: string;
+      markStopDone?: string;
+      /** Compat: um único arquivo no campo `arquivo` ainda é aceito via fallback abaixo. */
+    },
   ): Promise<PublicacaoLida> {
     const nota = Number(corpoBruto.rating);
-    return responder(this.comunidade.avaliar(request.contaId, id, nota, corpoBruto.reviewText?.trim() || null, fotoDe(arquivo, corpoBruto.width, corpoBruto.height)));
+    const lista = arquivos?.length ? arquivos : [];
+    const widths = (corpoBruto.widths ?? corpoBruto.width ?? '')
+      .split(',')
+      .map((v) => v.trim())
+      .filter(Boolean);
+    const heights = (corpoBruto.heights ?? corpoBruto.height ?? '')
+      .split(',')
+      .map((v) => v.trim())
+      .filter(Boolean);
+    const mimes = (corpoBruto.mimes ?? '')
+      .split(',')
+      .map((v) => v.trim())
+      .filter(Boolean);
+    const midias = lista.map((arquivo, i) =>
+      fotoDe(arquivo, widths[i] ?? widths[0], heights[i] ?? heights[0], mimes[i]),
+    );
+    const markStopDone = corpoBruto.markStopDone === 'true' || corpoBruto.markStopDone === '1';
+    return responder(
+      this.comunidade.avaliar(request.contaId, id, nota, corpoBruto.reviewText?.trim() || null, midias, {
+        stopId: corpoBruto.stopId?.trim() || null,
+        markStopDone,
+      }),
+    );
   }
 
   @Get('report-categories')
@@ -206,13 +241,38 @@ export class ComunidadeController {
   }
 }
 
-function fotoDe(arquivo: { buffer?: Buffer; mimetype?: string } | undefined, width: string | undefined, height: string | undefined) {
+function fotoDe(
+  arquivo: { buffer?: Buffer; mimetype?: string; originalname?: string } | undefined,
+  width: string | undefined,
+  height: string | undefined,
+  mimeCampo?: string,
+) {
   return {
     bytes: arquivo?.buffer ?? Buffer.alloc(0),
-    mime: arquivo?.mimetype ?? '',
+    mime: mimeDeArquivo(arquivo, mimeCampo),
     width: Number(width),
     height: Number(height),
   };
+}
+
+function mimeDeArquivo(
+  arquivo: { mimetype?: string; originalname?: string } | undefined,
+  mimeCampo?: string,
+): string {
+  const doCampo = (mimeCampo || '').trim().toLowerCase();
+  if (doCampo) return doCampo === 'image/jpg' ? 'image/jpeg' : doCampo;
+  const doMulter = (arquivo?.mimetype || '').trim().toLowerCase();
+  if (doMulter && doMulter !== 'application/octet-stream') {
+    return doMulter === 'image/jpg' ? 'image/jpeg' : doMulter;
+  }
+  const nome = (arquivo?.originalname || '').toLowerCase();
+  if (nome.endsWith('.png')) return 'image/png';
+  if (nome.endsWith('.webp')) return 'image/webp';
+  if (nome.endsWith('.mp4')) return 'video/mp4';
+  if (nome.endsWith('.mov')) return 'video/quicktime';
+  if (nome.endsWith('.webm')) return 'video/webm';
+  if (nome.endsWith('.jpg') || nome.endsWith('.jpeg')) return 'image/jpeg';
+  return doMulter || '';
 }
 
 async function responder<T>(pedido: Promise<T | FalhaComunidade>): Promise<T> {
@@ -241,7 +301,12 @@ function httpDe(falha: FalhaComunidade): HttpException {
   if (falha === 'proibido') return new HttpException({ message: 'Você não pode fazer isso com esta pessoa.' }, HttpStatus.FORBIDDEN);
   if (falha === 'lugar') return new HttpException({ message: 'Lugar não encontrado.' }, HttpStatus.NOT_FOUND);
   if (falha === 'pessoa') return new HttpException({ message: 'Pessoa não encontrada.' }, HttpStatus.NOT_FOUND);
-  if (falha === 'midia') return new HttpException({ message: 'Envie uma foto JPG, PNG ou WebP de até 1920 px.' }, HttpStatus.BAD_REQUEST);
+  if (falha === 'midia') {
+    return new HttpException(
+      { message: 'Envie 1 a 10 fotos (JPG/PNG/WebP) ou vídeos (MP4/MOV/WebM), até 50 MB cada.' },
+      HttpStatus.BAD_REQUEST,
+    );
+  }
   if (falha === 'nota') return new HttpException({ message: 'A nota vai de 1 a 5.' }, HttpStatus.BAD_REQUEST);
   if (falha === 'vazio') return new HttpException({ message: 'Escreva o comentário.' }, HttpStatus.BAD_REQUEST);
   if (falha === 'nivel') return new HttpException({ message: 'A resposta só tem um nível.' }, HttpStatus.BAD_REQUEST);

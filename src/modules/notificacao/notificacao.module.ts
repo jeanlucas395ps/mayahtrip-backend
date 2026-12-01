@@ -3,6 +3,8 @@ import { DataSource } from 'typeorm';
 import { IdentidadeModule } from '../identidade/identidade.module';
 import { NotificacaoUseCase } from './application/notificacao.use-case';
 import { linhasDeModelo } from './domain/modelos';
+import { FcmPollerService } from './infrastructure/fcm-poller.service';
+import { FcmSenderService } from './infrastructure/fcm-sender.service';
 import { OutboxPublisherService } from './infrastructure/kafka/outbox-publisher.service';
 import { TripInviteConsumerService } from './infrastructure/kafka/trip-invite-consumer.service';
 import { NotificacaoController } from './interface/http/notificacao.controller';
@@ -10,7 +12,13 @@ import { NotificacaoController } from './interface/http/notificacao.controller';
 @Module({
   imports: [IdentidadeModule],
   controllers: [NotificacaoController],
-  providers: [NotificacaoUseCase, OutboxPublisherService, TripInviteConsumerService],
+  providers: [
+    NotificacaoUseCase,
+    OutboxPublisherService,
+    TripInviteConsumerService,
+    FcmSenderService,
+    FcmPollerService,
+  ],
   exports: [NotificacaoUseCase],
 })
 export class NotificacaoModule implements OnModuleInit {

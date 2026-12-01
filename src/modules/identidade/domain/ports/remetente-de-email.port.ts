@@ -7,6 +7,8 @@ export interface EnviarCodigoDeVerificacaoParams {
   nome: string;
   codigo: string;
   idioma: Idioma;
+  /** Copy do e-mail muda por contexto: cadastro/reenvio vs. recuperação de senha. Padrão: 'cadastro'. */
+  proposito?: 'cadastro' | 'recuperacao';
 }
 
 export interface EnviarConviteParams {

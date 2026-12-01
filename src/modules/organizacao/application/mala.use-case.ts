@@ -16,6 +16,10 @@ export class MalaUseCase {
     return this.malas.listar(userId, viagemId);
   }
 
+  listarComoAdmin(viagemId: string): Promise<MalasLidas | 'ausente'> {
+    return this.malas.listarComoAdmin(viagemId);
+  }
+
   adicionar(userId: string, viagemId: string, participanteId: string, entrada: EntradaDeItem): Promise<MalasLidas | FalhaMala> {
     const nome = entrada.name.trim();
     if (!nome) return Promise.resolve('sumido');

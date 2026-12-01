@@ -109,7 +109,7 @@ describe('Catálogo (e2e, Postgres real)', () => {
     const arquivado = await request(app.getHttpServer()).get('/v1/catalog/places').query({ q: `Arquivado ${lugar.marca}` }).set(auth);
     expect(arquivado.body.items).toEqual([]);
 
-    const ficha = await request(app.getHttpServer()).get(`/v1/catalog/places/${lugar.lugarId}`).query({ idioma: 'pt-PT' }).set(auth);
+    const ficha = await request(app.getHttpServer()).get(`/v1/catalog/places/${lugar.lugarId}`).query({ idioma: 'es' }).set(auth);
     expect(ficha.status).toBe(200);
     expect(ficha.body).toMatchObject({
       name: `Lugar ${lugar.marca}`,
@@ -306,7 +306,7 @@ async function semear(dados: DataSource): Promise<{
   await dados.query(`INSERT INTO geography.cities (id, country_id, name) VALUES ($1, $2, $3)`, [cidadeId, paisId, `Cidade ${marca}`]);
   const cidades: Record<string, string> = {
     'pt-BR': `Cidade ${marca}`,
-    'pt-PT': `Cidade ${marca}`,
+    'es': `Cidade ${marca}`,
     en: `Seed City ${marca}`,
     es: `Ciudad ${marca}`,
   };
@@ -320,7 +320,7 @@ async function semear(dados: DataSource): Promise<{
   await dados.query(`INSERT INTO catalog.place_categories (id, parent_id, slug) VALUES ($1, $2, $3)`, [categoriaId, paiId, `trattoria-${marca}`]);
   const categorias: Record<string, [string, string]> = {
     'pt-BR': [`Comer ${marca}`, `Trattoria ${marca}`],
-    'pt-PT': [`Comer ${marca}`, `Trattoria ${marca}`],
+    'es': [`Comer ${marca}`, `Trattoria ${marca}`],
     en: [`Eat ${marca}`, `Trattoria ${marca}`],
     es: [`Comer ${marca}`, `Trattoria ${marca}`],
   };
@@ -341,7 +341,7 @@ async function semear(dados: DataSource): Promise<{
   );
   const lugares: Record<string, [string, string]> = {
     'pt-BR': [`Lugar pt ${marca}`, `Texto ${marca}`],
-    'pt-PT': [`Lugar ${marca}`, `Descrição ${marca}`],
+    'es': [`Lugar ${marca}`, `Descrição ${marca}`],
     en: [`Place ${marca}`, `Description ${marca}`],
     es: [`Lugar ${marca}`, `Descripción ${marca}`],
   };

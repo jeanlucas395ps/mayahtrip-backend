@@ -1,4 +1,5 @@
-import { Body, Controller, Get, HttpCode, HttpException, HttpStatus, Inject, Param, Patch, Post, Query, Req, UseGuards, ValidationPipe, Headers } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpException, HttpStatus, Inject, Param, Patch, Post, Query, Req, UploadedFile, UseGuards, UseInterceptors, ValidationPipe, Headers } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags } from '@nestjs/swagger';
 import { SessaoAdminUseCase } from '../../../admin/application/sessao-admin.use-case';
 import { AdminGuard, RequestComAdmin } from '../../../admin/interface/http/guards/admin.guard';
@@ -83,6 +84,23 @@ export class PlataformaController {
   async midia(@Param('id') id: string, @Body(corpo(MidiaDto)) dto: MidiaDto) {
     const resultado = await this.plataforma.gravarMidia(id, dto.mediaType, dto.originalUrl ?? null, dto.storageKey ?? null);
     if (typeof resultado === 'string') throw httpDe(resultado);
+    return resultado;
+  }
+
+  /** Binário no armazenamento (local/GCS) só quando a política da fonte permite `can_store`. */
+  @Post('ingestion/items/:id/media/file')
+  @HttpCode(HttpStatus.CREATED)
+  @UseInterceptors(FileInterceptor('arquivo', { limits: { fileSize: 50 * 1024 * 1024 } }))
+  async arquivo(
+    @Req() request: RequestComAdmin,
+    @Param('id') id: string,
+    @UploadedFile() arquivo: { buffer?: Buffer; mimetype?: string } | undefined,
+    @Body() corpoBruto: { mediaType?: string },
+  ) {
+    const mediaType = corpoBruto.mediaType === 'video' ? 'video' : 'image';
+    const resultado = await this.plataforma.gravarArquivo(id, mediaType, arquivo?.buffer ?? Buffer.alloc(0), arquivo?.mimetype ?? '');
+    if (typeof resultado === 'string') throw httpDe(resultado);
+    await this.auditar(request, 'ingestion_item.media_file', id, { storageKey: resultado.storageKey, mediaType });
     return resultado;
   }
 
@@ -230,6 +248,29 @@ export class PlataformaController {
     return this.plataforma.saude();
   }
 
+  @Get('platform/cache')
+  caches() {
+    return this.plataforma.cachesRedis();
+  }
+
+  @Post('platform/cache/:grupo/clear')
+  async limparCache(@Req() request: RequestComAdmin, @Param('grupo') grupo: string) {
+    const resultado = await this.plataforma.limparCacheRedis(grupo);
+    if (resultado === 'invalido') throw new HttpException({ message: 'Prefixo de cache inválido.' }, HttpStatus.BAD_REQUEST);
+    if (resultado === 'fora') throw new HttpException({ message: 'Redis indisponível.' }, HttpStatus.SERVICE_UNAVAILABLE);
+    await this.auditar(request, 'cache.clear', grupo, resultado);
+    return resultado;
+  }
+
+  @Delete('platform/cache/keys')
+  async apagarChaveCache(@Req() request: RequestComAdmin, @Query('key') key?: string) {
+    const resultado = await this.plataforma.apagarChaveCacheRedis(key ?? '');
+    if (resultado === 'invalido') throw new HttpException({ message: 'Chave inválida ou protegida.' }, HttpStatus.BAD_REQUEST);
+    if (resultado === 'fora') throw new HttpException({ message: 'Redis indisponível.' }, HttpStatus.SERVICE_UNAVAILABLE);
+    await this.auditar(request, 'cache.delete_key', key ?? null, resultado);
+    return resultado;
+  }
+
   private transitar(id: string, acao: 'run' | 'pause' | 'cancel' | 'finish') {
     return this.plataforma.transitarJob(id, acao).then((resultado) => {
       if (typeof resultado === 'string') throw httpDe(resultado);
@@ -260,6 +301,7 @@ function httpDe(falha: FalhaPlataforma): HttpException {
   if (falha === 'ausente' || falha === 'fonte') return new HttpException({ message: 'Registro não encontrado.' }, HttpStatus.NOT_FOUND);
   if (falha === 'inativa') return new HttpException({ message: 'A fonte ainda está inativa.' }, HttpStatus.CONFLICT);
   if (falha === 'bloqueado') return new HttpException({ message: 'Guardar o arquivo continua bloqueado.' }, HttpStatus.CONFLICT);
+  if (falha === 'midia') return new HttpException({ message: 'Envie foto (JPG/PNG/WebP até 10 MB) ou vídeo (MP4/MOV/WebM até 50 MB).' }, HttpStatus.BAD_REQUEST);
   if (falha === 'estado') return new HttpException({ message: 'O estado não permite esta ação.' }, HttpStatus.CONFLICT);
   if (falha === 'chave') return new HttpException({ message: 'A chave informada não pode ser usada.' }, HttpStatus.CONFLICT);
   return new HttpException({ message: 'Valor fora da faixa.' }, HttpStatus.BAD_REQUEST);

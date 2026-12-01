@@ -22,28 +22,43 @@ export class GeografiaPgRepositorio implements GeografiaRepositorio {
   ): Promise<PaginaDeDestinos> {
     const offset = (page - 1) * pageSize;
     const temBusca = texto.trim().length > 0;
-    const busca = temBusca ? comoBusca(texto) : null;
+    // Relevantes: match em qualquer ponto (`%q%`). Demais: só no começo (`q%`).
+    const contem = temBusca ? comoBuscaContem(texto) : null;
+    const prefixo = temBusca ? comoBuscaPrefixo(texto) : null;
+    const exato = temBusca ? escaparLike(texto) : null;
+    // País só com 3+ chars — "re" não pode casar "República Tcheca".
+    const incluirPais = temBusca && escaparLike(texto).length >= 3;
 
-    const where = temBusca
-      ? `WHERE c.name ILIKE $2 ESCAPE '\\'
-          OR p.name ILIKE $2 ESCAPE '\\'
-          OR COALESCE(tc.translated_name, '') ILIKE $2 ESCAPE '\\'
-          OR COALESCE(tp.translated_name, '') ILIKE $2 ESCAPE '\\'
+    // Nome / tradução sempre. Alias só com locale (traduções intencionais) —
+    // aliases GeoNames sem locale (ex.: Beresford→"Paris") poluem a busca.
+    const matchCidade = (param: string) => `
+          c.name ILIKE ${param} ESCAPE '\\'
+          OR COALESCE(tc.translated_name, '') ILIKE ${param} ESCAPE '\\'
           OR EXISTS (
             SELECT 1 FROM geography.geographic_aliases a
             WHERE a.entity_type = 'city' AND a.entity_id = c.id
-              AND (a.locale IS NULL OR a.locale = $1)
-              AND a.alias ILIKE $2 ESCAPE '\\'
-          )
+              AND a.locale IS NOT NULL
+              AND a.alias ILIKE ${param} ESCAPE '\\'
+          )`;
+    const matchPaisPrefixo = `
+          p.name ILIKE $3 ESCAPE '\\'
+          OR COALESCE(tp.translated_name, '') ILIKE $3 ESCAPE '\\'
           OR EXISTS (
             SELECT 1 FROM geography.geographic_aliases a
             WHERE a.entity_type = 'country' AND a.entity_id = p.id
-              AND (a.locale IS NULL OR a.locale = $1)
-              AND a.alias ILIKE $2 ESCAPE '\\'
-          )`
+              AND a.locale IS NOT NULL
+              AND a.alias ILIKE $3 ESCAPE '\\'
+          )`;
+
+    const where = temBusca
+      ? `WHERE (
+           (c.is_relevant AND (${matchCidade('$2')}))
+           OR (NOT c.is_relevant AND (${matchCidade('$3')}))
+           ${incluirPais ? `OR (${matchPaisPrefixo})` : ''}
+         )`
       : '';
 
-    const paramsCount = temBusca ? [idioma, busca] : [idioma];
+    const paramsCount = temBusca ? [idioma, contem, prefixo] : [idioma];
     const totalLinhas = await this.dados.query<{ total: string }[]>(
       `SELECT COUNT(*)::text AS total
        FROM geography.cities c
@@ -56,16 +71,32 @@ export class GeografiaPgRepositorio implements GeografiaRepositorio {
       paramsCount,
     );
 
-    const limitParam = temBusca ? 3 : 2;
-    const offsetParam = temBusca ? 4 : 3;
+    const limitParam = temBusca ? 5 : 2;
+    const offsetParam = temBusca ? 6 : 3;
     const paramsLista = temBusca
-      ? [idioma, busca, pageSize, offset]
+      ? [idioma, contem, prefixo, exato, pageSize, offset]
       : [idioma, pageSize, offset];
+
+    // Exato → prefixo no nome → demais; dentro disso relevantes primeiro.
+    const ordem = temBusca
+      ? `ORDER BY
+           CASE
+             WHEN LOWER(c.name) = LOWER($4)
+               OR LOWER(COALESCE(tc.translated_name, '')) = LOWER($4) THEN 0
+             WHEN c.name ILIKE $3 ESCAPE '\\'
+               OR COALESCE(tc.translated_name, '') ILIKE $3 ESCAPE '\\' THEN 1
+             ELSE 2
+           END,
+           c.is_relevant DESC,
+           c.relevant_sort ASC,
+           city_name ASC,
+           country_name ASC`
+      : `ORDER BY c.is_relevant DESC, c.relevant_sort ASC, city_name ASC, country_name ASC`;
 
     const linhas = await this.dados.query<LinhaDestino[]>(
       `${baseCidade}
        ${where}
-       ORDER BY city_name ASC, country_name ASC
+       ${ordem}
        LIMIT $${limitParam} OFFSET $${offsetParam}`,
       paramsLista,
     );
@@ -186,6 +217,8 @@ const baseCidade = `
          c.cover_storage_key,
          p.cover_storage_key AS country_cover_storage_key,
          c.is_popular,
+         c.is_relevant,
+         c.relevant_sort,
          c.latitude, c.longitude, c.timezone
   FROM geography.cities c
   JOIN geography.countries p ON p.id = c.country_id
@@ -212,6 +245,8 @@ interface LinhaDestino {
   cover_storage_key: string | null;
   country_cover_storage_key: string | null;
   is_popular: boolean;
+  is_relevant: boolean;
+  relevant_sort: number;
 }
 
 interface LinhaCidade extends LinhaDestino {
@@ -250,6 +285,8 @@ function paraDestino(linha: LinhaDestino): DestinoLido {
     coverStorageKey: linha.cover_storage_key,
     countryCoverStorageKey: linha.country_cover_storage_key,
     isPopular: Boolean(linha.is_popular),
+    isRelevant: Boolean(linha.is_relevant),
+    relevantSort: Number(linha.relevant_sort ?? 0),
   };
 }
 
@@ -272,6 +309,16 @@ function numero(valor: string | null): number | null {
   return Number.isFinite(lido) ? lido : null;
 }
 
-function comoBusca(valor: string): string {
-  return `%${valor.replace(/[\\%_]/g, (trecho) => `\\${trecho}`)}%`;
+function escaparLike(valor: string): string {
+  return valor.trim().replace(/[\\%_]/g, (trecho) => `\\${trecho}`);
+}
+
+/** Match em qualquer ponto — cidades `is_relevant`. */
+function comoBuscaContem(valor: string): string {
+  return `%${escaparLike(valor)}%`;
+}
+
+/** Match só no começo — cidades sem relevância. */
+function comoBuscaPrefixo(valor: string): string {
+  return `${escaparLike(valor)}%`;
 }

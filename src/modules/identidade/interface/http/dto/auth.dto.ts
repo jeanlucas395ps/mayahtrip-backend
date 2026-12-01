@@ -1,6 +1,6 @@
 import { IsBoolean, IsEmail, IsIn, IsOptional, IsString, Length, Matches, MaxLength, MinLength } from 'class-validator';
 
-const IDIOMAS = ['pt-BR', 'pt-PT', 'en', 'es'] as const;
+const IDIOMAS = ['pt-BR', 'en', 'es'] as const;
 
 /** Query de `GET /v1/auth/email-availability`. */
 export class VerificarEmailQueryDto {

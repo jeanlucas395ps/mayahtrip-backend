@@ -1,5 +1,6 @@
-import { Controller, Get, HttpException, HttpStatus, Inject, Param, Query, StreamableFile } from '@nestjs/common';
+import { Controller, Get, HttpException, HttpStatus, Inject, Param, Query, Req, StreamableFile, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { AccessTokenOpcionalGuard, RequestComContaOpcional } from '../../../identidade/interface/http/guards/access-token.guard';
 import { CatalogoUseCase, LugarAusenteError, MidiaAusenteError } from '../../application/catalogo.use-case';
 
 @ApiTags('catalog')
@@ -8,7 +9,9 @@ export class CatalogoController {
   constructor(@Inject(CatalogoUseCase) private readonly catalogo: CatalogoUseCase) {}
 
   @Get()
+  @UseGuards(AccessTokenOpcionalGuard)
   buscar(
+    @Req() request: RequestComContaOpcional,
     @Query('q') q?: string,
     @Query('idioma') idioma?: string,
     @Query('page') page?: string,
@@ -16,7 +19,16 @@ export class CatalogoController {
     @Query('lat') lat?: string,
     @Query('lng') lng?: string,
   ) {
-    return this.catalogo.buscar(q, idioma, page, pageSize, lat, lng);
+    return this.catalogo.buscar(q, idioma, page, pageSize, lat, lng, request.contaId);
+  }
+
+  @Get(':id/cover')
+  async capa(
+    @Param('id') id: string,
+    @Query('idioma') idioma?: string,
+  ): Promise<StreamableFile> {
+    const capa = await executar(() => this.catalogo.capa(id, idioma));
+    return new StreamableFile(capa.bytes, { type: capa.mime });
   }
 
   @Get(':id')

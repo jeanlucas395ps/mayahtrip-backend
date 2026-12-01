@@ -2,14 +2,12 @@ import { LocaleOficial } from '../../domain/value-objects/idioma.vo';
 
 const MENSAGENS = {
   idioma: {
-    'pt-BR': 'Escolha um dos quatro idiomas.',
-    'pt-PT': 'Escolha um dos quatro idiomas.',
-    en: 'Choose one of the four languages.',
-    es: 'Elige uno de los cuatro idiomas.',
+    'pt-BR': 'Escolha um dos três idiomas.',
+    en: 'Choose one of the three languages.',
+    es: 'Elige uno de los tres idiomas.',
   },
   moeda: {
     'pt-BR': 'Escolha uma moeda de exibição.',
-    'pt-PT': 'Escolha uma moeda de apresentação.',
     en: 'Choose a display currency.',
     es: 'Elige una moneda de visualización.',
   },

@@ -32,6 +32,7 @@ function montarCasoDeUso(overrides?: {
           websiteUrl: null,
           bio: null,
           avatarStorageKey: null,
+          coverStorageKey: null,
           visibility: 'public' as const,
         };
       }

@@ -1,10 +1,29 @@
 {
   "codigoVerificacao": {
-    "assunto": "Your MayahTrip verification code",
-    "corpo": "Hi, {{nome}}! Your verification code is {{codigo}}. It is valid for {{minutos}} minutes."
+    "cadastro": {
+      "assunto": "Your MayahTrip verification code",
+      "preCabecalho": "Use the code below to confirm your account.",
+      "titulo": "Confirm your account",
+      "corpo": "Hi, {{nome}}! Use the code below to confirm your MayahTrip account.",
+      "validade": "This code is valid for {{minutos}} minutes."
+    },
+    "recuperacao": {
+      "assunto": "Your password reset code",
+      "preCabecalho": "Use the code below to create a new password.",
+      "titulo": "Reset your password",
+      "corpo": "Hi, {{nome}}! Use the code below to create a new password for your MayahTrip account.",
+      "validade": "This code is valid for {{minutos}} minutes."
+    }
   },
   "convite": {
     "assunto": "{{nome}} invited you to a trip",
-    "corpo": "{{nome}} invited you to the trip {{viagem}}. Open the link to accept or decline. It works once and does not expire: {{link}}"
+    "preCabecalho": "You received a trip invite on MayahTrip.",
+    "titulo": "You've been invited to a trip!",
+    "corpo": "{{nome}} invited you to the trip {{viagem}}.",
+    "cta": "View invite",
+    "linkAviso": "This link works once and does not expire:"
+  },
+  "comum": {
+    "ajudaRodape": "If you didn't request this, you can safely ignore this email."
   }
 }

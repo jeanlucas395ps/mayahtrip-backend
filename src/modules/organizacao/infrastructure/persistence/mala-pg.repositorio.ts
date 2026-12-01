@@ -35,6 +35,12 @@ export class MalaPgRepositorio implements MalaRepositorio {
     return this.montar(userId, viagemId);
   }
 
+  async listarComoAdmin(viagemId: string): Promise<MalasLidas | 'ausente'> {
+    const viagens = await this.dados.query<{ id: string }[]>(`SELECT id FROM travel.trips WHERE id = $1 AND deleted_at IS NULL`, [viagemId]);
+    if (viagens.length === 0) return 'ausente';
+    return this.montarComoAdmin(viagemId);
+  }
+
   async adicionar(userId: string, viagemId: string, participanteId: string, item: ItemMalaNovo): Promise<MalasLidas | FalhaMala> {
     const dono = await this.podeEditar(userId, viagemId, participanteId);
     if (dono !== 'ok') return dono;
@@ -177,6 +183,55 @@ export class MalaPgRepositorio implements MalaRepositorio {
           viewers: [],
           items: [],
         };
+        malas.set(linha.participant_id, mala);
+      }
+      if (linha.item_id && linha.category_id && linha.category_name && linha.name && !mala.items.some((item) => item.id === linha.item_id)) {
+        mala.items.push({
+          id: linha.item_id,
+          categoryId: linha.category_id,
+          categoryName: linha.category_name,
+          name: linha.name,
+          quantity: Number(linha.quantity),
+          isPacked: linha.is_packed === true,
+          notes: linha.notes,
+        });
+      }
+      if (linha.viewer_id && linha.viewer_name && !mala.viewers.some((vistante) => vistante.participantId === linha.viewer_id)) {
+        mala.viewers.push({ participantId: linha.viewer_id, displayName: linha.viewer_name });
+      }
+    }
+    return { bags: [...malas.values()] };
+  }
+
+  /**
+   * Mesma consulta de `montar()`, mas sem o filtro de visibilidade por
+   * participante (`packing_list_viewers`) — o admin vê todas as malas,
+   * independente de quem compartilhou com quem. `mine`/`canEdit` não fazem
+   * sentido para o admin (ele não é participante), por isso ficam `false`.
+   */
+  private async montarComoAdmin(viagemId: string): Promise<MalasLidas> {
+    const linhas = await this.dados.query<LinhaMala[]>(
+      `SELECT pessoa.id AS participant_id, pessoa.display_name, pessoa.user_id, viagem.owner_user_id,
+              item.id AS item_id, item.category_id, categoria.name AS category_name, item.name,
+              item.quantity, item.is_packed, item.notes,
+              vistante.id AS viewer_id, vistante.display_name AS viewer_name
+       FROM travel.trip_participants pessoa
+       JOIN travel.trips viagem ON viagem.id = pessoa.trip_id
+       LEFT JOIN organization.trip_packing_items item
+         ON item.participant_id = pessoa.id AND item.deleted_at IS NULL
+       LEFT JOIN organization.packing_categories categoria ON categoria.id = item.category_id
+       LEFT JOIN organization.packing_list_viewers visto ON visto.owner_participant_id = pessoa.id
+       LEFT JOIN travel.trip_participants vistante
+         ON vistante.id = visto.viewer_participant_id AND vistante.removed_at IS NULL
+       WHERE pessoa.trip_id = $1 AND pessoa.removed_at IS NULL AND viagem.deleted_at IS NULL AND viagem.is_active
+       ORDER BY pessoa.created_at, pessoa.id, categoria.sort_order NULLS LAST, item.created_at NULLS LAST, item.id, vistante.id`,
+      [viagemId],
+    );
+    const malas = new Map<string, MalaDaPessoa>();
+    for (const linha of linhas) {
+      let mala = malas.get(linha.participant_id);
+      if (!mala) {
+        mala = { participantId: linha.participant_id, displayName: linha.display_name, mine: false, canEdit: false, viewers: [], items: [] };
         malas.set(linha.participant_id, mala);
       }
       if (linha.item_id && linha.category_id && linha.category_name && linha.name && !mala.items.some((item) => item.id === linha.item_id)) {

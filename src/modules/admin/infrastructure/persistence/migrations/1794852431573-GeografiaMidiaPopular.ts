@@ -35,12 +35,17 @@ export class GeografiaMidiaPopular1794852431573 implements MigrationInterface {
       WHERE UPPER(geography.countries.iso2) = v.iso2
     `);
     await queryRunner.query(`
-      UPDATE geography.cities SET is_popular = true, popular_sort = v.sort
-      FROM (VALUES
-        ('rome', 1), ('paris', 2), ('barcelona', 3), ('madrid', 4),
-        ('london', 5), ('new york', 6), ('são paulo', 7), ('sao paulo', 7), ('milan', 8)
-      ) AS v(nome, sort)
-      WHERE lower(geography.cities.name) = v.nome
+      UPDATE geography.cities c
+      SET is_popular = true, popular_sort = v.sort
+      FROM geography.countries p,
+      (VALUES
+        ('rome', 'IT', 1), ('paris', 'FR', 2), ('barcelona', 'ES', 3), ('madrid', 'ES', 4),
+        ('london', 'GB', 5), ('new york', 'US', 6), ('são paulo', 'BR', 7), ('sao paulo', 'BR', 7),
+        ('milan', 'IT', 8)
+      ) AS v(nome, iso2, sort)
+      WHERE c.country_id = p.id
+        AND UPPER(p.iso2) = v.iso2
+        AND lower(c.name) = v.nome
     `);
   }
 

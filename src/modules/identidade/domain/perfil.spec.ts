@@ -9,6 +9,7 @@ const atual: PerfilGravado = {
   websiteUrl: 'https://ana.example',
   bio: 'Olá',
   avatarStorageKey: null,
+  coverStorageKey: null,
   visibility: 'public',
 };
 

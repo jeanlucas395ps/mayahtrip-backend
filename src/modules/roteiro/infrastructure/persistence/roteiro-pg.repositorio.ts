@@ -29,6 +29,12 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     return this.montar(viagemId);
   }
 
+  async lerComoAdmin(viagemId: string): Promise<RoteiroLido | 'ausente'> {
+    const viagens = await this.dados.query<{ id: string }[]>(`SELECT id FROM travel.trips WHERE id = $1 AND deleted_at IS NULL`, [viagemId]);
+    if (viagens.length === 0) return 'ausente';
+    return this.montar(viagemId);
+  }
+
   async criarDia(userId: string, viagemId: string, dia: DiaNovo): Promise<RoteiroLido | FalhaRoteiro> {
     const edicao = await this.podeEditar(viagemId, userId);
     if (edicao !== 'ok') return edicao;
@@ -186,6 +192,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
   async gerar(userId: string, viagemId: string, pedido: PedidoDeGeracao, chave?: string | null): Promise<GeracaoLida | FalhaRoteiro> {
     const edicao = await this.podeEditar(viagemId, userId);
     if (edicao !== 'ok') return edicao;
+    const progressivo = !!(process.env.OPENAI_API_KEY ?? '').trim();
     try {
       return await this.dados.transaction(async (tx) => {
         if (chave) {
@@ -204,23 +211,46 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
         if (viagens.length === 0) return 'ausente';
         if (Number(viagens[0].dias) > 14) return 'longa';
         const entrada = { interests: pedido.interests ?? [], pace: pedido.pace ?? null };
+        const statusJob = progressivo ? 'processing' : 'completed';
         const jobs = await tx.query<{ id: string }[]>(
           `INSERT INTO itinerary.itinerary_generation_jobs (trip_id, requested_by_user_id, status, input_data, started_at, finished_at)
-           VALUES ($1, $2, 'completed', $3::jsonb, clock_timestamp(), clock_timestamp()) RETURNING id`,
-          [viagemId, userId, JSON.stringify(entrada)],
+           VALUES ($1, $2, $4::itinerary.generation_status, $3::jsonb, clock_timestamp(),
+                   CASE WHEN $4 = 'completed' THEN clock_timestamp() ELSE NULL END)
+           RETURNING id`,
+          [viagemId, userId, JSON.stringify(entrada), statusJob],
         );
         const roteiroId = await garantirDias(tx, viagemId, userId, Number(viagens[0].dias), viagens[0].start_date);
+        let preenchimento: { filledBy: 'catalog' | 'none' | 'openai'; stops: number } = {
+          filledBy: 'none',
+          stops: 0,
+        };
+        if (!progressivo) {
+          preenchimento = await preencherParadasDoCatalogo(tx, viagemId, roteiroId, entrada.interests);
+          await tx.query(
+            `UPDATE itinerary.itinerary_stops s
+             SET enrichment_status = 'ready'
+             FROM itinerary.itinerary_days d
+             WHERE d.id = s.itinerary_day_id AND d.itinerary_id = $1`,
+            [roteiroId],
+          );
+        } else {
+          preenchimento = { filledBy: 'openai', stops: 0 };
+        }
         await tx.query(
           `INSERT INTO itinerary.itinerary_generation_results (job_id, itinerary_id, result_data)
            VALUES ($1, $2, $3::jsonb)`,
-          [jobs[0].id, roteiroId, JSON.stringify({ filledBy: 'none' })],
+          [jobs[0].id, roteiroId, JSON.stringify(preenchimento)],
         );
         await tx.query(
           `INSERT INTO platform.outbox_events (aggregate_type, aggregate_id, event_type, payload)
            VALUES ('itinerary_generation_job', $1, 'itinerary_generation_requested', $2::jsonb)`,
-          [jobs[0].id, JSON.stringify({ tripId: viagemId, itineraryId: roteiroId })],
+          [jobs[0].id, JSON.stringify({ tripId: viagemId, itineraryId: roteiroId, ...preenchimento })],
         );
-        const resposta: GeracaoLida = { jobId: jobs[0].id, status: 'completed', itineraryId: roteiroId };
+        const resposta: GeracaoLida = {
+          jobId: jobs[0].id,
+          status: progressivo ? 'running' : 'completed',
+          itineraryId: roteiroId,
+        };
         if (chave) {
           await tx.query(
             `INSERT INTO platform.idempotency_keys (idempotency_key, scope, response_status, response_body)
@@ -307,7 +337,8 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
       [roteiros[0].id],
     );
     const paradas = await tx.query<ParadaLinha[]>(
-      `SELECT s.id, s.itinerary_day_id, s.place_id, s.title, s.sort_order, s.start_time::text AS start_time, s.duration_minutes, s.completed_at
+      `SELECT s.id, s.itinerary_day_id, s.place_id, s.title, s.sort_order, s.start_time::text AS start_time,
+              s.duration_minutes, s.completed_at, s.enrichment_status
        FROM itinerary.itinerary_stops s
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
        WHERE d.itinerary_id = $1
@@ -333,6 +364,83 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     }));
     return { id: roteiros[0].id, days };
   }
+}
+
+/** Preenche dias vazios com lugares do catálogo da cidade destino (até 4/dia). */
+async function preencherParadasDoCatalogo(
+  tx: { query: DataSource['query'] },
+  viagemId: string,
+  roteiroId: string,
+  interests: string[],
+): Promise<{ filledBy: 'catalog' | 'none'; stops: number }> {
+  const dias = await tx.query<{ id: string; day_number: number }[]>(
+    `SELECT id, day_number FROM itinerary.itinerary_days WHERE itinerary_id = $1 ORDER BY day_number, sort_order, id`,
+    [roteiroId],
+  );
+  const destinos = await tx.query<{ id: string; city_id: string | null; city_name: string | null }[]>(
+    `SELECT d.id, d.city_id, c.name AS city_name
+     FROM travel.trip_destinations d
+     LEFT JOIN geography.cities c ON c.id = d.city_id
+     WHERE d.trip_id = $1
+     ORDER BY d.sort_order, d.id`,
+    [viagemId],
+  );
+  if (dias.length === 0 || destinos.length === 0) {
+    return { filledBy: 'none', stops: 0 };
+  }
+
+  const horarios = ['09:00', '12:30', '15:30', '18:00'];
+  const porDia = Math.min(4, Math.max(2, interests.length > 0 ? 3 : 3));
+  let total = 0;
+  const usados = new Set<string>();
+
+  for (let i = 0; i < dias.length; i += 1) {
+    const dia = dias[i];
+    const destino = destinos[Math.min(i, destinos.length - 1)] ?? destinos[0];
+    if (!destino.city_id) continue;
+
+    const existentes = await tx.query<{ total: string }[]>(
+      `SELECT count(*)::text AS total FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1`,
+      [dia.id],
+    );
+    if (Number(existentes[0]?.total ?? 0) > 0) continue;
+
+    await tx.query(`UPDATE itinerary.itinerary_days SET trip_destination_id = $2 WHERE id = $1`, [
+      dia.id,
+      destino.id,
+    ]);
+
+    const candidatos = await tx.query<{ id: string; name: string }[]>(
+      `SELECT p.id, p.name
+       FROM catalog.places p
+       WHERE p.city_id = $1 AND p.status = 'active'
+       ORDER BY
+         CASE WHEN cardinality($2::text[]) > 0 AND lower(p.name) LIKE ANY (
+           SELECT '%' || lower(x) || '%' FROM unnest($2::text[]) AS x
+         ) THEN 0 ELSE 1 END,
+         p.name
+       LIMIT 40`,
+      [destino.city_id, interests],
+    );
+
+    let ordem = 0;
+    for (const lugar of candidatos) {
+      if (usados.has(lugar.id)) continue;
+      usados.add(lugar.id);
+      const hora = horarios[Math.min(ordem, horarios.length - 1)];
+      await tx.query(
+        `INSERT INTO itinerary.itinerary_stops
+           (itinerary_day_id, place_id, title, sort_order, start_time, duration_minutes)
+         VALUES ($1, $2, $3, $4, $5::time, 90)`,
+        [dia.id, lugar.id, lugar.name, ordem, hora],
+      );
+      ordem += 1;
+      total += 1;
+      if (ordem >= porDia) break;
+    }
+  }
+
+  return { filledBy: total > 0 ? 'catalog' : 'none', stops: total };
 }
 
 async function garantirDias(
@@ -384,6 +492,7 @@ function paradaDe(linha: ParadaLinha): ParadaLida {
     startTime: linha.start_time ? linha.start_time.slice(0, 5) : null,
     durationMinutes: linha.duration_minutes,
     done: linha.completed_at !== null,
+    enrichmentStatus: linha.enrichment_status === 'skeleton' ? 'skeleton' : 'ready',
   };
 }
 
@@ -414,6 +523,7 @@ interface ParadaLinha {
   start_time: string | null;
   duration_minutes: number | null;
   completed_at: Date | string | null;
+  enrichment_status?: string | null;
 }
 
 function codigoDe(erro: unknown): string | undefined {

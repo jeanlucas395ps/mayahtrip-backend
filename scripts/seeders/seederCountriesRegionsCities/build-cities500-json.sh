@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Baixa GeoNames cities500 + alternateNamesV2 e gera data/cities500.mayahtrip.json
-# no formato consumido por import-cities.sh (translations en/es/pt-BR/pt-PT + aliases).
+# no formato consumido por import-cities.sh (translations en/es/pt-BR + aliases).
 #
 # Não precisa rodar agora; use quando for gerar o dump completo.
 set -euo pipefail
@@ -47,7 +47,7 @@ if not alt_file.exists():
     cands = list(cache.glob("alternateNames*.txt"))
     alt_file = cands[0] if cands else alt_file
 
-wanted = {"en", "es", "pt", "pt-BR", "pt-PT"}
+wanted = {"en", "es", "pt", "pt-BR"}
 print("lendo alternate names...", flush=True)
 with alt_file.open(encoding="utf-8", errors="replace") as f:
     for line in f:
@@ -59,13 +59,9 @@ with alt_file.open(encoding="utf-8", errors="replace") as f:
             continue
         prefer = len(p) > 4 and p[4] == "1"
         if lang in wanted:
-            key = "pt-BR" if lang == "pt" else lang
-            if key == "pt":
-                key = "pt-BR"
+            key = "pt-BR" if lang in ("pt", "pt-PT") else lang
             if key not in tr[gid] or prefer:
                 tr[gid][key] = name
-            if lang == "pt":
-                tr[gid].setdefault("pt-PT", name)
             aliases[gid].add(name)
         elif lang in ("", "abbr", "iata") or lang is None:
             aliases[gid].add(name)
@@ -96,9 +92,7 @@ with (cache / "cities500.txt").open(encoding="utf-8", errors="replace") as f:
         translations = {"en": name}
         translations.update(tr.get(gid, {}))
         translations.setdefault("en", name)
-        # pt-PT espelha pt-BR se só veio pt
-        if "pt-BR" in translations and "pt-PT" not in translations:
-            translations["pt-PT"] = translations["pt-BR"]
+        translations.pop("pt-PT", None)
         als = set(aliases.get(gid, set()))
         if alt_csv:
             for a in alt_csv.split(","):

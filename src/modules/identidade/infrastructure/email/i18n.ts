@@ -2,7 +2,6 @@ import i18next, { type i18n } from 'i18next';
 import en from './locales/en.json';
 import es from './locales/es.json';
 import ptBR from './locales/pt-BR.json';
-import ptPT from './locales/pt-PT.json';
 
 let instancia: i18n | null = null;
 
@@ -22,7 +21,6 @@ export async function obterI18nDeEmail(): Promise<i18n> {
     fallbackLng: 'pt-BR',
     resources: {
       'pt-BR': { translation: ptBR },
-      'pt-PT': { translation: ptPT },
       en: { translation: en },
       es: { translation: es },
     },

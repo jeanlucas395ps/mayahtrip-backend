@@ -27,38 +27,112 @@ export interface AgenteNovo {
   sortOrder: number;
 }
 
-const RESPOSTA: Record<string, string> = {
+const RESPOSTA_FALLBACK: Record<string, string> = {
   'pt-BR': 'Posso tirar a dúvida. Eu não crio viagem, não lanço gasto e não mudo o roteiro.',
-  'pt-PT': 'Posso tirar a dúvida. Eu não crio viagem, não lanço despesa e não mudo o roteiro.',
   en: 'I can answer the question. I do not create a trip, add an expense, or change the itinerary.',
   es: 'Puedo resolver la duda. No creo el viaje, no cargo un gasto y no cambio el itinerario.',
 };
+
+/** Prompt estilo Maya B drawer do myiatrip legado — conselheira de viagem, sem mutar dados. */
+const PROMPT_DRAWER = `Você é Maya, assistente de viagem do MayahTrip (como o antigo Maya B drawer).
+Sua função é aconselhar: atividades, restaurantes, transporte, dicas do destino e do período.
+NÃO crie viagem, NÃO lance gasto, NÃO altere roteiro, mala nem documentos.
+Responda no idioma de quem pergunta. Tom amigável e prático.
+Se faltar contexto da viagem, peça um esclarecimento curto.`;
+
+/** Limite diário Free (mensagens do usuário). PRO = ilimitado prático (1000/dia). Override via env. */
+const COTA_FREE_DIA = Number(process.env.MAYA_FREE_DAILY_LIMIT || 20);
+const COTA_PRO_DIA = Number(process.env.MAYA_PRO_DAILY_LIMIT || 1000);
 
 @Injectable()
 export class MayaUseCase {
   constructor(@Inject(DataSource) private readonly dados: DataSource) {}
 
-  async conversar(userId: string, conversationId: string | null, content: string): Promise<{ conversationId: string; messageId: string; answer: string; plan: 'free' | 'pro' } | 'ausente' | 'sem-agente'> {
+  async listarConversas(
+    userId: string,
+    tripId: string | null,
+  ): Promise<{ id: string; title: string | null; tripId: string | null; updatedAt: string }[]> {
+    const linhas = tripId
+      ? await this.dados.query<{ id: string; title: string | null; trip_id: string | null; updated_at: Date }[]>(
+          `SELECT id, title, trip_id, updated_at
+           FROM maya.maya_conversations
+           WHERE user_id = $1 AND trip_id = $2
+           ORDER BY updated_at DESC
+           LIMIT 40`,
+          [userId, tripId],
+        )
+      : await this.dados.query<{ id: string; title: string | null; trip_id: string | null; updated_at: Date }[]>(
+          `SELECT id, title, trip_id, updated_at
+           FROM maya.maya_conversations
+           WHERE user_id = $1
+           ORDER BY updated_at DESC
+           LIMIT 40`,
+          [userId],
+        );
+    return linhas.map((linha) => ({
+      id: linha.id,
+      title: linha.title,
+      tripId: linha.trip_id,
+      updatedAt: new Date(linha.updated_at).toISOString(),
+    }));
+  }
+
+  async conversar(
+    userId: string,
+    conversationId: string | null,
+    content: string,
+    tripId: string | null = null,
+  ): Promise<{ conversationId: string; messageId: string; answer: string; plan: 'free' | 'pro' } | 'ausente' | 'sem-agente' | 'cota' | 'viagem'> {
     const agente = await this.agenteAtivo();
     if (!agente) return 'sem-agente';
     const locale = await this.localeDe(userId);
     const plano = await this.planoDe(userId);
+    if (!(await this.dentroDaCota(userId, plano))) return 'cota';
     let conversa = conversationId;
+    let tripDaConversa: string | null = tripId;
     if (!conversa) {
+      if (tripId && !(await this.participaDaViagem(userId, tripId))) return 'viagem';
       const criadas = await this.dados.query<{ id: string }[]>(
-        `INSERT INTO maya.maya_conversations (user_id, title) VALUES ($1, $2) RETURNING id`,
-        [userId, content.slice(0, 80)],
+        `INSERT INTO maya.maya_conversations (user_id, trip_id, title) VALUES ($1, $2, $3) RETURNING id`,
+        [userId, tripId, content.slice(0, 80)],
       );
       conversa = criadas[0].id;
     } else {
-      const donas = await this.dados.query(`SELECT 1 FROM maya.maya_conversations WHERE id = $1 AND user_id = $2`, [conversa, userId]);
+      const donas = await this.dados.query<{ trip_id: string | null }[]>(
+        `SELECT trip_id FROM maya.maya_conversations WHERE id = $1 AND user_id = $2`,
+        [conversa, userId],
+      );
       if (donas.length === 0) return 'ausente';
+      tripDaConversa = donas[0].trip_id ?? tripId;
     }
     await this.dados.query(
       `INSERT INTO maya.maya_messages (conversation_id, role, content) VALUES ($1, 'user', $2)`,
       [conversa, content],
     );
-    const resposta = RESPOSTA[locale] ?? RESPOSTA['pt-BR'];
+    await this.dados.query(
+      `UPDATE maya.maya_conversations SET updated_at = clock_timestamp() WHERE id = $1`,
+      [conversa],
+    );
+
+    const historico = await this.dados.query<{ role: string; content: string }[]>(
+      `SELECT role, content FROM maya.maya_messages WHERE conversation_id = $1 ORDER BY created_at DESC, id DESC LIMIT 10`,
+      [conversa],
+    );
+    const contexto = tripDaConversa ? await this.contextoDaViagem(userId, tripDaConversa) : null;
+    const system = [agente.prompts?.trim() || PROMPT_DRAWER, contexto].filter(Boolean).join('\n\n');
+    const mensagensOpenAi = [
+      { role: 'system', content: system },
+      ...historico.reverse().map((m) => ({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        content: m.content,
+      })),
+    ];
+
+    const resposta =
+      (await this.chamarOpenAi(agente.modelName, agente.maxTokens, agente.temperature, mensagensOpenAi)) ??
+      RESPOSTA_FALLBACK[locale] ??
+      RESPOSTA_FALLBACK['pt-BR'];
+
     const assistente = await this.dados.query<{ id: string }[]>(
       `INSERT INTO maya.maya_messages (conversation_id, role, content, model) VALUES ($1, 'assistant', $2, $3) RETURNING id`,
       [conversa, resposta, agente.modelName],
@@ -141,29 +215,175 @@ export class MayaUseCase {
 
   async criarPadrao(): Promise<Agente[]> {
     const prontos: AgenteNovo[] = [
-      { provider: 'openai', modelName: 'gpt-4o', name: 'Maya', family: 'GPT-4', conversationType: 'duvida', maxTokens: 800, temperature: 0.4, prompts: 'Responda no idioma de quem pergunta. Não grave viagem, gasto nem roteiro.', sortOrder: 1 },
-      { provider: 'openai', modelName: 'gpt-5', name: 'Maya longa', family: 'GPT-5', conversationType: 'duvida', maxTokens: 1200, temperature: 0.3, prompts: 'Responda no idioma de quem pergunta. Não grave viagem, gasto nem roteiro.', sortOrder: 2 },
+      {
+        provider: 'openai',
+        modelName: 'gpt-4o-mini',
+        name: 'Maya drawer',
+        family: 'GPT-4',
+        conversationType: 'trip_advisor',
+        maxTokens: 1000,
+        temperature: 0.2,
+        prompts: PROMPT_DRAWER,
+        sortOrder: 1,
+      },
+      {
+        provider: 'openai',
+        modelName: 'gpt-4o',
+        name: 'Maya',
+        family: 'GPT-4',
+        conversationType: 'duvida',
+        maxTokens: 800,
+        temperature: 0.4,
+        prompts: PROMPT_DRAWER,
+        sortOrder: 2,
+      },
     ];
     for (const pronto of prontos) await this.criarAgente(pronto);
+    const lista = await this.listarAgentes();
+    const primeiro = lista[0];
+    if (primeiro && !lista.some((a) => a.isActive)) {
+      await this.definirAtivo(primeiro.id, true);
+    }
     return this.listarAgentes();
   }
 
-  async sandbox(id: string, _question: string): Promise<{ answer: string } | 'ausente'> {
+  async sandbox(id: string, question: string): Promise<{ answer: string } | 'ausente'> {
     const agente = await this.porId(id);
     if (!agente) return 'ausente';
-    return { answer: `${agente.name}: ${RESPOSTA['pt-BR']}` };
+    const resposta =
+      (await this.chamarOpenAi(agente.modelName, agente.maxTokens, agente.temperature, [
+        { role: 'system', content: agente.prompts?.trim() || PROMPT_DRAWER },
+        { role: 'user', content: question || 'Olá' },
+      ])) ?? `${agente.name}: ${RESPOSTA_FALLBACK['pt-BR']}`;
+    return { answer: resposta };
   }
 
-  private async agenteAtivo(): Promise<{ modelName: string } | null> {
-    const linhas = await this.dados.query<{ model_name: string }[]>(
-      `SELECT model_name FROM maya.maya_model_configs WHERE is_active ORDER BY (configuration->>'sortOrder')::int NULLS LAST, created_at LIMIT 1`,
+  private async participaDaViagem(userId: string, tripId: string): Promise<boolean> {
+    const linhas = await this.dados.query(
+      `SELECT 1
+       FROM travel.trips viagem
+       LEFT JOIN travel.trip_participants pessoa
+         ON pessoa.trip_id = viagem.id AND pessoa.user_id = $2 AND pessoa.removed_at IS NULL
+       WHERE viagem.id = $1 AND viagem.deleted_at IS NULL AND viagem.is_active
+         AND (viagem.owner_user_id = $2 OR pessoa.id IS NOT NULL)`,
+      [tripId, userId],
     );
-    return linhas[0] ? { modelName: linhas[0].model_name } : null;
+    return linhas.length > 0;
+  }
+
+  private async contextoDaViagem(userId: string, tripId: string): Promise<string | null> {
+    if (!(await this.participaDaViagem(userId, tripId))) return null;
+    const viagens = await this.dados.query<{ title: string; start_date: string | null; end_date: string | null; duration_days: number | null }[]>(
+      `SELECT title, start_date::text AS start_date, end_date::text AS end_date, duration_days
+       FROM travel.trips WHERE id = $1`,
+      [tripId],
+    );
+    if (!viagens[0]) return null;
+    const destinos = await this.dados.query<{ nome: string }[]>(
+      `SELECT COALESCE(cidade.name, destino.custom_name, 'Destino') AS nome
+       FROM travel.trip_destinations destino
+       LEFT JOIN geography.cities cidade ON cidade.id = destino.city_id
+       WHERE destino.trip_id = $1
+       ORDER BY destino.sort_order, destino.id
+       LIMIT 8`,
+      [tripId],
+    );
+    const paradas = await this.dados.query<{ titulo: string }[]>(
+      `SELECT COALESCE(parada.title, lugar.name, 'Parada') AS titulo
+       FROM itinerary.trip_itineraries roteiro
+       JOIN itinerary.itinerary_days dia ON dia.itinerary_id = roteiro.id
+       JOIN itinerary.itinerary_stops parada ON parada.itinerary_day_id = dia.id
+       LEFT JOIN catalog.places lugar ON lugar.id = parada.place_id
+       WHERE roteiro.trip_id = $1 AND roteiro.is_active
+       ORDER BY dia.day_number, parada.sort_order, parada.id
+       LIMIT 12`,
+      [tripId],
+    );
+    const viagem = viagens[0];
+    const datas =
+      viagem.start_date && viagem.end_date
+        ? `${viagem.start_date} → ${viagem.end_date}`
+        : viagem.duration_days
+          ? `${viagem.duration_days} dia(s) flexíveis`
+          : 'datas a definir';
+    const linhas = [
+      'Contexto da viagem do usuário (somente leitura; não altere dados):',
+      `- Título: ${viagem.title}`,
+      `- Datas: ${datas}`,
+      destinos.length > 0 ? `- Destinos: ${destinos.map((d) => d.nome).join(', ')}` : null,
+      paradas.length > 0 ? `- Paradas do roteiro: ${paradas.map((p) => p.titulo).join('; ')}` : '- Roteiro ainda sem paradas.',
+    ];
+    return linhas.filter(Boolean).join('\n');
+  }
+
+  private async agenteAtivo(): Promise<{
+    modelName: string;
+    prompts: string;
+    maxTokens: number;
+    temperature: number;
+  } | null> {
+    const linhas = await this.dados.query<{ model_name: string; configuration: Record<string, unknown> }[]>(
+      `SELECT model_name, configuration FROM maya.maya_model_configs WHERE is_active ORDER BY (configuration->>'sortOrder')::int NULLS LAST, created_at LIMIT 1`,
+    );
+    if (!linhas[0]) return null;
+    const config = linhas[0].configuration ?? {};
+    return {
+      modelName: linhas[0].model_name,
+      prompts: String(config.prompts ?? PROMPT_DRAWER),
+      maxTokens: Number(config.maxTokens ?? 1000),
+      temperature: Number(config.temperature ?? 0.2),
+    };
+  }
+
+  private async chamarOpenAi(
+    model: string,
+    maxTokens: number,
+    temperature: number,
+    messages: { role: string; content: string }[],
+  ): Promise<string | null> {
+    const key = (process.env.OPENAI_API_KEY ?? '').trim();
+    if (!key) return null;
+    try {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: model || 'gpt-4o-mini',
+          messages,
+          max_tokens: Math.min(Math.max(maxTokens || 800, 64), 4000),
+          temperature: Number.isFinite(temperature) ? temperature : 0.2,
+        }),
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!res.ok) return null;
+      const json = (await res.json()) as {
+        choices?: { message?: { content?: string } }[];
+      };
+      const texto = json.choices?.[0]?.message?.content?.trim();
+      return texto || null;
+    } catch {
+      return null;
+    }
   }
 
   private async localeDe(userId: string): Promise<string> {
     const linhas = await this.dados.query<{ locale: string }[]>(`SELECT locale FROM identity.user_preferences WHERE user_id = $1`, [userId]);
     return linhas[0]?.locale ?? 'pt-BR';
+  }
+
+  private async dentroDaCota(userId: string, plano: 'free' | 'pro'): Promise<boolean> {
+    const limite = plano === 'pro' ? COTA_PRO_DIA : COTA_FREE_DIA;
+    if (!Number.isFinite(limite) || limite <= 0) return true;
+    const linhas = await this.dados.query<{ total: string }[]>(
+      `SELECT count(*)::text AS total
+       FROM maya.maya_usage
+       WHERE user_id = $1 AND created_at >= date_trunc('day', now())`,
+      [userId],
+    );
+    return Number(linhas[0]?.total ?? 0) < limite;
   }
 
   private async planoDe(userId: string): Promise<'free' | 'pro'> {

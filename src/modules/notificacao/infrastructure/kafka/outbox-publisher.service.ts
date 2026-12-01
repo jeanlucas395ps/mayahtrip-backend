@@ -58,13 +58,14 @@ export class OutboxPublisherService implements OnModuleInit, OnModuleDestroy {
     if (!this.producer || this.rodando) return;
     this.rodando = true;
     try {
+      const topicos = [this.kafka.topicTripInvite, this.kafka.topicPlaceUpsert];
       const linhas = await this.dados.query<OutboxRow[]>(
         `SELECT id, event_type, payload
          FROM platform.outbox_events
-         WHERE published_at IS NULL AND event_type = $1
+         WHERE published_at IS NULL AND event_type = ANY($1::text[])
          ORDER BY created_at ASC
          LIMIT 50`,
-        [this.kafka.topicTripInvite],
+        [topicos],
       );
       for (const linha of linhas) {
         const payload = typeof linha.payload === 'string' ? linha.payload : JSON.stringify(linha.payload);

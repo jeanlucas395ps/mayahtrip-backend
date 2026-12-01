@@ -1,7 +1,9 @@
-import { IsOptional, IsString, IsUUID } from 'class-validator';
+import { IsOptional, IsString, IsUUID, Matches } from 'class-validator';
 
 export class MarcarPaisDto {
-  @IsUUID()
+  /** UUID do país ou ISO2 (`FR`, `br`). */
+  @IsString()
+  @Matches(/^(?:[0-9a-fA-F-]{36}|[A-Za-z]{2})$/)
   paisId!: string;
 
   @IsOptional()

@@ -76,7 +76,7 @@ describe('Preferências (e2e, Postgres real)', () => {
       .get('/v1/me/preferences')
       .set('Authorization', `Bearer ${conta.access}`);
     expect(emLisboa.body).toMatchObject({
-      idioma: 'pt-PT',
+      idioma: 'pt-BR',
       moeda: 'EUR',
       modo: 'localizacao',
       fuso: 'Europe/Lisbon',
@@ -84,7 +84,7 @@ describe('Preferências (e2e, Postgres real)', () => {
       pais: 'Portugal',
     });
     expect(await lerPreferencia(dados, conta.email)).toMatchObject({
-      locale: 'pt-PT',
+      locale: 'pt-BR',
       display_currency: 'EUR',
       timezone: 'Europe/Lisbon',
       follow_device_locale: true,
@@ -125,7 +125,7 @@ describe('Preferências (e2e, Postgres real)', () => {
       .patch('/v1/me/preferences')
       .set('Authorization', `Bearer ${conta.access}`)
       .send({ idioma: 'localizacao' });
-    expect(soIdiomaVolta.body.idioma).toBe('pt-PT');
+    expect(soIdiomaVolta.body.idioma).toBe('pt-BR');
     expect(soIdiomaVolta.body.moeda).toBe('GBP');
     expect(soIdiomaVolta.body.modo).toBe('personalizado');
 

@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { CatalogoModule } from '../catalogo/catalogo.module';
 import { IdentidadeModule } from '../identidade/identidade.module';
 import { NotificacaoModule } from '../notificacao/notificacao.module';
 import { ComunidadeUseCase } from './application/comunidade.use-case';
@@ -7,7 +8,7 @@ import { ComunidadePgRepositorio } from './infrastructure/persistence/comunidade
 import { ComunidadeController } from './interface/http/comunidade.controller';
 
 @Module({
-  imports: [IdentidadeModule, NotificacaoModule],
+  imports: [IdentidadeModule, NotificacaoModule, CatalogoModule],
   controllers: [ComunidadeController],
   providers: [ComunidadeUseCase, { provide: COMUNIDADE, useClass: ComunidadePgRepositorio }],
 })

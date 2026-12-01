@@ -55,6 +55,8 @@ function origensCors(): string[] | true {
       'http://localhost:4200',
       'http://127.0.0.1:8080',
       'http://localhost:8080',
+      'http://127.0.0.1:4300',
+      'http://localhost:4300',
       'http://127.0.0.1:5173',
       'http://localhost:5173',
     ];

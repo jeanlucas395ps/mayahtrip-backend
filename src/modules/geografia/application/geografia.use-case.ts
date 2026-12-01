@@ -1,7 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
-import { storageConfig } from '../../../config/storage.config';
 import { ConfigType } from '@nestjs/config';
+import { storageConfig } from '../../../config/storage.config';
+import { GOOGLE_PLACES, GooglePlacesCliente } from '../../catalogo/domain/ports/google-places.port';
+import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
+import { UNSPLASH, UnsplashCliente } from '../../midia/domain/ports/unsplash.port';
 import {
   CidadeLida,
   ContinenteLido,
@@ -27,8 +29,9 @@ export class MidiaAusenteError extends Error {
   }
 }
 
+export type CapaResolvida = { bytes: Buffer; mime: string };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const IDIOMAS = ['pt-BR', 'pt-PT', 'en', 'es'] as const;
+const IDIOMAS = ['pt-BR', 'en', 'es'] as const;
 const PAGE_SIZE = 100;
 const PAGE_SIZE_MAX = 100;
 
@@ -38,9 +41,11 @@ export class GeografiaUseCase {
     @Inject(GEOGRAFIA) private readonly geografia: GeografiaRepositorio,
     @Inject(ARMAZENAMENTO) private readonly arquivos: ArmazenamentoDeArquivo,
     @Inject(storageConfig.KEY) private readonly storage: ConfigType<typeof storageConfig>,
+    @Inject(UNSPLASH) private readonly unsplash: UnsplashCliente,
+    @Inject(GOOGLE_PLACES) private readonly google: GooglePlacesCliente,
   ) {}
 
-  /** Lista paginada de cidades (até 100). Sem `q` devolve página em ordem alfabética. */
+  /** Lista paginada de cidades. Sem `q`: relevantes na frente. */
   destinos(
     texto: string | undefined,
     idioma: string | undefined,
@@ -74,22 +79,56 @@ export class GeografiaUseCase {
     return this.geografia.continentes(idiomaDe(idioma));
   }
 
-  async capaPais(id: string): Promise<{ bytes: Buffer; mime: string }> {
+  /** Local → Unsplash (nome exato do país) → 404. */
+  async capaPais(id: string, idioma?: string): Promise<CapaResolvida> {
     if (!UUID.test(id)) throw new MidiaAusenteError();
     const chave = await this.geografia.chaveCapaPais(id);
-    if (!chave) throw new MidiaAusenteError();
-    const arquivo = await this.arquivos.ler(chave, { bucket: this.storage.bucketPlaces || this.storage.bucket });
-    if (!arquivo) throw new MidiaAusenteError();
-    return arquivo;
+    if (chave) {
+      try {
+        const arquivo = await this.arquivos.ler(chave, {
+          bucket: this.storage.bucketPlaces || this.storage.bucket,
+        });
+        if (arquivo) return { bytes: arquivo.bytes, mime: arquivo.mime };
+      } catch {
+        /* cai no Unsplash */
+      }
+    }
+    const paises = await this.geografia.paises(idiomaDe(idioma));
+    const pais = paises.find((p) => p.id === id);
+    if (!pais?.name) throw new MidiaAusenteError();
+    const foto = await this.unsplash.fotoExata(pais.name);
+    if (!foto) throw new MidiaAusenteError();
+    return foto;
   }
 
-  async capaCidade(id: string): Promise<{ bytes: Buffer; mime: string }> {
+  /** Local → Google Places (Redis) → Unsplash → 404. */
+  async capaCidade(id: string, idioma?: string): Promise<CapaResolvida> {
     if (!UUID.test(id)) throw new MidiaAusenteError();
     const chave = await this.geografia.chaveCapaCidade(id);
-    if (!chave) throw new MidiaAusenteError();
-    const arquivo = await this.arquivos.ler(chave, { bucket: this.storage.bucketPlaces || this.storage.bucket });
-    if (!arquivo) throw new MidiaAusenteError();
-    return arquivo;
+    if (chave) {
+      try {
+        const arquivo = await this.arquivos.ler(chave, {
+          bucket: this.storage.bucketPlaces || this.storage.bucket,
+        });
+        if (arquivo) return { bytes: arquivo.bytes, mime: arquivo.mime };
+      } catch {
+        /* cai no Google / Unsplash */
+      }
+    }
+    const cidade = await this.geografia.cidade(id, idiomaDe(idioma));
+    if (!cidade?.cityName) throw new MidiaAusenteError();
+    const query = [cidade.cityName, cidade.countryName].filter(Boolean).join(', ');
+    const google = await this.google.capaCidade({
+      cityId: id,
+      query,
+      lat: cidade.latitude,
+      lng: cidade.longitude,
+      idioma: idiomaDe(idioma),
+    });
+    if (google) return google;
+    const foto = await this.unsplash.fotoExata(cidade.cityName);
+    if (!foto) throw new MidiaAusenteError();
+    return foto;
   }
 }
 

@@ -11,9 +11,11 @@ import {
   ResultadoEnvioCodigo,
 } from '../../domain/ports/remetente-de-email.port';
 import { obterI18nDeEmail } from './i18n';
+import { montarEmailCodigoVerificacao } from './templates/codigo-verificacao.template';
+import { montarEmailConvite } from './templates/convite.template';
 
 /**
- * ARCHITECTURE.md §3: SMTP Hostinger via **nodemailer**.
+ * SMTP via **nodemailer** (Gmail local/HML ou Hostinger/prod).
  *
  * Em `NODE_ENV=development`, se o SMTP estiver inacessível (rede bloqueando
  * 465/587), registra o código no log e devolve `codigoDev` para o app
@@ -101,8 +103,9 @@ export class SmtpRemetenteDeEmailAdapter implements RemetenteDeEmail {
     const i18n = await obterI18nDeEmail();
     const t = i18n.getFixedT(params.idioma.valor);
 
-    const assunto = t('codigoVerificacao.assunto');
-    const corpo = t('codigoVerificacao.corpo', {
+    const { assunto, text, html } = montarEmailCodigoVerificacao({
+      t,
+      proposito: params.proposito ?? 'cadastro',
       nome: params.nome,
       codigo: params.codigo,
       minutos: this.configCadastro.codeTtlMinutes,
@@ -113,7 +116,8 @@ export class SmtpRemetenteDeEmailAdapter implements RemetenteDeEmail {
         from: this.config.from,
         to: params.paraEmail,
         subject: assunto,
-        text: corpo,
+        text,
+        html,
       });
       this.logger.log(
         `E-mail de código aceito pelo SMTP para ${params.paraEmail} (messageId=${info.messageId ?? 'n/a'})`,
@@ -137,6 +141,7 @@ export class SmtpRemetenteDeEmailAdapter implements RemetenteDeEmail {
     to: string;
     subject: string;
     text: string;
+    html: string;
   }): Promise<nodemailer.SentMessageInfo> {
     try {
       const transportador = await this.obterTransportador();
@@ -153,12 +158,14 @@ export class SmtpRemetenteDeEmailAdapter implements RemetenteDeEmail {
     const t = i18n.getFixedT(params.idioma.valor);
     const base = this.config.publicAppUrl.replace(/\/$/, '');
     const link = base ? `${base}/convite/${params.token}` : `/convite/${params.token}`;
+    const { assunto, text, html } = montarEmailConvite({ t, nomeDeQuemConvida: params.nomeDeQuemConvida, viagem: params.viagem, link });
     try {
       await this.enviarComRetry({
         from: this.config.from,
         to: params.paraEmail,
-        subject: t('convite.assunto', { nome: params.nomeDeQuemConvida }),
-        text: t('convite.corpo', { nome: params.nomeDeQuemConvida, viagem: params.viagem, link }),
+        subject: assunto,
+        text,
+        html,
       });
     } catch (erro) {
       this.logFalha('Falha ao enviar e-mail de convite', erro);

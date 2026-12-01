@@ -8,6 +8,7 @@ export interface ParadaLida {
   startTime: string | null;
   durationMinutes: number | null;
   done: boolean;
+  enrichmentStatus?: 'skeleton' | 'ready';
 }
 
 export interface DeslocamentoLido {
@@ -64,12 +65,15 @@ export interface PedidoDeGeracao {
 
 export interface GeracaoLida {
   jobId: string;
-  status: 'completed';
+  /** `running` = app deve abrir SSE; `completed` = já preenchido (fallback sync). */
+  status: 'running' | 'completed';
   itineraryId: string;
 }
 
 export interface RoteiroRepositorio {
   ler(userId: string, viagemId: string): Promise<RoteiroLido | 'ausente'>;
+  /** Leitura sem checar participação — só para o painel admin (acesso via `AdminGuard`). */
+  lerComoAdmin(viagemId: string): Promise<RoteiroLido | 'ausente'>;
   criarDia(userId: string, viagemId: string, dia: DiaNovo): Promise<RoteiroLido | FalhaRoteiro>;
   criarParada(userId: string, viagemId: string, diaId: string, parada: ParadaNova): Promise<RoteiroLido | FalhaRoteiro>;
   criarDeslocamento(userId: string, viagemId: string, diaId: string, deslocamento: DeslocamentoNovo): Promise<RoteiroLido | FalhaRoteiro>;

@@ -31,11 +31,11 @@ export interface EscolhaDePreferencia {
   moeda?: string;
 }
 
-const IDIOMAS = new Set<LocaleOficial>(['pt-BR', 'pt-PT', 'en', 'es']);
+const IDIOMAS = new Set<LocaleOficial>(['pt-BR', 'en', 'es']);
 
 const IDIOMA_POR_PAIS: Record<string, LocaleOficial> = {
   BR: 'pt-BR',
-  PT: 'pt-PT',
+  PT: 'pt-BR',
   US: 'en',
   GB: 'en',
   CA: 'en',

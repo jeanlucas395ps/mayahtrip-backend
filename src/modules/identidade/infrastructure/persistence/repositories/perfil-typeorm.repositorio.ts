@@ -11,6 +11,7 @@ interface LinhaPerfil {
   website_url: string | null;
   bio: string | null;
   avatar_storage_key: string | null;
+  cover_storage_key: string | null;
   visibility: VisibilidadeDoPerfil;
 }
 
@@ -39,6 +40,7 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
              bio = $6,
              visibility = $7::identity.profile_visibility,
              avatar_storage_key = $8,
+             cover_storage_key = $9,
              updated_at = now()
          WHERE user_id = $1
          RETURNING user_id`,
@@ -51,6 +53,7 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
           perfil.bio,
           perfil.visibility,
           perfil.avatarStorageKey,
+          perfil.coverStorageKey,
         ],
       );
       if (!linhas[0]) {
@@ -76,7 +79,7 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
 
 const consulta = `
   SELECT p.user_id, p.display_name, p.username, p.home_city_label, p.website_url,
-         p.bio, p.avatar_storage_key, p.visibility
+         p.bio, p.avatar_storage_key, p.cover_storage_key, p.visibility
   FROM identity.user_profiles p
 `;
 
@@ -89,6 +92,7 @@ function paraDominio(linha: LinhaPerfil): PerfilGravado {
     websiteUrl: linha.website_url,
     bio: linha.bio,
     avatarStorageKey: linha.avatar_storage_key,
+    coverStorageKey: linha.cover_storage_key,
     visibility: linha.visibility,
   };
 }

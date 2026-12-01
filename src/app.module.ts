@@ -12,6 +12,8 @@ import { emailConfig } from './config/email.config';
 import { rateLimitConfig } from './config/rate-limit.config';
 import { readmeConfig } from './config/readme.config';
 import { redisConfig } from './config/redis.config';
+import { unsplashConfig } from './config/unsplash.config';
+import { googlePlacesConfig } from './config/google-places.config';
 import { signUpConfig } from './config/sign-up.config';
 import { storageConfig } from './config/storage.config';
 import { kafkaConfig } from './config/kafka.config';
@@ -28,6 +30,7 @@ import { ComunidadeModule } from './modules/comunidade/comunidade.module';
 import { GeografiaModule } from './modules/geografia/geografia.module';
 import { IdentidadeModule } from './modules/identidade/identidade.module';
 import { FinanceiroModule } from './modules/financeiro/financeiro.module';
+import { MidiaModule } from './modules/midia/midia.module';
 import { NotificacaoModule } from './modules/notificacao/notificacao.module';
 import { OrganizacaoModule } from './modules/organizacao/organizacao.module';
 import { PlataformaModule } from './modules/plataforma/plataforma.module';
@@ -38,7 +41,20 @@ import { ViagemModule } from './modules/viagem/viagem.module';
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
-      load: [appConfig, databaseConfig, authConfig, emailConfig, signUpConfig, readmeConfig, redisConfig, rateLimitConfig, storageConfig, kafkaConfig],
+      load: [
+        appConfig,
+        databaseConfig,
+        authConfig,
+        emailConfig,
+        signUpConfig,
+        readmeConfig,
+        redisConfig,
+        rateLimitConfig,
+        storageConfig,
+        kafkaConfig,
+        unsplashConfig,
+        googlePlacesConfig,
+      ],
       validationSchema,
     }),
     TypeOrmModule.forRootAsync({
@@ -73,6 +89,7 @@ import { ViagemModule } from './modules/viagem/viagem.module';
     AdminModule,
     GeografiaModule,
     CatalogoModule,
+    MidiaModule,
     ViagemModule,
     RoteiroModule,
     FinanceiroModule,

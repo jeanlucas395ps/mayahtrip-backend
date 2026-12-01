@@ -1,14 +1,34 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { ConfigType } from '@nestjs/config';
+import { DataSource } from 'typeorm';
+import { kafkaConfig } from '../../../config/kafka.config';
 import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
+import { UNSPLASH, UnsplashCliente } from '../../midia/domain/ports/unsplash.port';
+import {
+  categoriaPorSlug,
+  idEstavelCategoria,
+  idEstavelGoogle,
+  idEstavelOsm,
+  slugDeTagsOsm,
+  slugDeTypesGoogle,
+} from '../domain/categoria-lugar';
+import { CACHE_BUSCA_CATALOGO, CacheBuscaCatalogo } from '../domain/ports/cache-busca.port';
 import {
   CATALOGO,
   CatalogoRepositorio,
   GEO_FALLBACK_SAO_PAULO,
   IdiomaCatalogo,
-  PaginaDeLugares,
+  LugarBuscado,
   LugarLido,
+  PaginaDeLugares,
+  PayloadUpsertOsm,
 } from '../domain/ports/catalogo.port';
+import { GOOGLE_PLACES, GooglePlacesCliente, ResultadoGooglePlace } from '../domain/ports/google-places.port';
+import { OSM_BUSCA, OsmBuscaCliente, ResultadoOsm } from '../domain/ports/osm.port';
+import { enriquecerUpsertGoogle } from './enriquecer-upsert-google';
 
+export type CapaResolvida = { bytes: Buffer; mime: string };
 export class LugarAusenteError extends Error {
   constructor() {
     super('ausente');
@@ -24,52 +44,731 @@ export class MidiaAusenteError extends Error {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const IDIOMAS = ['pt-BR', 'pt-PT', 'en', 'es'] as const;
-const PAGE_SIZE = 10;
-const PAGE_SIZE_MAX = 30;
+const IDIOMAS = ['pt-BR', 'en', 'es'] as const;
+/** Página padrão / máx.: 50 (Google Places). */
+const PAGE_SIZE = 50;
+const PAGE_SIZE_MAX = 50;
 
 @Injectable()
 export class CatalogoUseCase {
+  private readonly log = new Logger(CatalogoUseCase.name);
+
   constructor(
     @Inject(CATALOGO) private readonly catalogo: CatalogoRepositorio,
     @Inject(ARMAZENAMENTO) private readonly arquivos: ArmazenamentoDeArquivo,
+    @Inject(GOOGLE_PLACES) private readonly google: GooglePlacesCliente,
+    @Inject(OSM_BUSCA) private readonly osm: OsmBuscaCliente,
+    @Inject(CACHE_BUSCA_CATALOGO) private readonly cache: CacheBuscaCatalogo,
+    @Inject(UNSPLASH) private readonly unsplash: UnsplashCliente,
+    @Inject(kafkaConfig.KEY) private readonly kafka: ConfigType<typeof kafkaConfig>,
+    @Inject(DataSource) private readonly dados: DataSource,
   ) {}
 
-  buscar(
+  /**
+   * Lugares vêm do Google Places (cidades/países continuam em geography).
+   * Sem `q`: nearby 50 mais próximos **só** restaurantes / atrações / históricos.
+   * Com `q`: text search com bias de localização (qualquer tipo).
+   * Com usuário autenticado e `q`, grava sinal para o feed “Para você”.
+   */
+  async buscar(
     texto: string | undefined,
     idioma: string | undefined,
     page: string | number | undefined,
     pageSize: string | number | undefined,
     lat?: string | number,
     lng?: string | number,
+    userId?: string | null,
   ): Promise<PaginaDeLugares> {
     const busca = texto?.trim().slice(0, 80) ?? '';
     const coordenadas = coordenadasDe(lat, lng);
-    return this.catalogo.buscar({
-      texto: busca,
-      idioma: idiomaDe(idioma),
-      page: paginaDe(page),
-      pageSize: tamanhoDe(pageSize),
+    const idiomaOk = idiomaDe(idioma);
+    const pagina = paginaDe(page);
+    const tamanho = tamanhoDe(pageSize);
+    if (userId && busca.length >= 2 && pagina === 1) {
+      void this.registrarBusca(userId, busca, coordenadas.lat, coordenadas.lng);
+    }
+
+    const chaveCache = hashBusca({
+      src: 'google',
+      q: busca,
+      // Versiona o nearby filtrado (restaurante/atração/histórico) vs text search livre.
+      filtro: busca.length === 0 ? 'nearby-inicial-v1' : 'text',
+      idioma: idiomaOk,
+      page: pagina,
+      pageSize: tamanho,
       lat: coordenadas.lat,
       lng: coordenadas.lng,
     });
+    const cached = await this.cache.ler(chaveCache);
+    if (cached) return cached;
+
+    const googlePage =
+      busca.length === 0
+        ? await this.google.nearby({
+            lat: coordenadas.lat,
+            lng: coordenadas.lng,
+            idioma: idiomaOk,
+            page: pagina,
+            pageSize: tamanho,
+          })
+        : await this.google.textSearch({
+            query: busca,
+            lat: coordenadas.lat,
+            lng: coordenadas.lng,
+            idioma: idiomaOk,
+            page: pagina,
+            pageSize: tamanho,
+          });
+
+    if (googlePage.items.length === 0) {
+      // Google sem billing/key/erro → OSM (digitação) ou base local (vazio).
+      if (busca.length > 0) {
+        return this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, coordenadas);
+      }
+      const local = await this.catalogo.buscar({
+        texto: '',
+        idioma: idiomaOk,
+        page: pagina,
+        pageSize: tamanho,
+        lat: coordenadas.lat,
+        lng: coordenadas.lng,
+      });
+      await this.cache.gravar(chaveCache, local);
+      return local;
+    }
+
+    const items: LugarBuscado[] = [];
+    for (const hit of googlePage.items) {
+      const item = await this.deGoogleHit(hit, idiomaOk, coordenadas);
+      items.push(item);
+    }
+
+    const paginaOut: PaginaDeLugares = {
+      items,
+      total: googlePage.total,
+      page: pagina,
+      pageSize: tamanho,
+    };
+    await this.cache.gravar(chaveCache, paginaOut);
+    return paginaOut;
+  }
+
+  /**
+   * Garante que o lugar exista em `catalog.places` (upsert a partir do pendente Redis).
+   * Usado antes de review/post para evitar “Lugar não encontrado” com hits Google recentes.
+   */
+  async garantirNoBanco(id: string, idioma?: string): Promise<boolean> {
+    if (!UUID.test(id)) return false;
+    const idiomaOk = idiomaDe(idioma);
+    const existente = await this.catalogo.lugar(id, idiomaOk);
+    if (existente) return true;
+    const pendente = await this.cache.lerPendente(id);
+    if (!pendente) return false;
+    const payload = pendente as unknown as PayloadUpsertOsm;
+    try {
+      const paraUpsert =
+        payload.provider === 'google_places'
+          ? await enriquecerUpsertGoogle(this.google, payload)
+          : payload;
+      await this.catalogo.upsertDeOsm(paraUpsert);
+      await this.cache.apagarPendente(id);
+    } catch (erro) {
+      this.log.warn(`garantirNoBanco falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
+      return false;
+    }
+    const depois = await this.catalogo.lugar(id, idiomaOk);
+    return Boolean(depois);
   }
 
   async lugar(id: string, idioma: string | undefined): Promise<LugarLido> {
     if (!UUID.test(id)) throw new LugarAusenteError();
-    const lugar = await this.catalogo.lugar(id, idiomaDe(idioma));
-    if (!lugar) throw new LugarAusenteError();
-    return lugar;
+    const idiomaOk = idiomaDe(idioma);
+    const lugar = await this.catalogo.lugar(id, idiomaOk);
+    if (lugar) return this.enriquecerFicha(lugar);
+
+    const pendente = await this.cache.lerPendente(id);
+    if (pendente) {
+      const payload = pendente as unknown as PayloadUpsertOsm;
+      try {
+        const paraUpsert =
+          payload.provider === 'google_places'
+            ? await enriquecerUpsertGoogle(this.google, payload)
+            : payload;
+        await this.catalogo.upsertDeOsm(paraUpsert);
+        await this.cache.apagarPendente(id);
+      } catch (erro) {
+        this.log.warn(`Upsert síncrono falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
+      }
+      const depois = await this.catalogo.lugar(id, idiomaOk);
+      if (depois) return this.enriquecerFicha(depois);
+
+      if (payload.provider === 'google_places') {
+        const detalhe = await this.google.detalhes(payload.externalId, idiomaOk);
+        if (detalhe) return this.enriquecerFicha(fichaGoogle(payload.placeId, detalhe, idiomaOk));
+      }
+      return this.enriquecerFicha(fichaSkeleton(payload, idiomaOk));
+    }
+
+    throw new LugarAusenteError();
+  }
+
+  /** Completa ficha com reviews/horários Google em metadata + galeria conforme reviews locais. */
+  private async enriquecerFicha(lugar: LugarLido): Promise<LugarLido> {
+    const refs = lugar.externalReferences ?? [];
+    const midias = lugar.media ?? [];
+    const tipsAtuais = lugar.communityTips ?? [];
+    const googleRef = refs.find((r) => r.provider === 'google_places');
+    const meta = (googleRef?.providerMetadata ?? {}) as Record<string, unknown>;
+    const detalheMeta = (meta.detalhe ?? {}) as Record<string, unknown>;
+    const reviewsMeta = (Array.isArray(meta.reviews) ? meta.reviews : []) as {
+      authorName?: string | null;
+      rating?: number | null;
+      text?: string | null;
+      relativeTime?: string | null;
+    }[];
+    const weekdayText = (
+      Array.isArray(meta.openingHoursWeekdayText)
+        ? meta.openingHoursWeekdayText
+        : Array.isArray(detalheMeta.openingHoursWeekdayText)
+          ? detalheMeta.openingHoursWeekdayText
+          : []
+    ) as string[];
+
+    let localReviewsCount = lugar.localReviewsCount ?? 0;
+    let tipsLocais = tipsAtuais.filter((t) => t.source === 'mayahtrip');
+    try {
+      const locais = await this.dados.query<
+        {
+          id: string;
+          user_id: string;
+          rating: number | string;
+          review_text: string | null;
+          username: string | null;
+          display_name: string | null;
+        }[]
+      >(
+        `SELECT r.id, r.user_id, r.rating, r.review_text, p.username, p.display_name
+         FROM community.place_reviews r
+         LEFT JOIN identity.user_profiles p ON p.user_id = r.user_id
+         WHERE r.place_id = $1 AND r.status = 'published' AND COALESCE(r.review_text, '') <> ''
+         ORDER BY r.created_at DESC, r.id
+         LIMIT 5`,
+        [lugar.id],
+      );
+      const contagem = await this.dados.query<{ n: string }[]>(
+        `SELECT count(*)::text AS n FROM community.place_reviews
+         WHERE place_id = $1 AND status = 'published'`,
+        [lugar.id],
+      );
+      localReviewsCount = Math.max(localReviewsCount, Number(contagem[0]?.n ?? 0) || 0);
+      if (locais.length > 0) {
+        tipsLocais = locais.map((r) => ({
+          id: r.id,
+          userId: r.user_id,
+          username: r.username,
+          displayName: r.display_name,
+          content: r.review_text ?? '',
+          rating: Number(r.rating) || null,
+          relativeTime: null,
+          source: 'mayahtrip' as const,
+        }));
+      }
+    } catch (erro) {
+      this.log.debug(`Reviews locais: ${erro instanceof Error ? erro.message : String(erro)}`);
+    }
+
+    let tips = tipsLocais.length > 0 ? tipsLocais : tipsAtuais;
+    if (tips.length === 0 && reviewsMeta.length > 0) {
+      tips = reviewsMeta
+        .filter((r) => (r.text ?? '').trim().length > 0)
+        .slice(0, 5)
+        .map((r, i) => ({
+          id: idEstavelGoogle(`review:${googleRef?.externalId ?? lugar.id}:${i}`),
+          userId: idEstavelGoogle(`reviewer:${googleRef?.externalId ?? lugar.id}:${i}`),
+          username: null,
+          displayName: r.authorName ?? null,
+          content: (r.text ?? '').trim(),
+          rating: r.rating ?? null,
+          relativeTime: r.relativeTime ?? null,
+          source: 'google_places' as const,
+        }));
+    }
+
+    const googleMedia = midias.filter((m) => m.attribution === 'Google Places');
+    const outrasMedia = midias.filter((m) => m.attribution !== 'Google Places');
+    const galleryMedia =
+      localReviewsCount > 0
+        ? outrasMedia
+        : outrasMedia.length > 0
+          ? [...outrasMedia, ...googleMedia].slice(0, 12)
+          : googleMedia.slice(0, 12);
+
+    return {
+      ...lugar,
+      externalReferences: refs,
+      media: midias,
+      source: googleRef ? 'google_places' : lugar.source,
+      googlePlaceId: googleRef?.externalId ?? lugar.googlePlaceId ?? null,
+      googlePhotoReference:
+        (typeof meta.googlePhotoReference === 'string' ? meta.googlePhotoReference : null) ??
+        lugar.googlePhotoReference ??
+        null,
+      openingHoursWeekdayText: weekdayText.length > 0 ? weekdayText : lugar.openingHoursWeekdayText,
+      communityTips: tips,
+      localReviewsCount,
+      galleryMedia,
+      mediaCount: Math.max(lugar.mediaCount ?? 0, galleryMedia.length),
+    };
   }
 
   async midia(lugarId: string, midiaId: string): Promise<{ bytes: Buffer; mime: string }> {
     if (!UUID.test(lugarId) || !UUID.test(midiaId)) throw new MidiaAusenteError();
     const chave = await this.catalogo.chaveDeMidia(lugarId, midiaId);
-    if (!chave) throw new MidiaAusenteError();
-    const arquivo = await this.arquivos.ler(chave);
-    if (!arquivo) throw new MidiaAusenteError();
-    return arquivo;
+    if (chave) {
+      const arquivo = await this.arquivos.ler(chave);
+      if (arquivo) return arquivo;
+    }
+    const externa = await this.catalogo.urlExternaDeMidia(lugarId, midiaId);
+    if (externa) {
+      const baixada = await baixarUrlImagem(externa);
+      if (baixada) return baixada;
+    }
+    throw new MidiaAusenteError();
   }
+
+  /** Capa: mídia local/externa → foto Google → Unsplash → 404. */
+  async capa(lugarId: string, idioma: string | undefined): Promise<CapaResolvida> {
+    if (!UUID.test(lugarId)) throw new MidiaAusenteError();
+
+    let googlePlaceId: string | null = null;
+    let photoRef: string | null = null;
+    let nome = '';
+
+    try {
+      const lugar = await this.lugar(lugarId, idioma);
+      nome = lugar.name;
+      googlePlaceId = lugar.googlePlaceId ?? null;
+      photoRef = lugar.googlePhotoReference ?? null;
+      const coverId = lugar.coverMediaId ?? lugar.media?.[0]?.id ?? null;
+      if (coverId) {
+        try {
+          const arquivo = await this.midia(lugarId, coverId);
+          return { bytes: arquivo.bytes, mime: arquivo.mime };
+        } catch {
+          /* segue */
+        }
+      }
+      const externaCapa = lugar.media?.find((m) => m.externalUrl)?.externalUrl;
+      if (externaCapa) {
+        const baixada = await baixarUrlImagem(externaCapa);
+        if (baixada) return baixada;
+      }
+      const refExterna = lugar.externalReferences?.find((r) => r.provider === 'google_places');
+      if (refExterna) googlePlaceId = refExterna.externalId;
+      const meta = refExterna?.providerMetadata as { googlePhotoReference?: string } | null;
+      if (meta?.googlePhotoReference) photoRef = meta.googlePhotoReference;
+    } catch {
+      const pendente = await this.cache.lerPendente(lugarId);
+      if (pendente) {
+        const p = pendente as unknown as PayloadUpsertOsm;
+        nome = p.name;
+        if (p.provider === 'google_places') {
+          googlePlaceId = p.externalId;
+          photoRef = p.googlePhotoReference ?? null;
+        }
+      }
+    }
+
+    if (!photoRef && googlePlaceId) {
+      const detalhe = await this.google.detalhes(googlePlaceId, idiomaDe(idioma));
+      photoRef = detalhe?.photos[0]?.reference ?? detalhe?.photoReference ?? null;
+      if (!nome) nome = detalhe?.name ?? '';
+    }
+
+    if (photoRef) {
+      const foto = await this.google.foto(photoRef, 800);
+      if (foto) return foto;
+    }
+
+    if (nome) {
+      const unsplash = await this.unsplash.fotoExata(nome);
+      if (unsplash) return unsplash;
+    }
+    throw new MidiaAusenteError();
+  }
+
+  private async deGoogleHit(
+    hit: ResultadoGooglePlace,
+    idioma: IdiomaCatalogo,
+    coordenadas: { lat: number; lng: number },
+  ): Promise<LugarBuscado> {
+    const placeId = idEstavelGoogle(hit.placeId);
+    const categorySlug = slugDeTypesGoogle(hit.types);
+    const catMeta = categoriaPorSlug(categorySlug);
+    const categoryId = idEstavelCategoria(categorySlug);
+    const dist = distanciaKm(coordenadas.lat, coordenadas.lng, hit.lat, hit.lng);
+
+    const payload: PayloadUpsertOsm = {
+      placeId,
+      provider: 'google_places',
+      externalId: hit.placeId,
+      osmType: 'google',
+      osmId: hit.placeId,
+      name: hit.name,
+      lat: hit.lat,
+      lng: hit.lng,
+      categorySlug,
+      cityName: null,
+      countryCode: null,
+      neighborhood: null,
+      line1: hit.address ?? null,
+      displayName: hit.address ?? hit.name,
+      idioma,
+      googlePhotoReference: hit.photoReference ?? null,
+      rating: hit.rating ?? null,
+      userRatingsTotal: hit.userRatingsTotal ?? null,
+    };
+
+    await this.cache.gravarPendente(placeId, payload as unknown as Record<string, unknown>);
+    // Persistência síncrona: review / ficha não podem depender só do Kafka.
+    try {
+      await this.catalogo.upsertDeOsm(payload);
+    } catch (erro) {
+      this.log.warn(`Upsert síncrono Google Places falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
+    }
+    try {
+      await this.catalogo.enfileirarUpsertOsm(payload, this.kafka.topicPlaceUpsert);
+    } catch (erro) {
+      this.log.warn(`Outbox Google Places falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
+    }
+
+    return {
+      id: placeId,
+      slug: `gplace-${hit.placeId}`.slice(0, 180),
+      name: hit.name,
+      cityId: null,
+      cityName: null,
+      categories: [
+        {
+          id: categoryId,
+          slug: categorySlug,
+          name: catMeta.nomes[idioma],
+          parentId: null,
+        },
+      ],
+      categorySlug,
+      averageRating: hit.rating ?? null,
+      totalReviews: hit.userRatingsTotal ?? 0,
+      mediaCount: hit.photoReference ? 1 : 0,
+      coverMediaId: null,
+      distanceKm: dist,
+      source: 'google_places',
+      skeleton: false,
+      googlePlaceId: hit.placeId,
+      googlePhotoReference: hit.photoReference ?? null,
+    };
+  }
+
+  private async buscarOsmFallback(
+    busca: string,
+    idiomaOk: IdiomaCatalogo,
+    pagina: number,
+    tamanho: number,
+    coordenadas: { lat: number; lng: number },
+  ): Promise<PaginaDeLugares> {
+    if (pagina > 1) {
+      return this.catalogo.buscar({
+        texto: busca,
+        idioma: idiomaOk,
+        page: pagina,
+        pageSize: tamanho,
+        lat: coordenadas.lat,
+        lng: coordenadas.lng,
+      });
+    }
+    const [osmHits, local] = await Promise.all([
+      this.osm.buscar(busca, {
+        lat: coordenadas.lat,
+        lng: coordenadas.lng,
+        idioma: idiomaOk,
+        limite: Math.max(tamanho, 15),
+      }),
+      this.catalogo.buscar({
+        texto: busca,
+        idioma: idiomaOk,
+        page: 1,
+        pageSize: tamanho,
+        lat: coordenadas.lat,
+        lng: coordenadas.lng,
+      }),
+    ]);
+    return this.mesclarComOsm(local, osmHits, {
+      idioma: idiomaOk,
+      lat: coordenadas.lat,
+      lng: coordenadas.lng,
+      pageSize: tamanho,
+    });
+  }
+
+  private async mesclarComOsm(
+    local: PaginaDeLugares,
+    osmHits: ResultadoOsm[],
+    ctx: { idioma: IdiomaCatalogo; lat: number; lng: number; pageSize: number },
+  ): Promise<PaginaDeLugares> {
+    if (osmHits.length === 0) return local;
+
+    const externalIds = osmHits.map((h) => `${h.osmType}/${h.osmId}`);
+    const jaNoBanco = await this.catalogo.idsPorOsm(externalIds);
+    const idsLocais = new Set(local.items.map((i) => i.id));
+
+    const extras: LugarBuscado[] = [];
+    for (const hit of osmHits) {
+      const externalId = `${hit.osmType}/${hit.osmId}`;
+      const placeIdExistente = jaNoBanco.get(externalId);
+      if (placeIdExistente && idsLocais.has(placeIdExistente)) continue;
+
+      const placeId = placeIdExistente ?? idEstavelOsm(hit.osmType, hit.osmId);
+      if (idsLocais.has(placeId) || extras.some((e) => e.id === placeId)) continue;
+
+      const categorySlug = slugDeTagsOsm(hit.classe, hit.tipo);
+      const catMeta = categoriaPorSlug(categorySlug);
+      const categoryId = idEstavelCategoria(categorySlug);
+      const dist = distanciaKm(ctx.lat, ctx.lng, hit.lat, hit.lng);
+
+      const item: LugarBuscado = {
+        id: placeId,
+        slug: `osm-${hit.osmType}-${hit.osmId}`.slice(0, 180),
+        name: hit.name,
+        cityId: null,
+        cityName: hit.cityName ?? null,
+        categories: [
+          {
+            id: categoryId,
+            slug: categorySlug,
+            name: catMeta.nomes[ctx.idioma],
+            parentId: null,
+          },
+        ],
+        categorySlug,
+        averageRating: null,
+        totalReviews: 0,
+        mediaCount: 0,
+        coverMediaId: null,
+        distanceKm: dist,
+        source: 'osm',
+        skeleton: true,
+      };
+      extras.push(item);
+
+      const payload: PayloadUpsertOsm = {
+        placeId,
+        provider: 'osm',
+        externalId,
+        osmType: hit.osmType,
+        osmId: hit.osmId,
+        name: hit.name,
+        lat: hit.lat,
+        lng: hit.lng,
+        categorySlug,
+        cityName: hit.cityName ?? null,
+        countryCode: hit.countryCode ?? null,
+        neighborhood: hit.neighborhood ?? null,
+        line1: hit.line1 ?? null,
+        displayName: hit.displayName ?? null,
+        idioma: ctx.idioma,
+      };
+
+      await this.cache.gravarPendente(placeId, payload as unknown as Record<string, unknown>);
+      try {
+        await this.catalogo.upsertDeOsm(payload);
+      } catch (erro) {
+        this.log.warn(`Upsert síncrono OSM falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
+      }
+      try {
+        await this.catalogo.enfileirarUpsertOsm(payload, this.kafka.topicPlaceUpsert);
+      } catch (erro) {
+        this.log.warn(`Outbox OSM falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
+      }
+    }
+
+    const items = [...local.items, ...extras]
+      .sort((a, b) => (a.distanceKm ?? 999999) - (b.distanceKm ?? 999999))
+      .slice(0, ctx.pageSize);
+
+    return {
+      items,
+      total: Math.max(local.total, local.total + extras.length),
+      page: local.page,
+      pageSize: local.pageSize,
+    };
+  }
+
+  private async registrarBusca(userId: string, query: string, lat: number | null, lng: number | null): Promise<void> {
+    try {
+      await this.dados.query(
+        `INSERT INTO catalog.user_search_events (user_id, query, lat, lng) VALUES ($1, $2, $3, $4)`,
+        [userId, query, lat, lng],
+      );
+    } catch (erro) {
+      this.log.debug(`Busca não gravada (sinais Para você): ${erro instanceof Error ? erro.message : String(erro)}`);
+    }
+  }
+}
+
+function fichaGoogle(
+  placeId: string,
+  detalhe: {
+    placeId: string;
+    name: string;
+    address?: string | null;
+    lat: number;
+    lng: number;
+    rating?: number | null;
+    userRatingsTotal?: number | null;
+    types: string[];
+    phone?: string | null;
+    website?: string | null;
+    description?: string | null;
+    photoReference?: string | null;
+    photos: { reference: string }[];
+    openingHoursWeekdayText?: string[];
+    reviews?: { authorName: string | null; rating: number | null; text: string | null; relativeTime: string | null }[];
+  },
+  idioma: IdiomaCatalogo,
+): LugarLido {
+  const categorySlug = slugDeTypesGoogle(detalhe.types);
+  const cat = categoriaPorSlug(categorySlug);
+  const categoryId = idEstavelCategoria(categorySlug);
+  const tips =
+    detalhe.reviews
+      ?.filter((r) => (r.text ?? '').trim().length > 0)
+      .slice(0, 5)
+      .map((r, i) => ({
+        id: idEstavelGoogle(`review:${detalhe.placeId}:${i}`),
+        userId: idEstavelGoogle(`reviewer:${detalhe.placeId}:${i}`),
+        username: null,
+        displayName: r.authorName,
+        content: r.text ?? '',
+        rating: r.rating ?? null,
+        relativeTime: r.relativeTime ?? null,
+        source: 'google_places' as const,
+      })) ?? [];
+
+  return {
+    id: placeId,
+    slug: `gplace-${detalhe.placeId}`.slice(0, 180),
+    name: detalhe.name,
+    cityId: null,
+    cityName: null,
+    categories: [{ id: categoryId, slug: categorySlug, name: cat.nomes[idioma], parentId: null }],
+    categorySlug,
+    averageRating: detalhe.rating ?? null,
+    totalReviews: detalhe.userRatingsTotal ?? 0,
+    mediaCount: detalhe.photos.length,
+    coverMediaId: null,
+    source: 'google_places',
+    skeleton: false,
+    googlePlaceId: detalhe.placeId,
+    googlePhotoReference: detalhe.photos[0]?.reference ?? detalhe.photoReference ?? null,
+    description: detalhe.description ?? null,
+    latitude: detalhe.lat,
+    longitude: detalhe.lng,
+    websiteUrl: detalhe.website ?? null,
+    phone: detalhe.phone ?? null,
+    addresses: detalhe.address
+      ? [
+          {
+            id: idEstavelGoogle(`addr:${detalhe.placeId}`),
+            line1: detalhe.address,
+            neighborhood: null,
+            postalCode: null,
+            cityId: null,
+          },
+        ]
+      : [],
+    openingHours: [],
+    openingHoursWeekdayText: detalhe.openingHoursWeekdayText ?? [],
+    prices: [],
+    visitInformation: [],
+    media: [],
+    galleryMedia: [],
+    localReviewsCount: 0,
+    externalReferences: [
+      {
+        id: idEstavelGoogle(`ref:${detalhe.placeId}`),
+        provider: 'google_places',
+        externalId: detalhe.placeId,
+        externalUrl: `https://www.google.com/maps/place/?q=place_id:${detalhe.placeId}`,
+        providerMetadata: {
+          googlePhotoReference: detalhe.photos[0]?.reference ?? null,
+          reviews: detalhe.reviews ?? [],
+          openingHoursWeekdayText: detalhe.openingHoursWeekdayText ?? [],
+        },
+        lastSyncedAt: null,
+      },
+    ],
+    communityTips: tips,
+  };
+}
+
+function fichaSkeleton(payload: PayloadUpsertOsm, idioma: IdiomaCatalogo): LugarLido {
+  const cat = categoriaPorSlug(payload.categorySlug);
+  const categoryId = idEstavelCategoria(payload.categorySlug);
+  const isGoogle = payload.provider === 'google_places';
+  return {
+    id: payload.placeId,
+    slug: isGoogle
+      ? `gplace-${payload.externalId}`.slice(0, 180)
+      : `osm-${payload.osmType}-${payload.osmId}`.slice(0, 180),
+    name: payload.name,
+    cityId: null,
+    cityName: payload.cityName,
+    categories: [{ id: categoryId, slug: payload.categorySlug, name: cat.nomes[idioma], parentId: null }],
+    categorySlug: payload.categorySlug,
+    averageRating: payload.rating ?? null,
+    totalReviews: payload.userRatingsTotal ?? 0,
+    mediaCount: payload.googlePhotoReference ? 1 : 0,
+    coverMediaId: null,
+    source: isGoogle ? 'google_places' : 'osm',
+    skeleton: !isGoogle,
+    googlePlaceId: isGoogle ? payload.externalId : null,
+    googlePhotoReference: payload.googlePhotoReference ?? null,
+    description: payload.description ?? null,
+    latitude: payload.lat,
+    longitude: payload.lng,
+    websiteUrl: payload.website ?? null,
+    phone: payload.phone ?? null,
+    addresses: payload.line1 || payload.neighborhood
+      ? [
+          {
+            id: idEstavelOsm('addr', payload.placeId),
+            line1: payload.line1,
+            neighborhood: payload.neighborhood,
+            postalCode: null,
+            cityId: null,
+          },
+        ]
+      : [],
+    openingHours: [],
+    prices: [],
+    visitInformation: [],
+    media: [],
+    externalReferences: [
+      {
+        id: idEstavelOsm('ref', payload.externalId),
+        provider: payload.provider,
+        externalId: payload.externalId,
+        externalUrl: isGoogle
+          ? `https://www.google.com/maps/place/?q=place_id:${payload.externalId}`
+          : `https://www.openstreetmap.org/${payload.osmType}/${payload.osmId}`,
+        providerMetadata: {
+          googlePhotoReference: payload.googlePhotoReference ?? null,
+        },
+        lastSyncedAt: null,
+      },
+    ],
+    communityTips: [],
+  };
 }
 
 function idiomaDe(valor: string | undefined): IdiomaCatalogo {
@@ -99,4 +798,37 @@ function coordenadasDe(
     return { lat: GEO_FALLBACK_SAO_PAULO.lat, lng: GEO_FALLBACK_SAO_PAULO.lng };
   }
   return { lat: la, lng: lo };
+}
+
+function hashBusca(partes: Record<string, string | number>): string {
+  return createHash('sha1').update(JSON.stringify(partes)).digest('hex').slice(0, 32);
+}
+
+function distanciaKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  const km = 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+  return Math.round(km * 10) / 10;
+}
+
+async function baixarUrlImagem(url: string): Promise<{ bytes: Buffer; mime: string } | null> {
+  try {
+    const res = await fetch(url, {
+      redirect: 'follow',
+      headers: { 'User-Agent': 'MayahTrip/1.0 (place-media)' },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) return null;
+    const mime = res.headers.get('content-type')?.split(';')[0] || 'image/jpeg';
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (bytes.length < 32) return null;
+    return { bytes, mime };
+  } catch {
+    return null;
+  }
 }

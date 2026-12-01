@@ -32,6 +32,12 @@ export interface ViagemAdmin {
   isActive: boolean;
   visibility: string;
   participants: ParticipanteAdmin[];
+  description: string | null;
+  adultCount: number;
+  childCount: number;
+  budgetAmount: string | null;
+  budgetCurrency: string | null;
+  hasCover: boolean;
 }
 
 export interface ViagensAdminRepositorio {

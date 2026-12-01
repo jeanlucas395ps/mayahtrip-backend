@@ -44,12 +44,15 @@ export class DocumentosController {
     @Req() request: RequestComConta,
     @Param('id') id: string,
     @UploadedFile() arquivo: { buffer?: Buffer; mimetype?: string } | undefined,
-    @Body() corpoBruto: { name?: string; documentType?: string },
+    @Body() corpoBruto: { name?: string; documentType?: string; isShared?: string },
   ): Promise<DocumentosLidos> {
     if (!arquivo?.buffer || !arquivo.mimetype || typeof corpoBruto.name !== 'string') {
       throw new HttpException({ message: 'Envie uma foto JPG, PNG, WebP ou um PDF.' }, HttpStatus.BAD_REQUEST);
     }
-    return responder(this.documentos.guardar(request.contaId, id, corpoBruto.name, corpoBruto.documentType, arquivo.buffer, arquivo.mimetype));
+    const isShared = corpoBruto.isShared === 'true' || corpoBruto.isShared === '1';
+    return responder(
+      this.documentos.guardar(request.contaId, id, corpoBruto.name, corpoBruto.documentType, arquivo.buffer, arquivo.mimetype, isShared),
+    );
   }
 
   @Get('documents/:documentId')
@@ -102,6 +105,9 @@ function httpDe(falha: FalhaDocumento): HttpException {
   if (falha === 'ausente') return new HttpException({ message: 'Viagem não encontrada.' }, HttpStatus.NOT_FOUND);
   if (falha === 'proibido') return new HttpException({ message: 'Você não vê os documentos desta viagem.' }, HttpStatus.FORBIDDEN);
   if (falha === 'arquivo') return new HttpException({ message: 'Envie uma foto JPG, PNG, WebP ou um PDF.' }, HttpStatus.BAD_REQUEST);
+  if (falha === 'limite') {
+    return new HttpException({ message: 'Limite de 10 documentos por pessoa nesta viagem.' }, HttpStatus.CONFLICT);
+  }
   return new HttpException({ message: 'Documento não encontrado.' }, HttpStatus.NOT_FOUND);
 }
 

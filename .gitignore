@@ -18,6 +18,9 @@ pnpm-debug.log*
 .env
 .env.*
 !.env.example
+storage/secrets/*
+!storage/secrets/.gitkeep
+!storage/secrets/README.md
 
 # Cache e sistema
 .cache/

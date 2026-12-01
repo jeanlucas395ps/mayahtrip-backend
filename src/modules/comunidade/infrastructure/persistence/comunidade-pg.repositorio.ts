@@ -40,6 +40,9 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
   constructor(@Inject(DataSource) private readonly dados: DataSource) {}
 
   feed(userId: string, aba: AbaDoFeed): Promise<PublicacaoLida[]> {
+    if (aba === 'para-voce') {
+      return this.feedParaVoce(userId);
+    }
     const extra =
       aba === 'seguindo'
         ? `AND (p.user_id = $1 OR EXISTS (SELECT 1 FROM community.user_follows segue WHERE segue.follower_user_id = $1 AND segue.followed_user_id = p.user_id))`
@@ -47,6 +50,113 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
           ? `AND EXISTS (SELECT 1 FROM community.saved_posts salvo WHERE salvo.user_id = $1 AND salvo.post_id = p.id)`
           : '';
     return this.listar(`WHERE ${VISIVEL} ${extra} ORDER BY p.created_at DESC LIMIT 30`, [userId]);
+  }
+
+  /**
+   * Ranking “Para você”: viagens atuais/próximas > buscas > visitados/passadas >
+   * curtidas/salvos/paradas (gostos) > engajamento/recência. Sem sinais → cronológico.
+   */
+  private async feedParaVoce(userId: string): Promise<PublicacaoLida[]> {
+    return this.listar(
+      `WHERE ${VISIVEL}
+       ORDER BY (
+         COALESCE((
+           SELECT sum(sinal.peso)
+           FROM community.post_places marca
+           JOIN catalog.places lugar ON lugar.id = marca.place_id
+           JOIN (
+             SELECT d.city_id AS city_id, NULL::uuid AS place_id, NULL::uuid AS category_id, 12.0::float AS peso
+             FROM travel.trips t
+             JOIN travel.trip_destinations d ON d.trip_id = t.id
+             WHERE t.deleted_at IS NULL AND t.is_active AND d.city_id IS NOT NULL
+               AND (t.end_date IS NULL OR t.end_date >= CURRENT_DATE)
+               AND (
+                 t.owner_user_id = $1
+                 OR EXISTS (
+                   SELECT 1 FROM travel.trip_participants part
+                   WHERE part.trip_id = t.id AND part.user_id = $1 AND part.removed_at IS NULL
+                 )
+               )
+             UNION ALL
+             SELECT d.city_id, NULL, NULL, 5.0
+             FROM travel.trips t
+             JOIN travel.trip_destinations d ON d.trip_id = t.id
+             WHERE t.deleted_at IS NULL AND t.is_active AND d.city_id IS NOT NULL
+               AND t.end_date IS NOT NULL AND t.end_date < CURRENT_DATE
+               AND t.end_date >= CURRENT_DATE - INTERVAL '18 months'
+               AND (
+                 t.owner_user_id = $1
+                 OR EXISTS (
+                   SELECT 1 FROM travel.trip_participants part
+                   WHERE part.trip_id = t.id AND part.user_id = $1 AND part.removed_at IS NULL
+                 )
+               )
+             UNION ALL
+             SELECT city_id, NULL, NULL, 4.0 FROM identity.user_visited_cities WHERE user_id = $1
+             UNION ALL
+             SELECT lugar2.city_id, lugar2.id, cat.category_id, 3.5
+             FROM community.post_likes curtida
+             JOIN community.post_places marca2 ON marca2.post_id = curtida.post_id
+             JOIN catalog.places lugar2 ON lugar2.id = marca2.place_id
+             LEFT JOIN catalog.place_category_relations cat ON cat.place_id = lugar2.id
+             WHERE curtida.user_id = $1
+             UNION ALL
+             SELECT lugar3.city_id, lugar3.id, cat2.category_id, 3.0
+             FROM community.saved_posts salvo
+             JOIN community.post_places marca3 ON marca3.post_id = salvo.post_id
+             JOIN catalog.places lugar3 ON lugar3.id = marca3.place_id
+             LEFT JOIN catalog.place_category_relations cat2 ON cat2.place_id = lugar3.id
+             WHERE salvo.user_id = $1
+             UNION ALL
+             SELECT lugar4.city_id, lugar4.id, cat3.category_id, 3.0
+             FROM travel.trips t
+             JOIN itinerary.trip_itineraries roteiro ON roteiro.trip_id = t.id AND roteiro.is_active
+             JOIN itinerary.itinerary_days dia ON dia.itinerary_id = roteiro.id
+             JOIN itinerary.itinerary_stops parada ON parada.itinerary_day_id = dia.id
+             JOIN catalog.places lugar4 ON lugar4.id = parada.place_id
+             LEFT JOIN catalog.place_category_relations cat3 ON cat3.place_id = lugar4.id
+             WHERE t.deleted_at IS NULL AND t.is_active
+               AND (
+                 t.owner_user_id = $1
+                 OR EXISTS (
+                   SELECT 1 FROM travel.trip_participants part
+                   WHERE part.trip_id = t.id AND part.user_id = $1 AND part.removed_at IS NULL
+                 )
+               )
+             UNION ALL
+             SELECT lugar5.city_id, lugar5.id, NULL, 6.0
+             FROM catalog.user_search_events busca
+             JOIN catalog.places lugar5 ON lugar5.name ILIKE ('%' || busca.query || '%')
+             WHERE busca.user_id = $1
+               AND busca.created_at >= now() - INTERVAL '90 days'
+               AND length(trim(busca.query)) >= 2
+             UNION ALL
+             SELECT cidade.id, NULL, NULL, 5.5
+             FROM catalog.user_search_events busca
+             JOIN geography.cities cidade ON cidade.name ILIKE ('%' || busca.query || '%')
+             WHERE busca.user_id = $1
+               AND busca.created_at >= now() - INTERVAL '90 days'
+               AND length(trim(busca.query)) >= 2
+           ) sinal ON (
+             (sinal.city_id IS NOT NULL AND sinal.city_id = lugar.city_id)
+             OR (sinal.place_id IS NOT NULL AND sinal.place_id = lugar.id)
+             OR (
+               sinal.category_id IS NOT NULL
+               AND EXISTS (
+                 SELECT 1 FROM catalog.place_category_relations pcm
+                 WHERE pcm.place_id = lugar.id AND pcm.category_id = sinal.category_id
+               )
+             )
+           )
+           WHERE marca.post_id = p.id
+         ), 0)
+         + LN(2 + (SELECT count(*) FROM community.post_likes c WHERE c.post_id = p.id))
+         + CASE WHEN p.created_at >= now() - INTERVAL '7 days' THEN 1.5 ELSE 0 END
+       ) DESC,
+       p.created_at DESC
+       LIMIT 30`,
+      [userId],
+    );
   }
 
   async criar(userId: string, entrada: PublicacaoNova): Promise<PublicacaoLida | FalhaComunidade> {
@@ -270,12 +380,13 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
     const lugar = await this.lugares([placeId]);
     if (lugar !== 'ok') return lugar;
     if (entrada.rating < 1 || entrada.rating > 5) return 'nota';
-    const texto = entrada.reviewText?.trim() || 'Sem legenda.';
+    if (!entrada.midias?.length || entrada.midias.length > 10) return 'midia';
+    const texto = entrada.reviewText?.trim() || null;
     const criadas = await this.dados.query<{ id: string }[]>(
       `INSERT INTO community.posts (user_id, content, visibility, origin, status, published_at)
        VALUES ($1, $2, 'public', 'review', 'published', clock_timestamp())
        RETURNING id`,
-      [userId, texto],
+      [userId, texto ?? ''],
     );
     const postId = criadas[0].id;
     await this.ligarLugares(postId, [placeId]);
@@ -285,16 +396,27 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
        RETURNING id`,
       [placeId, userId, postId, entrada.rating, texto],
     );
-    await this.dados.query(
-      `INSERT INTO community.post_media (post_id, media_type, storage_key, width, height, byte_size, is_cover)
-       VALUES ($1, 'photo', $2, $3, $4, $5, true)`,
-      [postId, entrada.storageKey, entrada.width, entrada.height, entrada.byteSize],
-    );
-    await this.dados.query(
-      `INSERT INTO community.place_review_media (review_id, media_type, storage_key, width, height, byte_size, is_cover)
-       VALUES ($1, 'photo', $2, $3, $4, $5, true)`,
-      [avaliacoes[0].id, entrada.storageKey, entrada.width, entrada.height, entrada.byteSize],
-    );
+    for (let i = 0; i < entrada.midias.length; i++) {
+      const midia = entrada.midias[i];
+      await this.dados.query(
+        `INSERT INTO community.post_media (post_id, media_type, storage_key, width, height, byte_size, is_cover)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [postId, midia.mediaType, midia.storageKey, midia.width, midia.height, midia.byteSize, i === 0],
+      );
+      await this.dados.query(
+        `INSERT INTO community.place_review_media (review_id, media_type, storage_key, width, height, byte_size, is_cover)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [avaliacoes[0].id, midia.mediaType, midia.storageKey, midia.width, midia.height, midia.byteSize, i === 0],
+      );
+    }
+    if (entrada.markStopDone && entrada.stopId) {
+      await this.dados.query(
+        `UPDATE itinerary.itinerary_stops
+         SET completed_at = COALESCE(completed_at, clock_timestamp()), completed_by_user_id = COALESCE(completed_by_user_id, $2)
+         WHERE id = $1 AND completed_at IS NULL`,
+        [entrada.stopId, userId],
+      );
+    }
     const lista = await this.listar(`WHERE p.id = $2 AND p.user_id = $1`, [userId, postId]);
     return lista[0];
   }

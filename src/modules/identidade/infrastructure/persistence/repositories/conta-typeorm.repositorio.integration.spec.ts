@@ -46,7 +46,7 @@ describe('ContaTypeOrmRepositorio (integração, Postgres real)', () => {
       id: randomUUID(),
       nome: 'Pessoa de Teste',
       email,
-      username: 'pessoa.teste',
+      username: `pessoa.${randomUUID().replace(/-/g, '').slice(0, 20)}`,
       hashSenha: 'hash-nao-interessa-neste-teste',
       codigoVerificacao: codigo,
       criadaEm: agora,

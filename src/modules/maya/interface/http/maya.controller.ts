@@ -1,6 +1,6 @@
-import { Body, Controller, Get, HttpCode, HttpException, HttpStatus, Inject, Param, Post, Req, UseGuards, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpException, HttpStatus, Inject, Param, Post, Query, Req, UseGuards, ValidationPipe } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { IsInt, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface/http/guards/access-token.guard';
 import { MayaUseCase } from '../../application/maya.use-case';
 
@@ -9,6 +9,10 @@ class MensagemDto {
   @MinLength(1)
   @MaxLength(4000)
   content!: string;
+
+  @IsOptional()
+  @IsUUID()
+  tripId?: string;
 }
 
 class OpiniaoDto {
@@ -30,16 +34,21 @@ class OpiniaoDto {
 export class MayaController {
   constructor(@Inject(MayaUseCase) private readonly maya: MayaUseCase) {}
 
+  @Get('conversations')
+  listar(@Req() request: RequestComConta, @Query('tripId') tripId?: string) {
+    return this.maya.listarConversas(request.contaId, tripId?.trim() || null);
+  }
+
   @Post('conversations')
   @HttpCode(HttpStatus.CREATED)
   async abrir(@Req() request: RequestComConta, @Body(corpo(MensagemDto)) dto: MensagemDto) {
-    return responder(this.maya.conversar(request.contaId, null, dto.content.trim()));
+    return responder(this.maya.conversar(request.contaId, null, dto.content.trim(), dto.tripId?.trim() || null));
   }
 
   @Post('conversations/:id/messages')
   @HttpCode(HttpStatus.CREATED)
   continuar(@Req() request: RequestComConta, @Param('id') id: string, @Body(corpo(MensagemDto)) dto: MensagemDto) {
-    return responder(this.maya.conversar(request.contaId, id, dto.content.trim()));
+    return responder(this.maya.conversar(request.contaId, id, dto.content.trim(), dto.tripId?.trim() || null));
   }
 
   @Get('conversations/:id')
@@ -54,10 +63,17 @@ export class MayaController {
   }
 }
 
-async function responder<T>(pedido: Promise<T | 'ausente' | 'sem-agente'>): Promise<T> {
+async function responder<T>(pedido: Promise<T | 'ausente' | 'sem-agente' | 'cota' | 'viagem'>): Promise<T> {
   const resultado = await pedido;
   if (resultado === 'ausente') throw new HttpException({ message: 'Conversa não encontrada.' }, HttpStatus.NOT_FOUND);
   if (resultado === 'sem-agente') throw new HttpException({ message: 'Nenhum agente ativo.' }, HttpStatus.CONFLICT);
+  if (resultado === 'viagem') throw new HttpException({ message: 'Viagem não encontrada.' }, HttpStatus.NOT_FOUND);
+  if (resultado === 'cota') {
+    throw new HttpException(
+      { message: 'Limite diário da Maya atingido. Assine o PRO ou volte amanhã.' },
+      HttpStatus.TOO_MANY_REQUESTS,
+    );
+  }
   return resultado;
 }
 

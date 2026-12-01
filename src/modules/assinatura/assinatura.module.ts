@@ -11,7 +11,7 @@ import { AssinaturaController } from './interface/http/assinatura.controller';
 @Module({
   imports: [IdentidadeModule, AdminModule],
   controllers: [AssinaturaController, AssinaturaAdminController],
-  providers: [AssinaturaUseCase, { provide: COBRANCA, useClass: AsaasCobranca }],
+  providers: [AssinaturaUseCase, { provide: COBRANCA, useFactory: () => new AsaasCobranca() }],
 })
 export class AssinaturaModule implements OnModuleInit {
   constructor(@Inject(DataSource) private readonly dados: DataSource) {}

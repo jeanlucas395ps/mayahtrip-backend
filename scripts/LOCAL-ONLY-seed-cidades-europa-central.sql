@@ -224,10 +224,15 @@ FROM (VALUES
 ) AS v(iso2, sort)
 WHERE UPPER(geography.countries.iso2) = v.iso2;
 
-UPDATE geography.cities SET is_popular = true, popular_sort = v.sort
-FROM (VALUES
-  ('berlin', 9), ('vienna', 10), ('prague', 11), ('budapest', 12), ('bratislava', 13)
-) AS v(nome, sort)
-WHERE lower(geography.cities.name) = v.nome;
+UPDATE geography.cities c
+SET is_popular = true, popular_sort = v.sort
+FROM geography.countries p,
+(VALUES
+  ('berlin', 'DE', 9), ('vienna', 'AT', 10), ('prague', 'CZ', 11),
+  ('budapest', 'HU', 12), ('bratislava', 'SK', 13)
+) AS v(nome, iso2, sort)
+WHERE c.country_id = p.id
+  AND UPPER(p.iso2) = v.iso2
+  AND lower(c.name) = v.nome;
 
 COMMIT;

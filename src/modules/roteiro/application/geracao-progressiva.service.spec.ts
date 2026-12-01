@@ -1,0 +1,208 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GeracaoProgressivaService, EventoGeracao } from './geracao-progressiva.service';
+
+type Rota = [string, unknown | (() => unknown)];
+
+describe('GeracaoProgressivaService', () => {
+  const query = vi.fn();
+  const avisos = { publicar: vi.fn() };
+  const fetchMock = vi.fn();
+  const envOriginal = { ...process.env };
+
+  function sql(...rotas: Rota[]) {
+    query.mockImplementation(async (texto: string) => {
+      for (const [trecho, valor] of rotas) {
+        if (texto.includes(trecho)) return typeof valor === 'function' ? (valor as () => unknown)() : valor;
+      }
+      return [];
+    });
+  }
+
+  const servico = () => new GeracaoProgressivaService({ query } as never, avisos as never);
+  const coletar = (s: GeracaoProgressivaService, jobId = 'j') => {
+    const eventos: EventoGeracao[] = [];
+    s.on(jobId, (e) => eventos.push(e));
+    return eventos;
+  };
+
+  beforeEach(() => {
+    query.mockReset().mockResolvedValue([]);
+    avisos.publicar.mockReset().mockResolvedValue(undefined);
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    delete process.env.OPENAI_API_KEY;
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    process.env = { ...envOriginal };
+  });
+
+  const PARADAS = 'FROM itinerary.itinerary_stops s';
+
+  it('emite o catálogo pronto sem OpenAI', async () => {
+    sql([PARADAS, [{ id: 's1', title: null, place_id: 'p', day_number: '1' }, { id: 's2', title: 'Museu', place_id: null, day_number: 2 }]]);
+    const s = servico();
+    const eventos = coletar(s);
+    await s.emitirCatalogoPronto('j', 'it');
+    expect(eventos.map((e) => e.type)).toEqual(['titles', 'stop_ready', 'stop_ready', 'done']);
+    expect(eventos[0]).toMatchObject({ stops: [{ title: 'Parada', dayNumber: 1 }, { title: 'Museu', dayNumber: 2 }] });
+  });
+
+  it('reenvia o histórico a quem conecta depois e permite desinscrever', async () => {
+    sql([PARADAS, []]);
+    const s = servico();
+    await s.emitirCatalogoPronto('j', 'it');
+    const tardio: EventoGeracao[] = [];
+    const parar = s.on('j', (e) => tardio.push(e));
+    expect(tardio.map((e) => e.type)).toEqual(['titles', 'done']);
+    parar();
+  });
+
+  it('limpa o buffer de replay 2 minutos depois do fim', async () => {
+    vi.useFakeTimers();
+    sql([PARADAS, []]);
+    const s = servico();
+    await s.emitirCatalogoPronto('j', 'it');
+    await vi.advanceTimersByTimeAsync(121_000);
+    const tardio: EventoGeracao[] = [];
+    s.on('j', (e) => tardio.push(e));
+    expect(tardio).toEqual([]);
+  });
+
+  describe('rodar', () => {
+    const base = (status = 'skeleton', placeId: string | null = null) => ({ id: 's1', title: 'Museu', place_id: placeId, day_number: 1, enrichment_status: status });
+
+    it('enriquece cada parada com lugar do catálogo da cidade e avisa o dono', async () => {
+      sql(
+        [PARADAS, [base('skeleton'), { ...base('ready', 'p2'), id: 's2' }]],
+        ['FROM travel.trip_destinations WHERE', [{ city_id: 'c1' }]],
+        ['FROM catalog.places', [{ id: 'lugar-1' }]],
+        ['FROM travel.trips t WHERE', [{ owner_user_id: 'dono', title: 'Lisboa', dias: '3' }]],
+      );
+      const s = servico();
+      const eventos = coletar(s);
+      await s.rodar('j', 'v', 'it');
+      expect(eventos.map((e) => e.type)).toEqual(['titles', 'stop_ready', 'stop_ready', 'done']);
+      expect(eventos[1]).toMatchObject({ placeId: 'lugar-1' });
+      expect(eventos[3]).toMatchObject({ status: 'completed' });
+      expect(avisos.publicar).toHaveBeenCalledWith('dono', 'itinerary.ready', { viagem: 'Lisboa', dias: '3' }, { tripId: 'v', jobId: 'j' });
+    });
+
+    it('sem destinos com cidade busca o lugar só pelo nome; título vazio não busca', async () => {
+      sql(
+        [PARADAS, [base(), { ...base(), id: 's2', title: null }]],
+        ['FROM catalog.places', [{ id: 'lugar-2' }]],
+      );
+      const s = servico();
+      const eventos = coletar(s);
+      await s.rodar('j', 'v', 'it');
+      expect(eventos.filter((e) => e.type === 'stop_ready')).toMatchObject([{ placeId: 'lugar-2' }, { placeId: null }]);
+    });
+
+    it('sem paradas e sem OpenAI conclui o job direto', async () => {
+      sql([PARADAS, []]);
+      const s = servico();
+      const eventos = coletar(s);
+      await s.rodar('j', 'v', 'it');
+      expect(eventos.map((e) => e.type)).toEqual(['done']);
+      expect(avisos.publicar).not.toHaveBeenCalled();
+    });
+
+    it('sem paradas gera títulos com a OpenAI e cria os esqueletos nos dias certos', async () => {
+      process.env.OPENAI_API_KEY = 'k';
+      let paradasLidas = 0;
+      sql(
+        [PARADAS, () => (paradasLidas++ === 0 ? [] : [base()])],
+        ['FROM travel.trips t\n       LEFT JOIN', [{ title: 'Lisboa', destinos: '' }]],
+        ['FROM itinerary.itinerary_days WHERE', [{ id: 'd1', day_number: 1 }, { id: 'd2', day_number: '2' }]],
+      );
+      fetchMock.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: 'Claro! {"stops":[{"dayNumber":2,"title":"Torre"},{"dayNumber":9,"title":"Sem dia"},{"dayNumber":0,"title":"Inválido"},{"dayNumber":1}]}' } }],
+        }),
+      });
+      const s = servico();
+      await s.rodar('j', 'v', 'it');
+      const inserts = query.mock.calls.filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'));
+      expect(inserts.map((c) => c[1])).toEqual([['d2', 'Torre', 0], ['d1', 'Sem dia', 1]]);
+    });
+
+    it('ignora respostas ruins da OpenAI', async () => {
+      process.env.OPENAI_API_KEY = 'k';
+      sql([PARADAS, []], ['FROM travel.trips t\n       LEFT JOIN', [{ title: 'L', destinos: 'X' }]]);
+      const corpos: unknown[] = [
+        { ok: false },
+        { ok: true, json: async () => ({ choices: [{ message: { content: 'sem json' } }] }) },
+        { ok: true, json: async () => ({}) },
+        { ok: true, json: async () => ({ choices: [{ message: { content: '{}' } }] }) },
+      ];
+      for (const resposta of corpos) {
+        fetchMock.mockResolvedValueOnce(resposta);
+        const s = servico();
+        const eventos = coletar(s);
+        await s.rodar('j', 'v', 'it');
+        expect(eventos.map((e) => e.type)).toEqual(['done']);
+      }
+      fetchMock.mockRejectedValueOnce(new Error('rede'));
+      await servico().rodar('j', 'v', 'it');
+      sql([PARADAS, []], ['FROM travel.trips t\n       LEFT JOIN', []]);
+      await servico().rodar('j', 'v', 'it');
+    });
+
+    it('sem dias não cria esqueleto', async () => {
+      process.env.OPENAI_API_KEY = 'k';
+      sql([PARADAS, []], ['FROM travel.trips t\n       LEFT JOIN', [{ title: 'L', destinos: 'X' }]]);
+      fetchMock.mockResolvedValue({ ok: true, json: async () => ({ choices: [{ message: { content: '{"stops":[{"dayNumber":1,"title":"A"}]}' } }] }) });
+      await servico().rodar('j', 'v', 'it');
+      expect(query.mock.calls.some((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))).toBe(false);
+    });
+
+    it('marca done_partial quando estoura o tempo global', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      sql([PARADAS, () => {
+        vi.setSystemTime(new Date('2026-01-01T00:02:00Z'));
+        return [base()];
+      }]);
+      const s = servico();
+      const eventos = coletar(s);
+      await s.rodar('j', 'v', 'it');
+      expect(eventos.at(-1)).toMatchObject({ type: 'done', status: 'done_partial' });
+    });
+
+    it('registra erro e marca o job como falho', async () => {
+      sql([PARADAS, () => {
+        throw new Error('db caiu');
+      }]);
+      const s = servico();
+      const eventos = coletar(s);
+      await s.rodar('j', 'v', 'it');
+      expect(eventos).toEqual([{ type: 'error', jobId: 'j', message: 'db caiu' }]);
+      sql([PARADAS, () => {
+        throw 'texto';
+      }]);
+      const s2 = servico();
+      const eventos2 = coletar(s2);
+      await s2.rodar('j', 'v', 'it');
+      expect(eventos2[0]).toMatchObject({ message: 'texto' });
+    });
+
+    it('não quebra se o aviso falhar, se a viagem sumiu ou sem serviço de avisos', async () => {
+      sql([PARADAS, [base('ready', 'p')]], ['FROM travel.trips t WHERE', () => {
+        throw new Error('x');
+      }]);
+      await servico().rodar('j', 'v', 'it');
+      sql([PARADAS, [base('ready', 'p')]], ['FROM travel.trips t WHERE', () => {
+        throw 'y';
+      }]);
+      await servico().rodar('j', 'v', 'it');
+      sql([PARADAS, [base('ready', 'p')]], ['FROM travel.trips t WHERE', []]);
+      await servico().rodar('j', 'v', 'it');
+      expect(avisos.publicar).not.toHaveBeenCalled();
+      const sem = new GeracaoProgressivaService({ query } as never);
+      await sem.rodar('j', 'v', 'it');
+    });
+  });
+});

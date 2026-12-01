@@ -1,6 +1,6 @@
 export const GEOGRAFIA = Symbol('GEOGRAFIA');
 
-export type IdiomaGeografia = 'pt-BR' | 'pt-PT' | 'en' | 'es';
+export type IdiomaGeografia = 'pt-BR' | 'en' | 'es';
 
 export interface DestinoLido {
   cityId: string;
@@ -13,6 +13,9 @@ export interface DestinoLido {
   coverStorageKey: string | null;
   countryCoverStorageKey: string | null;
   isPopular: boolean;
+  /** Prioridade na busca (top mundiais). */
+  isRelevant: boolean;
+  relevantSort: number;
 }
 
 export interface PaginaDeDestinos {

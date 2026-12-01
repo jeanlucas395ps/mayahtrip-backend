@@ -37,13 +37,13 @@ function stableUuid(key) {
 }
 
 const contMap = {
-  AF: ['Africa', 'África', 'África', 'Africa'],
-  AS: ['Asia', 'Ásia', 'Ásia', 'Asia'],
-  EU: ['Europe', 'Europa', 'Europa', 'Europe'],
-  NA: ['North America', 'América do Norte', 'América do Norte', 'América del Norte'],
-  SA: ['South America', 'América do Sul', 'América do Sul', 'América del Sur'],
-  OC: ['Oceania', 'Oceania', 'Oceânia', 'Oceanía'],
-  AN: ['Antarctica', 'Antártida', 'Antártida', 'Antártida'],
+  AF: ['Africa', 'África', 'Africa'],
+  AS: ['Asia', 'Ásia', 'Asia'],
+  EU: ['Europe', 'Europa', 'Europe'],
+  NA: ['North America', 'América do Norte', 'América del Norte'],
+  SA: ['South America', 'América do Sul', 'América del Sur'],
+  OC: ['Oceania', 'Oceania', 'Oceanía'],
+  AN: ['Antarctica', 'Antártida', 'Antártida'],
 };
 
 const base = 'https://raw.githubusercontent.com/umpirsky/country-list/master/data';
@@ -52,12 +52,10 @@ await download('https://download.geonames.org/export/dump/admin1CodesASCII.txt',
 await download(`${base}/en/country.json`, join(cache, 'en.json'));
 await download(`${base}/es/country.json`, join(cache, 'es.json'));
 await download(`${base}/pt_BR/country.json`, join(cache, 'pt_BR.json'));
-await download(`${base}/pt_PT/country.json`, join(cache, 'pt_PT.json'));
 
 const en = JSON.parse(readFileSync(join(cache, 'en.json'), 'utf8'));
 const es = JSON.parse(readFileSync(join(cache, 'es.json'), 'utf8'));
 const ptBr = JSON.parse(readFileSync(join(cache, 'pt_BR.json'), 'utf8'));
-const ptPt = JSON.parse(readFileSync(join(cache, 'pt_PT.json'), 'utf8'));
 
 const countries = [];
 for (const line of readFileSync(join(cache, 'countryInfo.txt'), 'utf8').split('\n')) {
@@ -65,7 +63,9 @@ for (const line of readFileSync(join(cache, 'countryInfo.txt'), 'utf8').split('\
   const p = line.split('\t');
   if (p.length < 17) continue;
   const [iso2, iso3, , , name, , , , continent, , , , phone] = p;
+  // AN (Antilhas Neerlandesas) e CS (Sérvia e Montenegro) são ISO obsoletos sem bandeira.
   if (!iso2 || iso2.length !== 2 || !(continent in contMap) || !iso3?.match(/^[A-Z]{3}$/)) continue;
+  if (iso2 === 'AN' || iso2 === 'CS') continue;
   countries.push({ iso2, iso3, name, continent, phone: phone || null });
 }
 
@@ -80,7 +80,7 @@ const isoSet = new Set(countries.map((c) => c.iso2));
 const regionsF = regions.filter((r) => isoSet.has(r.iso2));
 
 let lines = ['-- Continentes MayahTrip (GeoNames codes). Idempotente.\nBEGIN;\n'];
-for (const [code, [enN, ptbr, ptpt, esN]] of Object.entries(contMap)) {
+for (const [code, [enN, ptbr, esN]] of Object.entries(contMap)) {
   const cid = stableUuid(`continent:${code}`);
   lines.push(`INSERT INTO geography.continents (id, name, code)
 SELECT ${sqlStr(cid)}, ${sqlStr(enN)}, ${sqlStr(code)}
@@ -89,7 +89,6 @@ WHERE NOT EXISTS (SELECT 1 FROM geography.continents WHERE code = ${sqlStr(code)
   for (const [loc, nm] of [
     ['en', enN],
     ['pt-BR', ptbr],
-    ['pt-PT', ptpt],
     ['es', esN],
   ]) {
     lines.push(`INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
@@ -107,7 +106,7 @@ lines.push('COMMIT;\n');
 writeFileSync(join(outDir, '00-continents.sql'), lines.join(''));
 
 lines = [
-  '-- Países + traduções en/es/pt-BR/pt-PT. Fonte: GeoNames countryInfo + umpirsky/country-list.\nBEGIN;\n',
+  '-- Países + traduções en/es/pt-BR. Fonte: GeoNames countryInfo + umpirsky/country-list.\nBEGIN;\n',
 ];
 for (const c of countries) {
   const phone = c.phone ? sqlStr(String(c.phone).slice(0, 10)) : 'NULL';
@@ -121,7 +120,6 @@ WHERE cont.code = ${sqlStr(c.continent)}
     en: en[c.iso2] || c.name,
     es: es[c.iso2] || c.name,
     'pt-BR': ptBr[c.iso2] || c.name,
-    'pt-PT': ptPt[c.iso2] || c.name,
   };
   for (const [loc, nm] of Object.entries(names)) {
     lines.push(`INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
@@ -163,7 +161,7 @@ WHERE p.iso2 = ${sqlStr(r.iso2)}
     WHERE rg.country_id = p.id AND rg.name = ${sqlStr(r.name)} AND rg.region_type = 'admin1'
   );
 `);
-  for (const loc of ['en', 'es', 'pt-BR', 'pt-PT']) {
+  for (const loc of ['en', 'es', 'pt-BR']) {
     lines.push(`INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
 SELECT ${sqlStr(stableUuid(`region-tr:${r.iso2}:${r.admin}:${loc}`))}, 'region', rg.id, ${sqlStr(loc)}, ${sqlStr(r.name)}
 FROM geography.regions rg

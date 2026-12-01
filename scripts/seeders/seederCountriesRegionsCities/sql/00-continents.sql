@@ -1,10 +1,10 @@
 -- Continentes MayahTrip (GeoNames codes). Idempotente.
 BEGIN;
 INSERT INTO geography.continents (id, name, code)
-SELECT '07521731-e2bb-5a59-bfbb-1fb89a528ca6', 'Africa', 'AF'
+SELECT '74899af2-3496-5ae3-9682-e0c453c9ecb1', 'Africa', 'AF'
 WHERE NOT EXISTS (SELECT 1 FROM geography.continents WHERE code = 'AF');
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '4c88b325-02ec-5208-9dcc-4ecbbd026040', 'continent', c.id, 'en', 'Africa'
+SELECT '623cf9b7-b855-5280-971e-8c8a8561947d', 'continent', c.id, 'en', 'Africa'
 FROM geography.continents c
 WHERE c.code = 'AF'
   AND NOT EXISTS (
@@ -12,7 +12,7 @@ WHERE c.code = 'AF'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'en'
   );
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '941f0439-7b87-5c2c-850c-c65d7e1d7fc2', 'continent', c.id, 'pt-BR', 'África'
+SELECT '309098a9-db7b-516d-8f49-80998e2f9efb', 'continent', c.id, 'pt-BR', 'África'
 FROM geography.continents c
 WHERE c.code = 'AF'
   AND NOT EXISTS (
@@ -20,15 +20,7 @@ WHERE c.code = 'AF'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'pt-BR'
   );
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '5ee809a5-96aa-5748-80f6-e6c72460ea5a', 'continent', c.id, 'pt-PT', 'África'
-FROM geography.continents c
-WHERE c.code = 'AF'
-  AND NOT EXISTS (
-    SELECT 1 FROM geography.geographic_translations t
-    WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'pt-PT'
-  );
-INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT 'b7a07c9b-00f2-51b8-a826-936a59f5fe3a', 'continent', c.id, 'es', 'Africa'
+SELECT '228c3436-b7aa-5cfc-9063-61a12ac9ac84', 'continent', c.id, 'es', 'Africa'
 FROM geography.continents c
 WHERE c.code = 'AF'
   AND NOT EXISTS (
@@ -36,10 +28,10 @@ WHERE c.code = 'AF'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'es'
   );
 INSERT INTO geography.continents (id, name, code)
-SELECT 'e955aaa6-591e-5b27-8260-3f1dae29a227', 'Asia', 'AS'
+SELECT '1f2d2f56-e5e5-508e-ba01-21671958ff72', 'Asia', 'AS'
 WHERE NOT EXISTS (SELECT 1 FROM geography.continents WHERE code = 'AS');
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '7e470870-d632-599e-a5f7-b85df2ebb382', 'continent', c.id, 'en', 'Asia'
+SELECT 'a58695b8-20e7-5998-839d-cc8b361b6efb', 'continent', c.id, 'en', 'Asia'
 FROM geography.continents c
 WHERE c.code = 'AS'
   AND NOT EXISTS (
@@ -47,7 +39,7 @@ WHERE c.code = 'AS'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'en'
   );
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '01ed4029-aa8b-5e36-b9c4-914808b93f7e', 'continent', c.id, 'pt-BR', 'Ásia'
+SELECT '70388c10-6e33-5e44-a06c-f9d1d625f1d8', 'continent', c.id, 'pt-BR', 'Ásia'
 FROM geography.continents c
 WHERE c.code = 'AS'
   AND NOT EXISTS (
@@ -55,15 +47,7 @@ WHERE c.code = 'AS'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'pt-BR'
   );
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT 'f09a0cce-d983-547e-8934-9a1736989cec', 'continent', c.id, 'pt-PT', 'Ásia'
-FROM geography.continents c
-WHERE c.code = 'AS'
-  AND NOT EXISTS (
-    SELECT 1 FROM geography.geographic_translations t
-    WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'pt-PT'
-  );
-INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '87c43f01-4254-53c2-92bf-f3c611b53f88', 'continent', c.id, 'es', 'Asia'
+SELECT 'a7e23ec2-1733-5edd-a32e-870445e0babf', 'continent', c.id, 'es', 'Asia'
 FROM geography.continents c
 WHERE c.code = 'AS'
   AND NOT EXISTS (
@@ -71,10 +55,10 @@ WHERE c.code = 'AS'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'es'
   );
 INSERT INTO geography.continents (id, name, code)
-SELECT '0c8c70b3-b4a1-5c9a-becb-dbf57b9c94e0', 'Europe', 'EU'
+SELECT 'a491a073-0bb8-53ea-9618-ed28f23fa0ba', 'Europe', 'EU'
 WHERE NOT EXISTS (SELECT 1 FROM geography.continents WHERE code = 'EU');
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '7cf5eb5a-8b24-5a6a-86d3-8a8b35ba647b', 'continent', c.id, 'en', 'Europe'
+SELECT '46553c04-7c35-5d0f-8573-33c8daab7ed9', 'continent', c.id, 'en', 'Europe'
 FROM geography.continents c
 WHERE c.code = 'EU'
   AND NOT EXISTS (
@@ -82,7 +66,7 @@ WHERE c.code = 'EU'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'en'
   );
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '6224385e-8077-52ab-8207-b63f61deb97f', 'continent', c.id, 'pt-BR', 'Europa'
+SELECT '1e6a09ec-f6e8-560c-8e33-0eedc05543d2', 'continent', c.id, 'pt-BR', 'Europa'
 FROM geography.continents c
 WHERE c.code = 'EU'
   AND NOT EXISTS (
@@ -90,15 +74,7 @@ WHERE c.code = 'EU'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'pt-BR'
   );
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '08984ed7-dc6d-552f-a531-1f1850a5caa1', 'continent', c.id, 'pt-PT', 'Europa'
-FROM geography.continents c
-WHERE c.code = 'EU'
-  AND NOT EXISTS (
-    SELECT 1 FROM geography.geographic_translations t
-    WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'pt-PT'
-  );
-INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '1a7efe75-d2cf-5d5c-956a-c15cb7601a26', 'continent', c.id, 'es', 'Europe'
+SELECT '0c85de55-ae10-502c-8585-11e7ac82a545', 'continent', c.id, 'es', 'Europe'
 FROM geography.continents c
 WHERE c.code = 'EU'
   AND NOT EXISTS (
@@ -106,10 +82,10 @@ WHERE c.code = 'EU'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'es'
   );
 INSERT INTO geography.continents (id, name, code)
-SELECT 'da1153b6-e2ae-5553-8fbd-dd403fdb809b', 'North America', 'NA'
+SELECT '4eac62f5-0b04-5556-93d1-469a9612833e', 'North America', 'NA'
 WHERE NOT EXISTS (SELECT 1 FROM geography.continents WHERE code = 'NA');
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT 'bf851286-3204-5d00-8f31-ffff7aa0722c', 'continent', c.id, 'en', 'North America'
+SELECT '74aa78fc-375e-5fed-b9f7-1719eae00a33', 'continent', c.id, 'en', 'North America'
 FROM geography.continents c
 WHERE c.code = 'NA'
   AND NOT EXISTS (
@@ -117,7 +93,7 @@ WHERE c.code = 'NA'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'en'
   );
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT 'dc29567c-6fbf-5a1b-9872-c448bcf27eae', 'continent', c.id, 'pt-BR', 'América do Norte'
+SELECT 'a7352118-8de6-543f-bdb5-55b43d72f5ff', 'continent', c.id, 'pt-BR', 'América do Norte'
 FROM geography.continents c
 WHERE c.code = 'NA'
   AND NOT EXISTS (
@@ -125,15 +101,7 @@ WHERE c.code = 'NA'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'pt-BR'
   );
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT 'e3cbffa1-9b7b-5b56-9269-a634c793826e', 'continent', c.id, 'pt-PT', 'América do Norte'
-FROM geography.continents c
-WHERE c.code = 'NA'
-  AND NOT EXISTS (
-    SELECT 1 FROM geography.geographic_translations t
-    WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'pt-PT'
-  );
-INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT 'd0c0a5f7-d15e-517e-b53e-662efc565ce5', 'continent', c.id, 'es', 'América del Norte'
+SELECT '641959a7-a9d8-583b-bfeb-9232399fdb09', 'continent', c.id, 'es', 'América del Norte'
 FROM geography.continents c
 WHERE c.code = 'NA'
   AND NOT EXISTS (
@@ -141,10 +109,10 @@ WHERE c.code = 'NA'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'es'
   );
 INSERT INTO geography.continents (id, name, code)
-SELECT '74c75481-75b0-5eb6-9b4e-e1652237cfa2', 'South America', 'SA'
+SELECT '2a001ad0-2ca0-5e09-a382-179159231ca2', 'South America', 'SA'
 WHERE NOT EXISTS (SELECT 1 FROM geography.continents WHERE code = 'SA');
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT 'c5aec6ae-e4d2-5ba7-a25f-3f1577f73189', 'continent', c.id, 'en', 'South America'
+SELECT 'd075770e-77cc-5f86-a134-3c8560037a22', 'continent', c.id, 'en', 'South America'
 FROM geography.continents c
 WHERE c.code = 'SA'
   AND NOT EXISTS (
@@ -152,7 +120,7 @@ WHERE c.code = 'SA'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'en'
   );
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '36b32d79-3997-5be2-9388-7f722e00cc4c', 'continent', c.id, 'pt-BR', 'América do Sul'
+SELECT '79b64289-c6ce-5467-a576-e7c8be125fbd', 'continent', c.id, 'pt-BR', 'América do Sul'
 FROM geography.continents c
 WHERE c.code = 'SA'
   AND NOT EXISTS (
@@ -160,15 +128,7 @@ WHERE c.code = 'SA'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'pt-BR'
   );
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT 'dc9e27da-106c-5867-a9cb-876d5fa8f8cc', 'continent', c.id, 'pt-PT', 'América do Sul'
-FROM geography.continents c
-WHERE c.code = 'SA'
-  AND NOT EXISTS (
-    SELECT 1 FROM geography.geographic_translations t
-    WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'pt-PT'
-  );
-INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '9ba88a1e-002c-5af5-a6d3-b85a78fdf956', 'continent', c.id, 'es', 'América del Sur'
+SELECT '7ff51e03-ed5d-55cf-bac9-fe15f7a88e67', 'continent', c.id, 'es', 'América del Sur'
 FROM geography.continents c
 WHERE c.code = 'SA'
   AND NOT EXISTS (
@@ -176,10 +136,10 @@ WHERE c.code = 'SA'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'es'
   );
 INSERT INTO geography.continents (id, name, code)
-SELECT 'f3866685-2d3b-5360-8d39-23014c384de7', 'Oceania', 'OC'
+SELECT '3bdbd87d-c296-5c54-8ed2-19d282f09a29', 'Oceania', 'OC'
 WHERE NOT EXISTS (SELECT 1 FROM geography.continents WHERE code = 'OC');
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT 'f498f6f6-d459-5704-9718-c6d629710a03', 'continent', c.id, 'en', 'Oceania'
+SELECT '670bdd9b-ad92-5f2c-8c88-be5b42a6febb', 'continent', c.id, 'en', 'Oceania'
 FROM geography.continents c
 WHERE c.code = 'OC'
   AND NOT EXISTS (
@@ -187,7 +147,7 @@ WHERE c.code = 'OC'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'en'
   );
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT 'acc3b879-1bc1-50f2-b5b1-110654951fb8', 'continent', c.id, 'pt-BR', 'Oceania'
+SELECT '180eae7c-30e5-5898-a8ae-62ae2db6fe68', 'continent', c.id, 'pt-BR', 'Oceania'
 FROM geography.continents c
 WHERE c.code = 'OC'
   AND NOT EXISTS (
@@ -195,15 +155,7 @@ WHERE c.code = 'OC'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'pt-BR'
   );
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '6bfca61f-3353-545d-ac5b-bc1ab3f27ab3', 'continent', c.id, 'pt-PT', 'Oceânia'
-FROM geography.continents c
-WHERE c.code = 'OC'
-  AND NOT EXISTS (
-    SELECT 1 FROM geography.geographic_translations t
-    WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'pt-PT'
-  );
-INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '14715739-06d9-5682-858f-d1cfb4a40ff9', 'continent', c.id, 'es', 'Oceanía'
+SELECT '495d86be-0365-5a22-95c5-e53871b7c97d', 'continent', c.id, 'es', 'Oceanía'
 FROM geography.continents c
 WHERE c.code = 'OC'
   AND NOT EXISTS (
@@ -211,10 +163,10 @@ WHERE c.code = 'OC'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'es'
   );
 INSERT INTO geography.continents (id, name, code)
-SELECT '7dde638a-78ea-54e8-8fc0-0553ca872d3a', 'Antarctica', 'AN'
+SELECT 'f98a7a22-ac91-5971-8b6a-3cb052b30aaf', 'Antarctica', 'AN'
 WHERE NOT EXISTS (SELECT 1 FROM geography.continents WHERE code = 'AN');
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT 'd03f5d2b-3b24-5f4d-82f8-9bda5df21042', 'continent', c.id, 'en', 'Antarctica'
+SELECT 'b4d74364-27b7-52e7-88c0-b27d30585e4b', 'continent', c.id, 'en', 'Antarctica'
 FROM geography.continents c
 WHERE c.code = 'AN'
   AND NOT EXISTS (
@@ -222,7 +174,7 @@ WHERE c.code = 'AN'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'en'
   );
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '1556a26d-0149-5956-ba95-a9c40cea4311', 'continent', c.id, 'pt-BR', 'Antártida'
+SELECT '0990ab00-3a05-530e-8777-024077da5500', 'continent', c.id, 'pt-BR', 'Antártida'
 FROM geography.continents c
 WHERE c.code = 'AN'
   AND NOT EXISTS (
@@ -230,15 +182,7 @@ WHERE c.code = 'AN'
     WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'pt-BR'
   );
 INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '9597e3ee-8ebd-5b74-9393-3a1c7b8c0007', 'continent', c.id, 'pt-PT', 'Antártida'
-FROM geography.continents c
-WHERE c.code = 'AN'
-  AND NOT EXISTS (
-    SELECT 1 FROM geography.geographic_translations t
-    WHERE t.entity_type = 'continent' AND t.entity_id = c.id AND t.locale = 'pt-PT'
-  );
-INSERT INTO geography.geographic_translations (id, entity_type, entity_id, locale, translated_name)
-SELECT '10d71746-198d-5039-ad4d-7ce5f508effb', 'continent', c.id, 'es', 'Antártida'
+SELECT 'c7f8640e-7a50-5922-8e80-ff79421f9f7e', 'continent', c.id, 'es', 'Antártida'
 FROM geography.continents c
 WHERE c.code = 'AN'
   AND NOT EXISTS (

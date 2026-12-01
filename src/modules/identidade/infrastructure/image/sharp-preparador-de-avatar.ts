@@ -7,7 +7,7 @@ const LADO = 256;
 @Injectable()
 export class SharpPreparadorDeAvatar implements PreparadorDeAvatar {
   async preparar(bytes: Buffer, mime: string): Promise<{ bytes: Buffer; mime: string }> {
-    const formato = mime === 'image/png' ? 'png' : mime === 'image/jpeg' || mime === 'image/jpg' ? 'jpeg' : null;
+    const formato = await resolverFormato(bytes, mime);
     if (!formato) {
       throw new Error('mime');
     }
@@ -21,12 +21,32 @@ export class SharpPreparadorDeAvatar implements PreparadorDeAvatar {
     const lado = Math.min(meta.width, meta.height);
     const left = Math.floor((meta.width - lado) / 2);
     const top = Math.floor((meta.height - lado) / 2);
+    // WebP (e similares) saem como JPEG; PNG/JPEG preservam o formato.
+    const saidaFormato = formato === 'png' ? 'png' : 'jpeg';
     const saida = await sharp(rotacionada)
       .extract({ left, top, width: lado, height: lado })
       .resize(LADO, LADO)
-      .toFormat(formato)
+      .toFormat(saidaFormato)
       .toBuffer();
 
-    return { bytes: saida, mime: formato === 'png' ? 'image/png' : 'image/jpeg' };
+    return { bytes: saida, mime: saidaFormato === 'png' ? 'image/png' : 'image/jpeg' };
   }
+}
+
+async function resolverFormato(bytes: Buffer, mime: string): Promise<'jpeg' | 'png' | 'webp' | null> {
+  const m = (mime || '').toLowerCase().trim();
+  if (m === 'image/png') return 'png';
+  if (m === 'image/jpeg' || m === 'image/jpg') return 'jpeg';
+  if (m === 'image/webp') return 'webp';
+
+  // Flutter web / alguns pickers mandam application/octet-stream — sniff pelo buffer.
+  try {
+    const meta = await sharp(bytes, { failOn: 'none' }).metadata();
+    if (meta.format === 'png') return 'png';
+    if (meta.format === 'jpeg') return 'jpeg';
+    if (meta.format === 'webp') return 'webp';
+  } catch {
+    return null;
+  }
+  return null;
 }

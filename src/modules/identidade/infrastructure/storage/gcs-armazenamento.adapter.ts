@@ -32,7 +32,12 @@ export class GcsArmazenamento implements ArmazenamentoDeArquivo {
     if (!bucket) {
       throw new Error('GCS_BUCKET / GCS_BUCKET_PLACES vazio');
     }
-    this.cliente ??= new Storage();
+    if (!this.cliente) {
+      const opts: { projectId?: string; keyFilename?: string } = {};
+      if (this.config.projectId) opts.projectId = this.config.projectId;
+      if (this.config.keyFile) opts.keyFilename = this.config.keyFile;
+      this.cliente = new Storage(opts);
+    }
     return this.cliente.bucket(bucket).file(chave);
   }
 }

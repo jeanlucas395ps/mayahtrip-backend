@@ -16,6 +16,10 @@ export class ComprasUseCase {
     return this.compras.listar(userId, viagemId);
   }
 
+  listarComoAdmin(viagemId: string): Promise<ListaDeCompras | 'ausente'> {
+    return this.compras.listarComoAdmin(viagemId);
+  }
+
   criar(userId: string, viagemId: string, item: CompraNova): Promise<ListaDeCompras | FalhaCompra> {
     return this.compras.criar(userId, viagemId, item);
   }

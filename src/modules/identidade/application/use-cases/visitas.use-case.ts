@@ -47,6 +47,8 @@ export class VisitasUseCase {
   constructor(@Inject(VISITA_REPOSITORIO) private readonly visitas: VisitaRepositorio) {}
 
   async ver(userId: string, locale: string): Promise<MapaVisivel> {
+    // Viagens que envelheceram para "encerrada" sem um PATCH não tinham entrado no mapa.
+    await this.sincronizarViagensEncerradas(userId);
     const paises = await this.visitas.listarPaises(userId, locale);
     const cidades = await this.visitas.listarCidades(userId, locale);
     const planejados = await this.visitas.contarPlanejados(userId);
@@ -60,9 +62,25 @@ export class VisitasUseCase {
     };
   }
 
-  async marcarPais(userId: string, paisId: string, quando: string | undefined): Promise<void> {
-    if (!(await this.visitas.paisExiste(paisId))) throw new VisitaAusenteError();
+  async marcarPais(userId: string, paisIdOuIso2: string, quando: string | undefined): Promise<void> {
+    const paisId = await this.resolverPaisId(paisIdOuIso2);
+    if (!paisId) throw new VisitaAusenteError();
     await this.visitas.marcarPais(paisId, { userId, origem: 'manual', viagemId: null, quando: dataDeVisita(quando) });
+  }
+
+  async sincronizarViagensEncerradas(userId: string): Promise<void> {
+    const ids = await this.visitas.viagensEncerradasDoUsuario(userId);
+    for (const tripId of ids) {
+      await this.registrarDaViagem(tripId);
+    }
+  }
+
+  private async resolverPaisId(valor: string): Promise<string | null> {
+    const bruto = valor.trim();
+    if (uuid(bruto)) {
+      return (await this.visitas.paisExiste(bruto)) ? bruto : null;
+    }
+    return this.visitas.paisIdPorIso2(bruto);
   }
 
   async marcarCidade(userId: string, cidadeId: string, quando: string | undefined): Promise<void> {

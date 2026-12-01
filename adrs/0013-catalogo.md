@@ -13,7 +13,7 @@ O plano pede a busca e a página do lugar sobre `catalog.places`, as traduções
 2. A busca casa o nome do lugar, a tradução desse nome, o nome da cidade, a tradução da cidade e o nome exibido da categoria. Sem texto, a lista vem vazia. O máximo é 20, em ordem de nome e id. Isso não é a ordenação de produto, que continua aberta.
 3. O nome e a descrição exibidos são a tradução do idioma pedido. Sem tradução, valem as colunas do lugar. A categoria usa a tradução do idioma; sem ela, o slug.
 4. Só entra lugar `active`. Arquivado some da busca e a página responde 404.
-5. Idioma ausente ou fora dos quatro volta para `pt-BR`.
+5. Idioma ausente ou fora dos três volta para `pt-BR`.
 6. Bairro, horário, preço, duração, mídia, nota, dica, salvar e inserir no roteiro não entram nesta leitura.
 
 ## Consequências

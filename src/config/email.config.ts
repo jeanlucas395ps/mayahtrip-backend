@@ -10,10 +10,8 @@ export interface EmailConfig {
 }
 
 /**
- * Fornecedor fixado em ARCHITECTURE.md: SMTP Hostinger.
- *
- * Aceita `SMTP_*` (preferido) e faz fallback para `MAIL_*` (mesmo
- * conjunto que o .env.example documenta para Hostinger).
+ * SMTP via `SMTP_*` (preferido) com fallback `MAIL_*`.
+ * Local/HML de testes: Gmail (`smtp.gmail.com:587`). Prod: Hostinger/Resend.
  */
 /** Remove aspas que o `.env` às vezes inclui no valor (`'senha'` → `senha`). */
 function semAspas(valor: string): string {
@@ -25,8 +23,8 @@ function semAspas(valor: string): string {
 }
 
 export const emailConfig = registerAs('email', (): EmailConfig => {
-  const host = process.env.SMTP_HOST || process.env.MAIL_HOST || 'smtp.hostinger.com';
-  const port = Number(process.env.SMTP_PORT || process.env.MAIL_PORT || 465);
+  const host = process.env.SMTP_HOST || process.env.MAIL_HOST || 'smtp.gmail.com';
+  const port = Number(process.env.SMTP_PORT || process.env.MAIL_PORT || 587);
   const user = semAspas(process.env.SMTP_USER || process.env.MAIL_USERNAME || '');
   const password = semAspas(process.env.SMTP_PASSWORD || process.env.MAIL_PASSWORD || '');
 

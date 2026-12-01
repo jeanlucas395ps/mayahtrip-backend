@@ -88,6 +88,7 @@ async function emitir(
     nome: conta.nome,
     codigo: codigo.valor,
     idioma: new Idioma(idiomaTexto),
+    proposito: 'recuperacao',
   });
   return { tipo: 'enviado', codigoDev: envio.codigoDev };
 }

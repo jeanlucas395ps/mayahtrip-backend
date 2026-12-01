@@ -105,7 +105,7 @@ describe('Catálogo no painel (e2e, Postgres real)', () => {
         ...corpo(`dup-${marca}`, cidadeId, categoria.body.id),
         slug: `dup-${marca}`,
         name: `Duplicata ${marca}`,
-        translations: [{ locale: 'pt-PT', name: `Duplicado ${marca}`, description: null }],
+        translations: [{ locale: 'es', name: `Duplicado ${marca}`, description: null }],
         addresses: [{ line1: null, neighborhood: `Monti ${marca}`, postalCode: null, cityId: cidadeId }],
         externalReferences: [],
       });
@@ -117,7 +117,7 @@ describe('Catálogo no painel (e2e, Postgres real)', () => {
     const unido = await request(app.getHttpServer()).post(`/v1/admin/places/${lugarId}/merge`).set(auth).send({ origemId: duplicata.body.id });
     expect(unido.status).toBe(201);
     expect(unido.body.addresses.map((item: { neighborhood: string }) => item.neighborhood).sort()).toEqual([`Monti ${marca}`, `Trastevere ${marca}`]);
-    expect(unido.body.translations).toEqual(expect.arrayContaining([expect.objectContaining({ locale: 'pt-PT', name: `Duplicado ${marca}` })]));
+    expect(unido.body.translations).toEqual(expect.arrayContaining([expect.objectContaining({ locale: 'es', name: `Duplicado ${marca}` })]));
     expect(unido.body.totalReviews).toBe(1);
     expect(unido.body.averageRating).toBe(5);
     expect((await request(app.getHttpServer()).get(`/v1/catalog/places/${duplicata.body.id}`).set({ Authorization: `Bearer ${viajante}` })).status).toBe(404);
@@ -153,7 +153,7 @@ describe('Catálogo no painel (e2e, Postgres real)', () => {
     expect(preco[0]?.currency.trim()).toBe('BRL');
     expect(Number(visita[0]?.recommended_duration_minutes)).toBe(90);
     expect(referencia[0]?.external_id).toBe(`ext-${marca}`);
-    expect(traducao.map((item) => item.locale).sort()).toEqual(['en', 'pt-PT']);
+    expect(traducao.map((item) => item.locale).sort()).toEqual(['en', 'es']);
     expect(vinculo[0]?.category_id).toBe(categoria.body.id);
     expect(nomeCategoria[0]?.name).toBe(`Eat ${marca}`);
     expect(Number(resumo[0]?.total_reviews)).toBe(1);

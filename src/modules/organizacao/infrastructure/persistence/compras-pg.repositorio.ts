@@ -26,6 +26,12 @@ export class ComprasPgRepositorio implements ComprasRepositorio {
     return this.montar(viagemId);
   }
 
+  async listarComoAdmin(viagemId: string): Promise<ListaDeCompras | 'ausente'> {
+    const viagens = await this.dados.query<{ id: string }[]>(`SELECT id FROM travel.trips WHERE id = $1 AND deleted_at IS NULL`, [viagemId]);
+    if (viagens.length === 0) return 'ausente';
+    return this.montar(viagemId);
+  }
+
   async criar(userId: string, viagemId: string, item: CompraNova): Promise<ListaDeCompras | FalhaCompra> {
     const acesso = await this.acesso(userId, viagemId);
     if (acesso !== 'ok') return acesso;

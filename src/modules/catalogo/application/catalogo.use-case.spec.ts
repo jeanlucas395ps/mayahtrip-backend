@@ -1,0 +1,252 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { idEstavelOsm } from '../domain/categoria-lugar';
+import { CatalogoUseCase, LugarAusenteError, MidiaAusenteError } from './catalogo.use-case';
+
+const ID = '11111111-1111-4111-8111-111111111111';
+const MIDIA = '22222222-2222-4222-8222-222222222222';
+
+const pagina = (items: unknown[] = [], total = items.length) => ({ items, total, page: 1, pageSize: 50 });
+const hit = (extra: Record<string, unknown> = {}) => ({ placeId: 'g1', name: 'Praça', lat: -23.55, lng: -46.63, types: ['park'], address: 'Rua X', rating: 4.5, userRatingsTotal: 9, photoReference: 'ph', ...extra });
+const osm = (extra: Record<string, unknown> = {}) => ({ osmType: 'node', osmId: '1', name: 'Bar do Zé', lat: -23.56, lng: -46.64, classe: 'amenity', tipo: 'bar', cityName: 'SP', countryCode: 'BR', neighborhood: 'Centro', line1: 'Rua Y', displayName: 'Bar do Zé, SP', ...extra });
+
+describe('CatalogoUseCase', () => {
+  const catalogo = {
+    buscar: vi.fn(),
+    lugar: vi.fn(),
+    chaveDeMidia: vi.fn(),
+    urlExternaDeMidia: vi.fn(),
+    idsPorOsm: vi.fn(),
+    enfileirarUpsertOsm: vi.fn(),
+    upsertDeOsm: vi.fn(),
+  };
+  const arquivos = { ler: vi.fn() };
+  const google = { nearby: vi.fn(), textSearch: vi.fn(), detalhes: vi.fn(), foto: vi.fn(), urlFotoSeOk: vi.fn() };
+  const osmCliente = { buscar: vi.fn() };
+  const cache = { ler: vi.fn(), gravar: vi.fn(), lerPendente: vi.fn(), gravarPendente: vi.fn(), apagarPendente: vi.fn() };
+  const unsplash = { fotoExata: vi.fn() };
+  const dados = { query: vi.fn() };
+  let uc: CatalogoUseCase;
+
+  beforeEach(() => {
+    for (const grupo of [catalogo, arquivos, google, osmCliente, cache, unsplash, dados]) for (const m of Object.values(grupo)) m.mockReset();
+    cache.ler.mockResolvedValue(null);
+    catalogo.idsPorOsm.mockResolvedValue(new Map());
+    catalogo.buscar.mockResolvedValue(pagina());
+    dados.query.mockResolvedValue([]);
+    uc = new CatalogoUseCase(catalogo as never, arquivos as never, google as never, osmCliente as never, cache as never, unsplash as never, { topicPlaceUpsert: 'topico' } as never, dados as never);
+  });
+
+  describe('buscar', () => {
+    it('devolve o cache quando existe', async () => {
+      cache.ler.mockResolvedValueOnce(pagina([{ id: 'c' }]));
+      expect(await uc.buscar('x', 'en', 1, 10)).toEqual(pagina([{ id: 'c' }]));
+      expect(google.nearby).not.toHaveBeenCalled();
+    });
+
+    it('sem texto usa nearby, normaliza parâmetros e converte os hits do Google', async () => {
+      google.nearby.mockResolvedValue({ items: [hit(), hit({ placeId: 'g2', photoReference: null, rating: null, userRatingsTotal: null, address: null })], total: 2, temMais: false });
+      catalogo.enfileirarUpsertOsm.mockRejectedValueOnce(new Error('outbox'));
+      const r = await uc.buscar(undefined, 'xx', 'abc', '999', 'zz', 'yy');
+      expect(google.nearby).toHaveBeenCalledWith(expect.objectContaining({ lat: -23.5505, idioma: 'pt-BR', page: 1, pageSize: 50 }));
+      expect(r.items).toHaveLength(2);
+      expect(r.items[0]).toMatchObject({ slug: 'gplace-g1', source: 'google_places', mediaCount: 1, totalReviews: 9, categorySlug: 'parque-e-natureza' });
+      expect(r.items[1]).toMatchObject({ mediaCount: 0, totalReviews: 0, averageRating: null });
+      expect(cache.gravarPendente).toHaveBeenCalledTimes(2);
+      expect(cache.gravar).toHaveBeenCalledOnce();
+      catalogo.enfileirarUpsertOsm.mockRejectedValueOnce('texto');
+      await uc.buscar(undefined, 'en', 1, 5, 10, 20);
+    });
+
+    it('com texto usa text search e registra o sinal do usuário (só na página 1)', async () => {
+      google.textSearch.mockResolvedValue({ items: [hit()], total: 1, temMais: false });
+      await uc.buscar('  pizza  ', 'es', 1, 10, 1, 2, 'u1');
+      expect(google.textSearch).toHaveBeenCalledWith(expect.objectContaining({ query: 'pizza', idioma: 'es', lat: 1, lng: 2 }));
+      await vi.waitFor(() => expect(dados.query).toHaveBeenCalledOnce());
+      dados.query.mockClear();
+      await uc.buscar('pizza', 'es', 2, 10, 1, 2, 'u1');
+      await uc.buscar('p', 'es', 1, 10, 1, 2, 'u1');
+      expect(dados.query).not.toHaveBeenCalled();
+    });
+
+    it('ignora falha ao gravar o sinal de busca', async () => {
+      google.textSearch.mockResolvedValue({ items: [hit()], total: 1, temMais: false });
+      dados.query.mockRejectedValueOnce(new Error('db'));
+      await uc.buscar('pizza', 'pt-BR', 1, 10, 1, 2, 'u1');
+      dados.query.mockRejectedValueOnce('texto');
+      await uc.buscar('pizza2', 'pt-BR', 1, 10, 1, 2, 'u1');
+      await vi.waitFor(() => expect(dados.query).toHaveBeenCalledTimes(2));
+    });
+
+    it('sem resultado do Google e sem texto cai na base local e cacheia', async () => {
+      google.nearby.mockResolvedValue({ items: [], total: 0, temMais: false });
+      catalogo.buscar.mockResolvedValue(pagina([{ id: 'l' }]));
+      expect(await uc.buscar('', 'pt-BR', 1, 10)).toEqual(pagina([{ id: 'l' }]));
+      expect(cache.gravar).toHaveBeenCalledOnce();
+    });
+
+    it('com texto sem resultado do Google mescla a base local com o OSM', async () => {
+      google.textSearch.mockResolvedValue({ items: [], total: 0, temMais: false });
+      const local = { ...pagina([{ id: 'local-1', distanceKm: 50 }], 1), pageSize: 10 };
+      catalogo.buscar.mockResolvedValue(local);
+      osmCliente.buscar.mockResolvedValue([
+        osm({ osmId: '1' }),
+        osm({ osmId: '2' }),
+        osm({ osmId: '3', cityName: undefined, countryCode: undefined, neighborhood: undefined, line1: undefined, displayName: undefined }),
+        osm({ osmId: '2' }),
+      ]);
+      catalogo.idsPorOsm.mockResolvedValue(new Map([['node/2', 'local-1'], ['node/1', 'existente-1']]));
+      catalogo.enfileirarUpsertOsm.mockRejectedValueOnce(new Error('x')).mockRejectedValueOnce('y');
+      const r = await uc.buscar('bar', 'pt-BR', 1, 10);
+      const ids = r.items.map((i) => i.id);
+      expect(ids).toContain('local-1');
+      expect(ids).toContain('existente-1');
+      expect(ids).toContain(idEstavelOsm('node', '3'));
+      expect(r.total).toBe(3);
+      expect(r.items.find((i) => i.id === 'existente-1')).toMatchObject({ skeleton: true, source: 'osm' });
+    });
+
+    it('sem hits do OSM devolve só o local; páginas seguintes vão direto à base local', async () => {
+      google.textSearch.mockResolvedValue({ items: [], total: 0, temMais: false });
+      catalogo.buscar.mockResolvedValue(pagina([{ id: 'l' }]));
+      osmCliente.buscar.mockResolvedValue([]);
+      expect(await uc.buscar('bar', 'pt-BR', 1, 10)).toEqual(pagina([{ id: 'l' }]));
+      await uc.buscar('bar', 'pt-BR', 3, 10);
+      expect(osmCliente.buscar).toHaveBeenCalledTimes(1);
+      expect(catalogo.buscar).toHaveBeenLastCalledWith(expect.objectContaining({ page: 3 }));
+    });
+  });
+
+  describe('lugar', () => {
+    it('recusa id inválido e lugar desconhecido', async () => {
+      await expect(uc.lugar('x', 'pt-BR')).rejects.toBeInstanceOf(LugarAusenteError);
+      catalogo.lugar.mockResolvedValue(null);
+      cache.lerPendente.mockResolvedValue(null);
+      await expect(uc.lugar(ID, undefined)).rejects.toThrow('ausente');
+    });
+
+    it('devolve o lugar persistido', async () => {
+      catalogo.lugar.mockResolvedValue({ id: ID });
+      expect(await uc.lugar(ID, 'en')).toMatchObject({ id: ID, communityTips: [], galleryMedia: [] });
+    });
+
+    const pendenteOsm = { placeId: ID, provider: 'osm', externalId: 'node/1', osmType: 'node', osmId: '1', name: 'Bar', lat: 1, lng: 2, categorySlug: 'bar-e-vida-noturna', cityName: 'SP', countryCode: 'BR', neighborhood: 'Centro', line1: 'Rua', displayName: 'Bar' };
+
+    it('promove o pendente (upsert síncrono) e devolve o lugar gravado', async () => {
+      catalogo.lugar.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: ID, gravado: true });
+      cache.lerPendente.mockResolvedValue(pendenteOsm);
+      expect(await uc.lugar(ID, 'pt-BR')).toMatchObject({ id: ID, gravado: true, communityTips: [] });
+      expect(cache.apagarPendente).toHaveBeenCalledWith(ID);
+    });
+
+    it('cai na ficha esqueleto OSM quando o upsert falha', async () => {
+      catalogo.lugar.mockResolvedValue(null);
+      cache.lerPendente.mockResolvedValue(pendenteOsm);
+      catalogo.upsertDeOsm.mockRejectedValueOnce(new Error('db'));
+      const ficha = await uc.lugar(ID, 'pt-BR');
+      expect(ficha).toMatchObject({ skeleton: true, source: 'osm', slug: 'osm-node-1', googlePlaceId: null });
+      expect(ficha.addresses).toHaveLength(1);
+      catalogo.upsertDeOsm.mockRejectedValueOnce('texto');
+      cache.lerPendente.mockResolvedValue({ ...pendenteOsm, line1: null, neighborhood: null });
+      expect((await uc.lugar(ID, 'pt-BR')).addresses).toEqual([]);
+    });
+
+    it('usa os detalhes do Google para pendentes do Google; sem detalhes cai no esqueleto', async () => {
+      const pendenteGoogle = { ...pendenteOsm, provider: 'google_places', externalId: 'gp1', googlePhotoReference: 'ph', rating: 4, userRatingsTotal: 3 };
+      catalogo.lugar.mockResolvedValue(null);
+      cache.lerPendente.mockResolvedValue(pendenteGoogle);
+      google.urlFotoSeOk.mockResolvedValue(null);
+      google.detalhes.mockResolvedValue({
+        placeId: 'gp1', name: 'Museu', address: 'Rua Z', lat: 1, lng: 2, rating: 5, userRatingsTotal: 10, types: ['museum'], phone: '1', website: 'w', description: 'd',
+        photos: [{ reference: 'p1' }],
+        reviews: [{ authorName: 'A', text: 'ótimo' }, { authorName: 'B', text: '  ' }, { authorName: 'C', text: null }],
+      });
+      const ficha = await uc.lugar(ID, 'pt-BR');
+      expect(ficha).toMatchObject({ source: 'google_places', name: 'Museu', categorySlug: 'museu-e-arte', googlePhotoReference: 'p1' });
+      expect(ficha.communityTips).toHaveLength(1);
+      expect(ficha.addresses).toHaveLength(1);
+
+      google.detalhes.mockResolvedValue({ placeId: 'gp2', name: 'Sem nada', lat: 1, lng: 2, types: [], photos: [], photoReference: 'ref' });
+      const minima = await uc.lugar(ID, 'pt-BR');
+      expect(minima).toMatchObject({ mediaCount: 0, googlePhotoReference: 'ref', addresses: [], communityTips: [], averageRating: null });
+
+      google.detalhes.mockResolvedValue(null);
+      expect(await uc.lugar(ID, 'pt-BR')).toMatchObject({ source: 'google_places', skeleton: false, googlePlaceId: 'gp1' });
+    });
+  });
+
+  describe('midia e capa', () => {
+    it('midia valida ids, chave e arquivo', async () => {
+      await expect(uc.midia('x', MIDIA)).rejects.toBeInstanceOf(MidiaAusenteError);
+      await expect(uc.midia(ID, 'x')).rejects.toBeInstanceOf(MidiaAusenteError);
+      catalogo.chaveDeMidia.mockResolvedValueOnce(null);
+      catalogo.urlExternaDeMidia.mockResolvedValueOnce(null);
+      await expect(uc.midia(ID, MIDIA)).rejects.toBeInstanceOf(MidiaAusenteError);
+      catalogo.chaveDeMidia.mockResolvedValue('k');
+      arquivos.ler.mockResolvedValueOnce(null);
+      catalogo.urlExternaDeMidia.mockResolvedValueOnce(null);
+      await expect(uc.midia(ID, MIDIA)).rejects.toBeInstanceOf(MidiaAusenteError);
+      arquivos.ler.mockResolvedValueOnce({ bytes: Buffer.from('x'), mime: 'image/png' });
+      expect(await uc.midia(ID, MIDIA)).toMatchObject({ mime: 'image/png' });
+    });
+
+    it('capa recusa id inválido', async () => {
+      await expect(uc.capa('x', undefined)).rejects.toBeInstanceOf(MidiaAusenteError);
+    });
+
+    it('capa usa a mídia local do lugar', async () => {
+      catalogo.lugar.mockResolvedValue({ id: ID, name: 'L', coverMediaId: MIDIA });
+      catalogo.chaveDeMidia.mockResolvedValue('k');
+      arquivos.ler.mockResolvedValue({ bytes: Buffer.from('x'), mime: 'image/webp' });
+      expect(await uc.capa(ID, 'pt-BR')).toMatchObject({ mime: 'image/webp' });
+      catalogo.lugar.mockResolvedValue({ id: ID, name: 'L', coverMediaId: null, media: [{ id: MIDIA }] });
+      expect(await uc.capa(ID, 'pt-BR')).toMatchObject({ mime: 'image/webp' });
+    });
+
+    it('capa cai na foto do Google usando a referência da referência externa', async () => {
+      catalogo.lugar.mockResolvedValue({
+        id: ID, name: 'L', coverMediaId: MIDIA,
+        externalReferences: [{ provider: 'google_places', externalId: 'gp', providerMetadata: { googlePhotoReference: 'refX' } }],
+      });
+      catalogo.chaveDeMidia.mockResolvedValue(null);
+      catalogo.urlExternaDeMidia.mockResolvedValue(null);
+      google.foto.mockResolvedValue({ bytes: Buffer.from('f'), mime: 'image/jpeg' });
+      expect(await uc.capa(ID, 'pt-BR')).toMatchObject({ mime: 'image/jpeg' });
+      expect(google.foto).toHaveBeenCalledWith('refX', 800);
+    });
+
+    it('capa busca detalhes do Google, depois Unsplash, depois 404', async () => {
+      catalogo.lugar.mockResolvedValue({ id: ID, name: '', googlePlaceId: 'gp' });
+      google.detalhes.mockResolvedValue({ name: 'Nome', photos: [{ reference: 'r1' }] });
+      google.foto.mockResolvedValueOnce(null);
+      unsplash.fotoExata.mockResolvedValueOnce({ bytes: Buffer.from('u'), mime: 'image/jpeg' });
+      expect(await uc.capa(ID, 'pt-BR')).toMatchObject({ mime: 'image/jpeg' });
+      expect(unsplash.fotoExata).toHaveBeenCalledWith('Nome');
+
+      google.detalhes.mockResolvedValue({ name: 'Nome', photos: [], photoReference: null });
+      google.foto.mockResolvedValue(null);
+      unsplash.fotoExata.mockResolvedValue(null);
+      await expect(uc.capa(ID, 'pt-BR')).rejects.toBeInstanceOf(MidiaAusenteError);
+      google.detalhes.mockResolvedValue(null);
+      await expect(uc.capa(ID, 'pt-BR')).rejects.toBeInstanceOf(MidiaAusenteError);
+    });
+
+    it('capa usa o pendente do cache quando o lugar não existe', async () => {
+      catalogo.lugar.mockResolvedValue(null);
+      cache.lerPendente.mockResolvedValue({ provider: 'google_places', externalId: 'gp', name: 'Pend', googlePhotoReference: 'pr' });
+      google.foto.mockResolvedValue({ bytes: Buffer.from('f'), mime: 'image/jpeg' });
+      expect(await uc.capa(ID, 'pt-BR')).toMatchObject({ mime: 'image/jpeg' });
+      expect(google.foto).toHaveBeenCalledWith('pr', 800);
+
+      cache.lerPendente.mockResolvedValue({ provider: 'google_places', externalId: 'gp', name: 'Pend' });
+      google.detalhes.mockResolvedValue(null);
+      google.foto.mockResolvedValue(null);
+      unsplash.fotoExata.mockResolvedValue(null);
+      await expect(uc.capa(ID, 'pt-BR')).rejects.toBeInstanceOf(MidiaAusenteError);
+
+      cache.lerPendente.mockResolvedValue({ provider: 'osm', name: 'Osm' });
+      await expect(uc.capa(ID, 'pt-BR')).rejects.toBeInstanceOf(MidiaAusenteError);
+      cache.lerPendente.mockResolvedValue(null);
+      await expect(uc.capa(ID, 'pt-BR')).rejects.toBeInstanceOf(MidiaAusenteError);
+    });
+  });
+});

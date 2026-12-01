@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { chaveCapaPadraoAleatoria } from '../../../domain/capas-padrao';
 import { Conta, OrigemConta } from '../../../domain/entities/conta.entity';
 import { ContaRepositorio } from '../../../domain/ports/conta-repositorio.port';
 import { Email } from '../../../domain/value-objects/email.vo';
@@ -70,13 +71,14 @@ export class ContaTypeOrmRepositorio implements ContaRepositorio {
         [conta.id, conta.email.valor, conta.obterHashSenhaParaPersistencia(), status, status, conta.criadaEm],
       );
       await tx.query(
-        `INSERT INTO identity.user_profiles (user_id, display_name, username)
-         VALUES ($1, $2, $3)
+        `INSERT INTO identity.user_profiles (user_id, display_name, username, cover_storage_key)
+         VALUES ($1, $2, $3, $4)
          ON CONFLICT (user_id) DO UPDATE SET
            display_name = EXCLUDED.display_name,
            username = EXCLUDED.username,
+           cover_storage_key = COALESCE(identity.user_profiles.cover_storage_key, EXCLUDED.cover_storage_key),
            updated_at = now()`,
-        [conta.id, conta.nome.slice(0, 120), username],
+        [conta.id, conta.nome.slice(0, 120), username, chaveCapaPadraoAleatoria()],
       );
       await tx.query(
         `INSERT INTO identity.user_preferences (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING`,
@@ -158,7 +160,7 @@ function hashParaGravar(valor: string): string {
   return /^[0-9a-f]{64}$/.test(valor) ? valor : hashDeCodigo(valor);
 }
 
-export function usernameDe(email: string, id: string): string {
+function usernameDe(email: string, id: string): string {
   const local = email.split('@')[0] ?? '';
   const limpo = local.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 60);
   const sufixo = id.replace(/-/g, '').slice(0, 8);

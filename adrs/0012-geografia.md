@@ -5,7 +5,7 @@
 
 ## Contexto
 
-O plano pede a leitura de continente, país, região, cidade, apelido e tradução para destino, lugar e mapa. Os idiomas são `pt-BR`, `pt-PT`, `en` e `es`. Quem edita o mapa-múndi continua aberto, então não há tela de CRUD. A busca da nova viagem lista cidades cujo nome ou país contém o texto.
+O plano pede a leitura de continente, país, região, cidade, apelido e tradução para destino, lugar e mapa. Os idiomas são `pt-BR`, `en` e `es`. Quem edita o mapa-múndi continua aberto, então não há tela de CRUD. A busca da nova viagem lista cidades cujo nome ou país contém o texto.
 
 ## Decisão
 
@@ -13,7 +13,7 @@ O plano pede a leitura de continente, país, região, cidade, apelido e traduç�
 2. A busca de destino casa nome, tradução e apelido da cidade e do país. Sem texto, a lista vem vazia. O máximo é 20.
 3. O nome exibido é a tradução do idioma pedido. Sem tradução, vale o nome gravado na tabela.
 4. A ficha da cidade traz região, país e continente. O mapa lista países e continentes com esse mesmo nome traduzido.
-5. Idioma ausente ou fora dos quatro volta para `pt-BR`.
+5. Idioma ausente ou fora dos três volta para `pt-BR`.
 
 ## Consequências
 

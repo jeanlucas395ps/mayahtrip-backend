@@ -140,6 +140,7 @@ CREATE TABLE identity.user_profiles (
   website_url text,
   bio varchar(150),
   avatar_storage_key text,
+  cover_storage_key text,
   visibility identity.profile_visibility NOT NULL DEFAULT 'public',
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
@@ -194,7 +195,7 @@ CREATE TABLE identity.user_preferences (
   timezone varchar(60),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT user_preferences_locale_check CHECK (locale IN ('pt-BR', 'pt-PT', 'en', 'es'))
+  CONSTRAINT user_preferences_locale_check CHECK (locale IN ('pt-BR', 'en', 'es'))
 );
 
 COMMENT ON TABLE identity.user_preferences IS
@@ -331,7 +332,7 @@ CREATE TABLE geography.geographic_aliases (
   entity_id uuid NOT NULL,
   alias varchar(200) NOT NULL,
   locale varchar(10),
-  CONSTRAINT geographic_aliases_locale_check CHECK (locale IS NULL OR locale IN ('pt-BR', 'pt-PT', 'en', 'es'))
+  CONSTRAINT geographic_aliases_locale_check CHECK (locale IS NULL OR locale IN ('pt-BR', 'en', 'es'))
 );
 
 CREATE TABLE geography.geographic_translations (
@@ -341,7 +342,7 @@ CREATE TABLE geography.geographic_translations (
   locale varchar(10) NOT NULL,
   translated_name varchar(200) NOT NULL,
   CONSTRAINT geographic_translations_unique UNIQUE (entity_type, entity_id, locale),
-  CONSTRAINT geographic_translations_locale_check CHECK (locale IN ('pt-BR', 'pt-PT', 'en', 'es'))
+  CONSTRAINT geographic_translations_locale_check CHECK (locale IN ('pt-BR', 'en', 'es'))
 );
 
 ALTER TABLE identity.user_profiles
@@ -370,7 +371,7 @@ CREATE TABLE catalog.place_category_translations (
   locale varchar(10) NOT NULL,
   name varchar(120) NOT NULL,
   CONSTRAINT place_category_translations_unique UNIQUE (category_id, locale),
-  CONSTRAINT place_category_translations_locale_check CHECK (locale IN ('pt-BR', 'pt-PT', 'en', 'es'))
+  CONSTRAINT place_category_translations_locale_check CHECK (locale IN ('pt-BR', 'en', 'es'))
 );
 
 CREATE TABLE catalog.places (
@@ -398,7 +399,7 @@ CREATE TABLE catalog.place_translations (
   name varchar(255),
   description text,
   CONSTRAINT place_translations_unique UNIQUE (place_id, locale),
-  CONSTRAINT place_translations_locale_check CHECK (locale IN ('pt-BR', 'pt-PT', 'en', 'es'))
+  CONSTRAINT place_translations_locale_check CHECK (locale IN ('pt-BR', 'en', 'es'))
 );
 
 CREATE TABLE catalog.place_category_relations (
@@ -406,6 +407,18 @@ CREATE TABLE catalog.place_category_relations (
   category_id uuid NOT NULL REFERENCES catalog.place_categories (id),
   PRIMARY KEY (place_id, category_id)
 );
+
+CREATE TABLE catalog.user_search_events (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES identity.users (id),
+  query varchar(80) NOT NULL,
+  lat double precision,
+  lng double precision,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX user_search_events_user_created_idx
+  ON catalog.user_search_events (user_id, created_at DESC);
 
 CREATE TABLE catalog.place_external_references (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -925,6 +938,7 @@ CREATE TABLE organization.trip_documents (
   storage_key text NOT NULL,
   mime_type varchar(100),
   file_size bigint,
+  is_shared boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now(),
   deleted_at timestamptz
 );
@@ -1180,7 +1194,7 @@ CREATE TABLE notification.notification_templates (
   body_template text,
   is_active boolean NOT NULL DEFAULT true,
   CONSTRAINT notification_templates_unique UNIQUE (event_type, locale, channel),
-  CONSTRAINT notification_templates_locale_check CHECK (locale IN ('pt-BR', 'pt-PT', 'en', 'es')),
+  CONSTRAINT notification_templates_locale_check CHECK (locale IN ('pt-BR', 'en', 'es')),
   CONSTRAINT notification_templates_channel_check CHECK (channel IN ('in_app', 'push', 'email'))
 );
 
@@ -1256,7 +1270,7 @@ CREATE TABLE subscription.plan_translations (
   name varchar(120),
   description text,
   CONSTRAINT plan_translations_unique UNIQUE (plan_id, locale),
-  CONSTRAINT plan_translations_locale_check CHECK (locale IN ('pt-BR', 'pt-PT', 'en', 'es'))
+  CONSTRAINT plan_translations_locale_check CHECK (locale IN ('pt-BR', 'en', 'es'))
 );
 
 CREATE TABLE subscription.plan_features (
@@ -1980,7 +1994,68 @@ INSERT INTO moderation.report_categories (name) VALUES
 
 INSERT INTO subscription.plans (code, name, description, is_free, is_active) VALUES
   ('free', 'Free', 'Plano inicial. Não se desativa e não se exclui.', true, true),
-  ('pro', 'PRO', 'Plano pago. Sem preço até o admin gravar. Limites da Maya ainda não têm número.', false, false);
+  ('pro', 'PRO', 'Plano pago com limites ampliados (mensal ou anual).', false, true);
+
+-- Features Free (legado PlansSeeder FREE)
+INSERT INTO subscription.plan_features (plan_id, feature_key, feature_value)
+SELECT p.id, f.key, f.val::jsonb
+FROM subscription.plans p
+CROSS JOIN (VALUES
+  ('trips_ai_created', '"1"'),
+  ('active_trips', '"1"'),
+  ('travel_history_full', 'false'),
+  ('expenses_created', '"3"'),
+  ('expense_export', 'false'),
+  ('roteiro_manual', 'true'),
+  ('roteiro_ai', 'false'),
+  ('roteiro_maps', 'false'),
+  ('roteiro_location_details', 'false'),
+  ('links_enabled', 'false'),
+  ('documents_enabled', 'false'),
+  ('mala_enabled', 'false'),
+  ('compras_enabled', 'false'),
+  ('trip_duplicate', 'false'),
+  ('trip_multi_destino', 'false'),
+  ('refazer_roteiro', 'false'),
+  ('support_email', 'true')
+) AS f(key, val)
+WHERE p.code = 'free';
+
+-- Features PRO (legado PRO_MONTHLY / PRO_ANUAL)
+INSERT INTO subscription.plan_features (plan_id, feature_key, feature_value)
+SELECT p.id, f.key, f.val::jsonb
+FROM subscription.plans p
+CROSS JOIN (VALUES
+  ('trips_ai_created', '"unlimited"'),
+  ('active_trips', '"unlimited"'),
+  ('travel_history_full', 'true'),
+  ('expenses_created', '"unlimited"'),
+  ('expense_export', 'true'),
+  ('roteiro_manual', 'true'),
+  ('roteiro_ai', 'true'),
+  ('roteiro_maps', 'true'),
+  ('roteiro_location_details', 'true'),
+  ('links_enabled', 'true'),
+  ('documents_enabled', 'true'),
+  ('mala_enabled', 'true'),
+  ('compras_enabled', 'true'),
+  ('trip_duplicate', 'true'),
+  ('trip_multi_destino', 'true'),
+  ('refazer_roteiro', 'true'),
+  ('support_email', 'true')
+) AS f(key, val)
+WHERE p.code = 'pro';
+
+-- Preços PRO: R$ 27,90 mensal / R$ 247,90 anual (legado)
+INSERT INTO subscription.plan_prices
+  (plan_id, currency, billing_period, duration_days, amount, provider_price_id, is_active)
+SELECT p.id, 'BRL', 'monthly'::subscription.billing_period, 30, 27.90, NULL, true
+FROM subscription.plans p WHERE p.code = 'pro';
+
+INSERT INTO subscription.plan_prices
+  (plan_id, currency, billing_period, duration_days, amount, provider_price_id, is_active)
+SELECT p.id, 'BRL', 'yearly'::subscription.billing_period, 365, 247.90, NULL, true
+FROM subscription.plans p WHERE p.code = 'pro';
 
 INSERT INTO subscription.payment_method_settings (method, is_enabled) VALUES
   ('credit_card', true),

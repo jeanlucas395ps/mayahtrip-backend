@@ -92,6 +92,6 @@ async function executar<T>(acao: () => Promise<T>, locale: LocaleOficial): Promi
 }
 
 function localeDe(valor: string | undefined): LocaleOficial {
-  if (valor === 'pt-BR' || valor === 'pt-PT' || valor === 'en' || valor === 'es') return valor;
+  if (valor === 'pt-BR' || valor === 'en' || valor === 'es') return valor;
   return 'pt-BR';
 }

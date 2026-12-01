@@ -1,10 +1,29 @@
 {
   "codigoVerificacao": {
-    "assunto": "Tu código de verificación de MayahTrip",
-    "corpo": "¡Hola, {{nome}}! Tu código de verificación es {{codigo}}. Es válido por {{minutos}} minutos."
+    "cadastro": {
+      "assunto": "Tu código de verificación de MayahTrip",
+      "preCabecalho": "Usa el código abajo para confirmar tu cuenta.",
+      "titulo": "Confirma tu cuenta",
+      "corpo": "¡Hola, {{nome}}! Usa el código abajo para confirmar tu cuenta de MayahTrip.",
+      "validade": "Este código es válido por {{minutos}} minutos."
+    },
+    "recuperacao": {
+      "assunto": "Tu código para restablecer la contraseña",
+      "preCabecalho": "Usa el código abajo para crear una nueva contraseña.",
+      "titulo": "Restablece tu contraseña",
+      "corpo": "¡Hola, {{nome}}! Usa el código abajo para crear una nueva contraseña de tu cuenta de MayahTrip.",
+      "validade": "Este código es válido por {{minutos}} minutos."
+    }
   },
   "convite": {
     "assunto": "{{nome}} te invitó a un viaje",
-    "corpo": "{{nome}} te invitó al viaje {{viagem}}. Abre el enlace para aceptar o rechazar. Es de un solo uso y no caduca: {{link}}"
+    "preCabecalho": "Recibiste una invitación de viaje en MayahTrip.",
+    "titulo": "¡Te invitaron a un viaje!",
+    "corpo": "{{nome}} te invitó al viaje {{viagem}}.",
+    "cta": "Ver invitación",
+    "linkAviso": "Este enlace es de un solo uso y no caduca:"
+  },
+  "comum": {
+    "ajudaRodape": "Si no pediste esto, puedes ignorar este correo con seguridad."
   }
 }

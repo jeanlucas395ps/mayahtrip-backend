@@ -1,6 +1,6 @@
 export const CATALOGO_ADMIN = Symbol('CATALOGO_ADMIN');
 
-export type IdiomaCatalogo = 'pt-BR' | 'pt-PT' | 'en' | 'es';
+export type IdiomaCatalogo = 'pt-BR' | 'en' | 'es';
 export type StatusLugar = 'active' | 'archived';
 
 export interface TraducaoEntrada {
@@ -112,6 +112,7 @@ export interface CidadeResumoAdmin {
   id: string;
   name: string;
   countryName: string | null;
+  countryIso2: string | null;
 }
 
 export interface PaisAdmin {
@@ -130,11 +131,16 @@ export interface CidadeAdmin {
   name: string;
   countryId: string;
   countryName: string | null;
+  /** ISO-3166-1 alpha-2 do país — bandeira no painel/app. */
+  countryIso2: string | null;
   latitude: number | null;
   longitude: number | null;
   coverStorageKey: string | null;
   isPopular: boolean;
   popularSort: number;
+  /** Prioridade na busca do app (top mundiais); independente de Em alta. */
+  isRelevant: boolean;
+  relevantSort: number;
 }
 
 export interface PaginaDePaises {
@@ -176,6 +182,8 @@ export interface CatalogoAdminRepositorio {
       longitude: number | null;
       isPopular?: boolean;
       popularSort?: number;
+      isRelevant?: boolean;
+      relevantSort?: number;
       coverStorageKey?: string | null;
     },
   ): Promise<CidadeAdmin | FalhaCatalogo>;

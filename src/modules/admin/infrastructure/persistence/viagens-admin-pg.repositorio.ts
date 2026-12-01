@@ -85,7 +85,9 @@ function consulta(where: string[]): string {
   return `SELECT t.id, t.title, coalesce(perfil.display_name, dono.email) AS owner_name, dono.email AS owner_email,
             coalesce(destino.nomes, ARRAY[]::text[]) AS destinations,
             t.start_date::text AS start_date, t.end_date::text AS end_date, t.duration_days,
-            ${STATUS} AS status, t.start_mode::text AS start_mode, t.is_active, t.visibility::text AS visibility
+            ${STATUS} AS status, t.start_mode::text AS start_mode, t.is_active, t.visibility::text AS visibility,
+            t.description, t.adult_count, t.child_count, t.budget_amount::text AS budget_amount, t.budget_currency,
+            (t.cover_storage_key IS NOT NULL) AS has_cover
      FROM travel.trips t
      JOIN identity.users dono ON dono.id = t.owner_user_id
      LEFT JOIN identity.user_profiles perfil ON perfil.user_id = dono.id
@@ -116,6 +118,12 @@ function viagemDe(linha: Linha, participants: ParticipanteAdmin[]): ViagemAdmin 
     isActive: linha.is_active,
     visibility: linha.visibility,
     participants,
+    description: linha.description,
+    adultCount: linha.adult_count,
+    childCount: linha.child_count,
+    budgetAmount: linha.budget_amount,
+    budgetCurrency: linha.budget_currency,
+    hasCover: linha.has_cover,
   };
 }
 
@@ -140,4 +148,10 @@ interface Linha {
   start_mode: string;
   is_active: boolean;
   visibility: string;
+  description: string | null;
+  adult_count: number;
+  child_count: number;
+  budget_amount: string | null;
+  budget_currency: string | null;
+  has_cover: boolean;
 }

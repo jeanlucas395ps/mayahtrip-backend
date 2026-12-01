@@ -14,7 +14,7 @@ const atual: PreferenciaGravada = {
 
 describe('preferência de idioma e moeda', () => {
   it('usa a tabela de países e cai em pt-BR e BRL fora dela', () => {
-    expect(idiomaDoPais('PT')).toBe('pt-PT');
+    expect(idiomaDoPais('PT')).toBe('pt-BR');
     expect(idiomaDoPais('gb')).toBe('en');
     expect(idiomaDoPais('MX')).toBe('es');
     expect(idiomaDoPais('JP')).toBe('pt-BR');
@@ -39,7 +39,7 @@ describe('preferência de idioma e moeda', () => {
       { pais: 'PT', paisNome: 'Portugal', cidade: 'Lisboa', moeda: 'EUR', fuso: 'Europe/Lisbon' },
       exibicao,
     );
-    expect(deVolta.idioma).toBe('pt-PT');
+    expect(deVolta.idioma).toBe('pt-BR');
     expect(deVolta.moeda).toBe('JPY');
     expect(deVolta.segueIdioma).toBe(true);
     expect(deVolta.segueMoeda).toBe(false);

@@ -70,10 +70,15 @@ export class NotificacaoUseCase {
        VALUES ($1, 'in_app', 'sent', clock_timestamp())`,
       [id],
     );
+    const fcmOk = !!(
+      (process.env.FCM_PROJECT_ID ?? '').trim() &&
+      (process.env.FCM_CLIENT_EMAIL ?? '').trim() &&
+      (process.env.FCM_PRIVATE_KEY ?? '').trim()
+    );
     await this.dados.query(
       `INSERT INTO notification.notification_deliveries (notification_id, channel, status, error_message)
-       VALUES ($1, 'push', 'pending', 'A credencial do Firebase FCM ainda não está no ambiente.')`,
-      [id],
+       VALUES ($1, 'push', 'pending', $2)`,
+      [id, fcmOk ? null : 'A credencial do Firebase FCM ainda não está no ambiente.'],
     );
     await this.dados.query(
       `INSERT INTO notification.notification_events (notification_id, event_type, detail)

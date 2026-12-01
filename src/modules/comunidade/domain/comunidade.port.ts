@@ -46,9 +46,16 @@ export interface MidiaNova {
   byteSize: number;
 }
 
-export interface AvaliacaoNova extends MidiaNova {
+export interface MidiaAvaliacao extends MidiaNova {
+  mediaType: 'photo' | 'video';
+}
+
+export interface AvaliacaoNova {
   rating: number;
   reviewText: string | null;
+  midias: MidiaAvaliacao[];
+  stopId?: string | null;
+  markStopDone?: boolean;
 }
 
 export interface DenunciaNova {

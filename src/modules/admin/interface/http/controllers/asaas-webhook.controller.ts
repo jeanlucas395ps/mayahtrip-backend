@@ -27,24 +27,43 @@ export class AsaasWebhookController {
 
     const evento = typeof corpo.event === 'string' ? corpo.event : 'unknown';
     const pagamento = corpo.payment;
-    const pagamentoId = pagamento && typeof pagamento === 'object' && 'id' in pagamento ? String((pagamento as { id: unknown }).id) : null;
+    const pagamentoObjeto = pagamento && typeof pagamento === 'object' ? (pagamento as Record<string, unknown>) : null;
+    const pagamentoId = pagamentoObjeto && 'id' in pagamentoObjeto ? String(pagamentoObjeto.id) : null;
+    const assinaturaExterna = pagamentoObjeto && typeof pagamentoObjeto.subscription === 'string' ? pagamentoObjeto.subscription : null;
     const limpo = semSegredo(corpo);
+    const efeito = classificarEvento(evento);
 
     await this.dados.query(
       `INSERT INTO subscription.subscription_events
          (subscription_id, provider, event_type, provider_event_id, payload, processed_at)
        VALUES (
-         (SELECT id FROM subscription.user_subscriptions WHERE provider_subscription_id = $4 LIMIT 1),
+         COALESCE(
+           (SELECT subscription_id FROM subscription.subscription_payments WHERE provider_payment_id = $4 LIMIT 1),
+           (SELECT id FROM subscription.user_subscriptions WHERE provider_subscription_id = $5 LIMIT 1)
+         ),
          'asaas', $1, $2, $3::jsonb, now()
        )`,
-      [evento, pagamentoId, JSON.stringify(limpo), pagamentoId],
+      [evento, pagamentoId, JSON.stringify(limpo), pagamentoId, assinaturaExterna],
     );
-    if (pagamentoId && (evento === 'PAYMENT_CONFIRMED' || evento === 'PAYMENT_RECEIVED')) {
+    if (pagamentoId && efeito === 'pago') {
       await this.dados.query(
         `UPDATE subscription.subscription_payments
-         SET status = 'paid', paid_at = COALESCE(paid_at, clock_timestamp())
-         WHERE provider_payment_id = $1 AND status = 'pending'`,
-        [pagamentoId],
+         SET status = 'paid',
+             provider_payment_id = COALESCE(provider_payment_id, $1),
+             paid_at = COALESCE(paid_at, clock_timestamp())
+         WHERE id = (
+           SELECT id FROM subscription.subscription_payments
+           WHERE status = 'pending'
+             AND (
+               provider_payment_id = $1
+               OR ($2::text IS NOT NULL AND subscription_id IN (
+                 SELECT id FROM subscription.user_subscriptions WHERE provider_subscription_id = $2
+               ))
+             )
+           ORDER BY created_at DESC
+           LIMIT 1
+         )`,
+        [pagamentoId, assinaturaExterna],
       );
       await this.dados.query(
         `UPDATE subscription.user_subscriptions
@@ -52,6 +71,26 @@ export class AsaasWebhookController {
          WHERE id IN (SELECT subscription_id FROM subscription.subscription_payments WHERE provider_payment_id = $1)
            AND status = 'past_due'`,
         [pagamentoId],
+      );
+    }
+    if (pagamentoId && efeito === 'estornado') {
+      await this.dados.query(
+        `UPDATE subscription.subscription_payments
+         SET status = 'refunded', refunded_at = COALESCE(refunded_at, clock_timestamp())
+         WHERE provider_payment_id = $1 AND status <> 'refunded'`,
+        [pagamentoId],
+      );
+    }
+    if (efeito === 'vencido') {
+      await this.dados.query(
+        `UPDATE subscription.user_subscriptions
+         SET status = 'past_due', updated_at = clock_timestamp()
+         WHERE status = 'active'
+           AND (
+             ($1::text IS NOT NULL AND provider_subscription_id = $1)
+             OR id IN (SELECT subscription_id FROM subscription.subscription_payments WHERE provider_payment_id = $2)
+           )`,
+        [assinaturaExterna, pagamentoId],
       );
     }
 
@@ -79,4 +118,11 @@ export function tokenConfere(esperado: string, recebido: string | undefined): bo
   const b = Buffer.from(recebido);
   if (a.length !== b.length) return false;
   return timingSafeEqual(a, b);
+}
+
+export function classificarEvento(evento: string): 'pago' | 'estornado' | 'vencido' | 'ignorar' {
+  if (evento === 'PAYMENT_CONFIRMED' || evento === 'PAYMENT_RECEIVED' || evento === 'PAYMENT_RECEIVED_IN_CASH') return 'pago';
+  if (evento === 'PAYMENT_REFUNDED' || evento === 'PAYMENT_PARTIALLY_REFUNDED') return 'estornado';
+  if (evento === 'PAYMENT_OVERDUE') return 'vencido';
+  return 'ignorar';
 }

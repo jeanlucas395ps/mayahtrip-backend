@@ -1,6 +1,6 @@
 export const CATALOGO = Symbol('CATALOGO');
 
-export type IdiomaCatalogo = 'pt-BR' | 'pt-PT' | 'en' | 'es';
+export type IdiomaCatalogo = 'pt-BR' | 'en' | 'es';
 
 export interface CategoriaLida {
   id: string;
@@ -20,6 +20,11 @@ export interface DicaLida {
   username: string | null;
   displayName: string | null;
   content: string;
+  /** Nota 1–5 quando a dica veio de review (Google ou MayahTrip). */
+  rating?: number | null;
+  relativeTime?: string | null;
+  /** Origem da dica na ficha. */
+  source?: 'google_places' | 'mayahtrip' | null;
 }
 
 export interface LugarBuscado {
@@ -29,12 +34,25 @@ export interface LugarBuscado {
   cityId: string | null;
   cityName: string | null;
   categories: CategoriaLida[];
+  /** Slug canônico das 11 categorias (Imagery) — para placeholder no app. */
+  categorySlug: string | null;
   averageRating: number | null;
   totalReviews: number;
   mediaCount: number;
   coverMediaId: string | null;
   /** Distância em km do ponto de busca (quando lat/lng foram enviados). */
   distanceKm?: number | null;
+  /** Origem do resultado na busca. */
+  source?: 'local' | 'osm' | 'google_places';
+  /**
+   * Campos ainda sem dado rico (nota, mídia, etc.) — o app mostra skeleton.
+   * Típico de hits externos recém-chegados.
+   */
+  skeleton?: boolean;
+  /** `place_id` Google (quando source = google_places). */
+  googlePlaceId?: string | null;
+  /** Referência da 1ª foto Google (capa via proxy). */
+  googlePhotoReference?: string | null;
 }
 
 /** São Paulo — fallback quando o usuário recusa localização. */
@@ -92,6 +110,8 @@ export interface MidiaLida {
   mediaType: string;
   attribution: string | null;
   sortOrder: number | null;
+  /** URL externa validada (ex.: foto Google com HTTP 200). */
+  externalUrl?: string | null;
 }
 
 export interface ReferenciaLida {
@@ -111,15 +131,80 @@ export interface LugarLido extends LugarBuscado {
   phone: string | null;
   addresses: EnderecoLido[];
   openingHours: HorarioLido[];
+  /** Textos legíveis do Google (`weekdayDescriptions`), se houver. */
+  openingHoursWeekdayText?: string[];
   prices: PrecoLido[];
   visitInformation: VisitaLida[];
   media: MidiaLida[];
+  /**
+   * Mídia para o carrossel “Vídeos e fotos”:
+   * - sem review MayahTrip → fotos Google (ou catálogo);
+   * - com review MayahTrip → só mídia das reviews (capa continua via /cover).
+   */
+  galleryMedia?: MidiaLida[];
+  /** Quantidade de reviews publicadas no MayahTrip (não Google). */
+  localReviewsCount?: number;
   externalReferences: ReferenciaLida[];
   communityTips: DicaLida[];
+}
+
+export interface FotoUpsertValidada {
+  url: string;
+  reference?: string | null;
+  width?: number | null;
+  height?: number | null;
+}
+
+export interface PayloadUpsertOsm {
+  placeId: string;
+  provider: 'osm' | 'google_places';
+  externalId: string;
+  osmType: string;
+  osmId: string;
+  name: string;
+  lat: number;
+  lng: number;
+  categorySlug: string;
+  cityName: string | null;
+  countryCode: string | null;
+  neighborhood: string | null;
+  line1: string | null;
+  displayName: string | null;
+  idioma: IdiomaCatalogo;
+  googlePhotoReference?: string | null;
+  rating?: number | null;
+  userRatingsTotal?: number | null;
+  description?: string | null;
+  phone?: string | null;
+  website?: string | null;
+  priceLevel?: number | null;
+  businessStatus?: string | null;
+  types?: string[];
+  openingHoursWeekdayText?: string[];
+  openingHoursPeriods?: {
+    open: { day: number; time: string };
+    close?: { day: number; time: string };
+  }[];
+  reviews?: {
+    authorName: string | null;
+    rating: number | null;
+    text: string | null;
+    relativeTime: string | null;
+  }[];
+  /** Só URLs de foto que responderam HTTP 200. */
+  fotosValidadas?: FotoUpsertValidada[];
+  /** Snapshot bruto opcional para auditoria. */
+  googleDetalheBruto?: Record<string, unknown> | null;
 }
 
 export interface CatalogoRepositorio {
   buscar(opcoes: BuscaLugaresOpcoes): Promise<PaginaDeLugares>;
   lugar(id: string, idioma: IdiomaCatalogo): Promise<LugarLido | null>;
   chaveDeMidia(lugarId: string, midiaId: string): Promise<string | null>;
+  /** URL externa da mídia (foto Google validada), se houver. */
+  urlExternaDeMidia(lugarId: string, midiaId: string): Promise<string | null>;
+  /** Mapa external_id (`node/123`) → place_id já persistido. */
+  idsPorOsm(externalIds: string[]): Promise<Map<string, string>>;
+  enfileirarUpsertOsm(payload: PayloadUpsertOsm, eventType: string): Promise<void>;
+  upsertDeOsm(payload: PayloadUpsertOsm): Promise<string>;
 }

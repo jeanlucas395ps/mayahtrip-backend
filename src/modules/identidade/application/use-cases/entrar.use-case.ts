@@ -46,6 +46,18 @@ export class EntrarComGoogleUseCase {
   ) {}
 
   async executar(token: string, manterConectado: boolean): Promise<ResultadoEntrar> {
+    // Grill: Google só se flag/env habilitada (client id presente).
+    const flag = (process.env.GOOGLE_SIGN_IN_ENABLED ?? '').trim().toLowerCase();
+    const habilitado =
+      flag === '1' ||
+      flag === 'true' ||
+      !!(process.env.GOOGLE_CLIENT_ID ?? '').trim() ||
+      !!(process.env.GOOGLE_IOS_CLIENT_ID ?? '').trim() ||
+      !!(process.env.GOOGLE_ANDROID_CLIENT_ID ?? '').trim();
+    if (!habilitado || flag === '0' || flag === 'false') {
+      this.logger.warn('Google recusado: sign-in desabilitado no ambiente');
+      return { tipo: 'recusado' };
+    }
     const perfil = await this.validador.validar(token);
     if (!perfil) {
       this.logger.warn('Google recusado: token inválido ou audiência/e-mail não conferem');

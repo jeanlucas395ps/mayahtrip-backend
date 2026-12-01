@@ -1,0 +1,162 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ComunidadeUseCase } from './comunidade.use-case';
+
+const foto = (extra: Record<string, unknown> = {}) => ({ bytes: Buffer.from('x'), mime: 'image/png', width: 100, height: 100, ...extra });
+
+describe('ComunidadeUseCase', () => {
+  const repo = {
+    feed: vi.fn(), criar: vi.fn(), anexar: vi.fn(), salvar: vi.fn(), curtir: vi.fn(), nomeDe: vi.fn(), comentarios: vi.fn(),
+    comentar: vi.fn(), autorDoComentario: vi.fn(), autorDaPublicacao: vi.fn(), apagarComentario: vi.fn(), curtirComentario: vi.fn(),
+    seguir: vi.fn(), deixarDeSeguir: vi.fn(), responderPedido: vi.fn(), bloquear: vi.fn(), silenciar: vi.fn(), avaliar: vi.fn(),
+    categorias: vi.fn(), denunciar: vi.fn(),
+  };
+  const arquivos = { guardar: vi.fn(), apagar: vi.fn() };
+  const avisos = { publicar: vi.fn() };
+  const catalogo = { garantirNoBanco: vi.fn() };
+  let uc: ComunidadeUseCase;
+
+  beforeEach(() => {
+    for (const m of [...Object.values(repo), ...Object.values(arquivos), avisos.publicar, catalogo.garantirNoBanco]) m.mockReset();
+    repo.nomeDe.mockResolvedValue('Ana');
+    catalogo.garantirNoBanco.mockResolvedValue(true);
+    uc = new ComunidadeUseCase(repo as never, arquivos as never, avisos as never, catalogo as never);
+  });
+
+  it('delega operações simples ao repositório', async () => {
+    await uc.feed('u', 'foryou' as never);
+    await uc.salvar('u', 'p', true);
+    await uc.comentarios('u', 'p');
+    await uc.apagarComentario('u', 'c');
+    await uc.curtirComentario('u', 'c', true);
+    await uc.seguir('u', 'a');
+    await uc.deixarDeSeguir('u', 'a');
+    await uc.responderPedido('u', 'r', true);
+    await uc.bloquear('u', 'a', true);
+    await uc.silenciar('u', 'a', false);
+    await uc.categorias();
+    await uc.denunciar('u', {} as never);
+    for (const m of [repo.feed, repo.salvar, repo.comentarios, repo.apagarComentario, repo.curtirComentario, repo.seguir, repo.deixarDeSeguir, repo.responderPedido, repo.bloquear, repo.silenciar, repo.categorias, repo.denunciar]) expect(m).toHaveBeenCalledOnce();
+  });
+
+  it('criar avisa só os mencionados que não são o autor', async () => {
+    repo.criar.mockResolvedValueOnce({ id: 'p', displayName: 'Ana', mentions: [{ userId: 'u' }, { userId: 'outro' }] });
+    await uc.criar('u', {} as never);
+    expect(avisos.publicar).toHaveBeenCalledOnce();
+    expect(avisos.publicar).toHaveBeenCalledWith('outro', 'post.mention', { nome: 'Ana' }, { postId: 'p' });
+    repo.criar.mockResolvedValueOnce('proibido');
+    expect(await uc.criar('u', {} as never)).toBe('proibido');
+  });
+
+  describe('anexar', () => {
+    it.each([
+      ['mime inválido', foto({ mime: 'text/plain' })],
+      ['vazio', foto({ bytes: Buffer.alloc(0) })],
+      ['grande demais', foto({ bytes: Buffer.alloc(10 * 1024 * 1024 + 1) })],
+    ])('recusa foto com %s', async (_nome, entrada) => {
+      expect(await uc.anexar('u', 'p', entrada as never)).toBe('midia');
+      expect(arquivos.guardar).not.toHaveBeenCalled();
+    });
+
+    it('normaliza dimensões ausentes/invalidas e aceita foto', async () => {
+      repo.anexar.mockResolvedValue({ id: 'p' });
+      expect(await uc.anexar('u', 'p', foto({ width: 0, height: 1.5 }) as never)).toEqual({ id: 'p' });
+      expect(arquivos.guardar).toHaveBeenCalled();
+    });
+
+    it('guarda a foto e apaga se o repositório recusa', async () => {
+      repo.anexar.mockResolvedValueOnce({ id: 'p' });
+      expect(await uc.anexar('u', 'p', foto())).toEqual({ id: 'p' });
+      expect(arquivos.apagar).not.toHaveBeenCalled();
+      repo.anexar.mockResolvedValueOnce('proibido');
+      expect(await uc.anexar('u', 'p', foto())).toBe('proibido');
+      expect(arquivos.apagar).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('curtir avisa o autor só ao ativar e quando não é o próprio usuário', async () => {
+    repo.curtir.mockResolvedValue({ authorId: 'autor' });
+    await uc.curtir('u', 'p', true);
+    expect(avisos.publicar).toHaveBeenCalledWith('autor', 'post.liked', { nome: 'Ana' }, { postId: 'p' });
+    avisos.publicar.mockClear();
+    await uc.curtir('u', 'p', false);
+    repo.curtir.mockResolvedValue({ authorId: 'u' });
+    await uc.curtir('u', 'p', true);
+    repo.curtir.mockResolvedValue('ausente');
+    expect(await uc.curtir('u', 'p', true)).toBe('ausente');
+    expect(avisos.publicar).not.toHaveBeenCalled();
+  });
+
+  it('comentar avisa o autor da publicação ou do comentário-pai', async () => {
+    repo.comentar.mockResolvedValue([{ id: 'c' }]);
+    repo.autorDaPublicacao.mockResolvedValue('dono');
+    await uc.comentar('u', 'p', ' oi ', null);
+    expect(repo.comentar).toHaveBeenCalledWith('u', 'p', 'oi', null);
+    expect(avisos.publicar).toHaveBeenLastCalledWith('dono', 'comment.created', { nome: 'Ana' }, { postId: 'p' });
+    repo.autorDoComentario.mockResolvedValue('pai');
+    await uc.comentar('u', 'p', 'oi', 'c0');
+    expect(avisos.publicar).toHaveBeenLastCalledWith('pai', 'comment.reply', { nome: 'Ana' }, { postId: 'p' });
+    avisos.publicar.mockClear();
+    repo.autorDaPublicacao.mockResolvedValue('u');
+    await uc.comentar('u', 'p', 'oi', null);
+    repo.autorDaPublicacao.mockResolvedValue(null);
+    await uc.comentar('u', 'p', 'oi', null);
+    repo.comentar.mockResolvedValue('ausente');
+    expect(await uc.comentar('u', 'p', 'oi', null)).toBe('ausente');
+    expect(avisos.publicar).not.toHaveBeenCalled();
+  });
+
+  describe('avaliar', () => {
+    it('valida nota e quantidade de mídias', async () => {
+      expect(await uc.avaliar('u', 'l', 0, null, [foto()])).toBe('nota');
+      expect(await uc.avaliar('u', 'l', 6, null, [foto()])).toBe('nota');
+      expect(await uc.avaliar('u', 'l', 5, null, [])).toBe('midia');
+      expect(await uc.avaliar('u', 'l', 5, null, Array.from({ length: 11 }, () => foto()))).toBe('midia');
+    });
+
+    it('recusa lugar ausente no catálogo', async () => {
+      catalogo.garantirNoBanco.mockResolvedValueOnce(false);
+      expect(await uc.avaliar('u', 'l', 5, null, [foto()])).toBe('lugar');
+      expect(repo.avaliar).not.toHaveBeenCalled();
+    });
+
+    it('recusa mídia inválida sem gravar nada', async () => {
+      expect(await uc.avaliar('u', 'l', 5, null, [foto({ mime: 'text/plain' })])).toBe('midia');
+      const video = (extra: Record<string, unknown> = {}) => foto({ mime: 'video/mp4', ...extra });
+      expect(await uc.avaliar('u', 'l', 5, null, [video({ bytes: Buffer.alloc(0) })])).toBe('midia');
+      expect(await uc.avaliar('u', 'l', 5, null, [video({ bytes: Buffer.alloc(50 * 1024 * 1024 + 1) })])).toBe('midia');
+      expect(repo.avaliar).not.toHaveBeenCalled();
+    });
+
+    it('normaliza width/height inválidos em vídeo e segue', async () => {
+      repo.avaliar.mockResolvedValue({ id: 'p' });
+      const video = (extra: Record<string, unknown> = {}) => foto({ mime: 'video/mp4', ...extra });
+      expect(await uc.avaliar('u', 'l', 5, null, [video({ width: 0, height: 1.5 })])).toEqual({ id: 'p' });
+      expect(repo.avaliar).toHaveBeenCalled();
+    });
+
+    it('guarda foto e vídeo e envia a avaliação', async () => {
+      repo.avaliar.mockResolvedValue({ id: 'p' });
+      const r = await uc.avaliar('u', 'l', 4, 'bom', [foto(), foto({ mime: 'video/webm' })], { stopId: 's', markStopDone: true });
+      expect(r).toEqual({ id: 'p' });
+      expect(repo.avaliar).toHaveBeenCalledWith('u', 'l', expect.objectContaining({ rating: 4, reviewText: 'bom', stopId: 's', markStopDone: true, midias: [expect.objectContaining({ mediaType: 'photo' }), expect.objectContaining({ mediaType: 'video' })] }));
+      await uc.avaliar('u', 'l', 4, null, [foto()]);
+      expect(repo.avaliar).toHaveBeenLastCalledWith('u', 'l', expect.objectContaining({ stopId: null, markStopDone: false }));
+    });
+
+    it('apaga os arquivos quando o repositório recusa ou falha', async () => {
+      repo.avaliar.mockResolvedValueOnce('proibido');
+      expect(await uc.avaliar('u', 'l', 4, null, [foto(), foto()])).toBe('proibido');
+      expect(arquivos.apagar).toHaveBeenCalledTimes(2);
+      arquivos.apagar.mockClear();
+      repo.avaliar.mockRejectedValueOnce(new Error('db'));
+      await expect(uc.avaliar('u', 'l', 4, null, [foto()])).rejects.toThrow('db');
+      expect(arquivos.apagar).toHaveBeenCalledOnce();
+    });
+
+    it('interrompe no primeiro arquivo inválido sem enviar a avaliação', async () => {
+      expect(await uc.avaliar('u', 'l', 4, null, [foto(), foto({ mime: 'text/plain' })])).toBe('midia');
+      expect(arquivos.guardar).toHaveBeenCalledOnce();
+      expect(repo.avaliar).not.toHaveBeenCalled();
+    });
+  });
+});

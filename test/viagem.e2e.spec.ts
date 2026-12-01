@@ -310,7 +310,7 @@ describe('Viagem (e2e, Postgres real)', () => {
     const convidado = await entrar(app, enviarCodigoDeVerificacao);
     const fora = await entrar(app, enviarCodigoDeVerificacao);
     const auth = { Authorization: `Bearer ${dono.access}` };
-    await dados.query(`UPDATE identity.user_preferences SET locale = 'pt-PT', follow_device_locale = false WHERE user_id = $1`, [dono.userId]);
+    await dados.query(`UPDATE identity.user_preferences SET locale = 'es', follow_device_locale = false WHERE user_id = $1`, [dono.userId]);
     await dados.query(`UPDATE identity.user_preferences SET locale = 'en', follow_device_locale = false WHERE user_id = $1`, [convidado.userId]);
     const marca = randomUUID().slice(0, 8);
     const emailNovo = `novo-${marca}@exemplo.com`;
@@ -339,7 +339,7 @@ describe('Viagem (e2e, Postgres real)', () => {
     const envios = enviarConvite.mock.calls.slice(chamadas).map((chamada) => chamada[0] as { paraEmail: string; token: string; idioma: { valor: string } });
     expect(envios.map((item) => [item.paraEmail, item.idioma.valor])).toEqual([
       [convidado.email, 'en'],
-      [emailNovo, 'pt-PT'],
+      [emailNovo, 'es'],
     ]);
     expect(JSON.stringify(criada.body)).not.toContain(envios[0].token);
     expect(criada.body.participants.map((item: { displayName: string; role: string | null; joined: boolean }) => [item.displayName, item.role, item.joined])).toEqual(

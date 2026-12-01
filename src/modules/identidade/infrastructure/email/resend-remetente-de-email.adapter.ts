@@ -9,6 +9,8 @@ import {
   ResultadoEnvioCodigo,
 } from '../../domain/ports/remetente-de-email.port';
 import { obterI18nDeEmail } from './i18n';
+import { montarEmailCodigoVerificacao } from './templates/codigo-verificacao.template';
+import { montarEmailConvite } from './templates/convite.template';
 
 /**
  * Envio transacional via HTTPS (api.resend.com).
@@ -33,7 +35,7 @@ export class ResendRemetenteDeEmailAdapter implements RemetenteDeEmail {
     return (process.env.NODE_ENV ?? 'development') !== 'production';
   }
 
-  private async postEmail(payload: { from: string; to: string[]; subject: string; text: string }): Promise<void> {
+  private async postEmail(payload: { from: string; to: string[]; subject: string; text: string; html: string }): Promise<void> {
     const resposta = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
@@ -52,8 +54,9 @@ export class ResendRemetenteDeEmailAdapter implements RemetenteDeEmail {
   async enviarCodigoDeVerificacao(params: EnviarCodigoDeVerificacaoParams): Promise<ResultadoEnvioCodigo> {
     const i18n = await obterI18nDeEmail();
     const t = i18n.getFixedT(params.idioma.valor);
-    const assunto = t('codigoVerificacao.assunto');
-    const corpo = t('codigoVerificacao.corpo', {
+    const { assunto, text, html } = montarEmailCodigoVerificacao({
+      t,
+      proposito: params.proposito ?? 'cadastro',
       nome: params.nome,
       codigo: params.codigo,
       minutos: this.configCadastro.codeTtlMinutes,
@@ -64,7 +67,8 @@ export class ResendRemetenteDeEmailAdapter implements RemetenteDeEmail {
         from: this.config.from,
         to: [params.paraEmail],
         subject: assunto,
-        text: corpo,
+        text,
+        html,
       });
       this.logger.log(`E-mail de código aceito pelo Resend para ${params.paraEmail}`);
       return { entregue: true };
@@ -85,12 +89,14 @@ export class ResendRemetenteDeEmailAdapter implements RemetenteDeEmail {
     const t = i18n.getFixedT(params.idioma.valor);
     const base = this.config.publicAppUrl.replace(/\/$/, '');
     const link = base ? `${base}/convite/${params.token}` : `/convite/${params.token}`;
+    const { assunto, text, html } = montarEmailConvite({ t, nomeDeQuemConvida: params.nomeDeQuemConvida, viagem: params.viagem, link });
     try {
       await this.postEmail({
         from: this.config.from,
         to: [params.paraEmail],
-        subject: t('convite.assunto', { nome: params.nomeDeQuemConvida }),
-        text: t('convite.corpo', { nome: params.nomeDeQuemConvida, viagem: params.viagem, link }),
+        subject: assunto,
+        text,
+        html,
       });
     } catch (erro) {
       this.logger.error('Falha ao enviar convite via Resend', erro instanceof Error ? erro.stack : erro);

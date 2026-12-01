@@ -24,6 +24,16 @@ export class VisitaTypeOrmRepositorio implements VisitaRepositorio {
     return Boolean(linhas[0]);
   }
 
+  async paisIdPorIso2(iso2: string): Promise<string | null> {
+    const codigo = iso2.trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(codigo)) return null;
+    const linhas = await this.dados.query<{ id: string }[]>(
+      `SELECT id FROM geography.countries WHERE upper(iso2) = $1 LIMIT 1`,
+      [codigo],
+    );
+    return linhas[0]?.id ?? null;
+  }
+
   async cidade(cidadeId: string): Promise<{ paisId: string } | null> {
     const linhas = await this.dados.query<{ country_id: string }[]>(`SELECT country_id FROM geography.cities WHERE id = $1`, [cidadeId]);
     return linhas[0] ? { paisId: linhas[0].country_id } : null;
@@ -112,6 +122,19 @@ export class VisitaTypeOrmRepositorio implements VisitaRepositorio {
       [userId],
     );
     return Number(linhas[0]?.total ?? 0);
+  }
+
+  async viagensEncerradasDoUsuario(userId: string): Promise<string[]> {
+    const linhas = await this.dados.query<{ id: string }[]>(
+      `SELECT id FROM travel.trips
+       WHERE owner_user_id = $1
+         AND deleted_at IS NULL
+         AND end_date IS NOT NULL
+         AND end_date < CURRENT_DATE
+       ORDER BY end_date DESC`,
+      [userId],
+    );
+    return linhas.map((linha) => linha.id);
   }
 
   async marcarPais(paisId: string, marcacao: Marcacao): Promise<void> {

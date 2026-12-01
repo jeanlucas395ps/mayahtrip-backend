@@ -21,7 +21,7 @@ import {
   StatusLugar,
 } from '../domain/ports/catalogo-admin.port';
 
-const IDIOMAS = ['pt-BR', 'pt-PT', 'en', 'es'] as const;
+const IDIOMAS = ['pt-BR', 'en', 'es'] as const;
 const MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'video/mp4']);
 const MIMES_IMAGEM = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const LIMITE_BYTES = 10 * 1024 * 1024;

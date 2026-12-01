@@ -34,7 +34,7 @@ export type FalhaViagem =
   | 'publicar';
 export type Papel = 'owner' | 'supreme_traveler' | 'experienced_traveler' | 'junior_assistant';
 export type PapelDoConvite = Exclude<Papel, 'owner'>;
-export type IdiomaDoConvite = 'pt-BR' | 'pt-PT' | 'en' | 'es';
+export type IdiomaDoConvite = 'pt-BR' | 'en' | 'es';
 
 export interface DestinoNovo {
   cityId: string | null;

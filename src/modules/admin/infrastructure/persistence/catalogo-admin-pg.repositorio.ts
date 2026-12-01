@@ -86,8 +86,10 @@ export class CatalogoAdminPgRepositorio implements CatalogoAdminRepositorio {
   }
 
   async buscarCidades(texto: string): Promise<CidadeResumoAdmin[]> {
-    const linhas = await this.dados.query<{ id: string; name: string; country_name: string | null }[]>(
-      `SELECT c.id, c.name, p.name AS country_name
+    const linhas = await this.dados.query<
+      { id: string; name: string; country_name: string | null; country_iso2: string | null }[]
+    >(
+      `SELECT c.id, c.name, p.name AS country_name, p.iso2 AS country_iso2
        FROM geography.cities c
        LEFT JOIN geography.countries p ON p.id = c.country_id
        WHERE ($1::text = '' OR c.name ILIKE $2 ESCAPE '\\' OR p.name ILIKE $2 ESCAPE '\\')
@@ -95,7 +97,12 @@ export class CatalogoAdminPgRepositorio implements CatalogoAdminRepositorio {
        LIMIT 30`,
       [texto, comoBusca(texto)],
     );
-    return linhas.map((linha) => ({ id: linha.id, name: linha.name, countryName: linha.country_name }));
+    return linhas.map((linha) => ({
+      id: linha.id,
+      name: linha.name,
+      countryName: linha.country_name,
+      countryIso2: linha.country_iso2,
+    }));
   }
 
   async listarPaises(texto: string, page: number, pageSize: number): Promise<PaginaDePaises> {
@@ -218,35 +225,30 @@ export class CatalogoAdminPgRepositorio implements CatalogoAdminRepositorio {
         name: string;
         country_id: string;
         country_name: string | null;
+        country_iso2: string | null;
         latitude: string | null;
         longitude: string | null;
         cover_storage_key: string | null;
         is_popular: boolean;
         popular_sort: number;
+        is_relevant: boolean;
+        relevant_sort: number;
       }[]
     >(
-      `SELECT c.id, c.name, c.country_id, p.name AS country_name, c.latitude, c.longitude,
-              c.cover_storage_key, c.is_popular, c.popular_sort
+      `SELECT c.id, c.name, c.country_id, p.name AS country_name, p.iso2 AS country_iso2,
+              c.latitude, c.longitude, c.cover_storage_key, c.is_popular, c.popular_sort,
+              c.is_relevant, c.relevant_sort
        FROM geography.cities c
        LEFT JOIN geography.countries p ON p.id = c.country_id
-       WHERE ($1::text = '' OR c.name ILIKE $2 ESCAPE '\\' OR p.name ILIKE $2 ESCAPE '\\')
+       WHERE ($1::text = '' OR c.name ILIKE $2 ESCAPE '\\' OR p.name ILIKE $2 ESCAPE '\\'
+              OR COALESCE(p.iso2,'') ILIKE $2 ESCAPE '\\')
          AND ($3::uuid IS NULL OR c.country_id = $3)
-       ORDER BY c.name ASC, c.id
+       ORDER BY c.is_relevant DESC, c.relevant_sort ASC, c.name ASC, c.id
        LIMIT $4 OFFSET $5`,
       [texto, comoBusca(texto), countryId, pageSize, offset],
     );
     return {
-      items: linhas.map((l) => ({
-        id: l.id,
-        name: l.name,
-        countryId: l.country_id,
-        countryName: l.country_name,
-        latitude: l.latitude === null ? null : Number(l.latitude),
-        longitude: l.longitude === null ? null : Number(l.longitude),
-        coverStorageKey: l.cover_storage_key,
-        isPopular: Boolean(l.is_popular),
-        popularSort: Number(l.popular_sort ?? 0),
-      })),
+      items: linhas.map((l) => mapearCidadeAdmin(l)),
       total: Number(contagem?.total ?? 0),
       page,
       pageSize,
@@ -262,6 +264,8 @@ export class CatalogoAdminPgRepositorio implements CatalogoAdminRepositorio {
       longitude: number | null;
       isPopular?: boolean;
       popularSort?: number;
+      isRelevant?: boolean;
+      relevantSort?: number;
       coverStorageKey?: string | null;
     },
   ): Promise<CidadeAdmin | FalhaCatalogo> {
@@ -273,14 +277,26 @@ export class CatalogoAdminPgRepositorio implements CatalogoAdminRepositorio {
     if (!pais[0]) return 'cidade';
     const isPopular = entrada.isPopular ?? false;
     const popularSort = entrada.popularSort ?? 0;
+    const isRelevant = entrada.isRelevant ?? false;
+    const relevantSort = entrada.relevantSort ?? 0;
     try {
       if (id) {
         const linhas = await this.dados.query<{ id: string }[]>(
           `UPDATE geography.cities
            SET name = $2, country_id = $3, latitude = $4, longitude = $5,
-               is_popular = $6, popular_sort = $7
+               is_popular = $6, popular_sort = $7, is_relevant = $8, relevant_sort = $9
            WHERE id = $1 RETURNING id`,
-          [id, nome, entrada.countryId, entrada.latitude, entrada.longitude, isPopular, popularSort],
+          [
+            id,
+            nome,
+            entrada.countryId,
+            entrada.latitude,
+            entrada.longitude,
+            isPopular,
+            popularSort,
+            isRelevant,
+            relevantSort,
+          ],
         );
         if (!linhas[0]) return 'ausente';
         if (entrada.coverStorageKey !== undefined) {
@@ -291,9 +307,19 @@ export class CatalogoAdminPgRepositorio implements CatalogoAdminRepositorio {
         }
       } else {
         await this.dados.query(
-          `INSERT INTO geography.cities (country_id, name, latitude, longitude, is_popular, popular_sort)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
-          [entrada.countryId, nome, entrada.latitude, entrada.longitude, isPopular, popularSort],
+          `INSERT INTO geography.cities
+             (country_id, name, latitude, longitude, is_popular, popular_sort, is_relevant, relevant_sort)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [
+            entrada.countryId,
+            nome,
+            entrada.latitude,
+            entrada.longitude,
+            isPopular,
+            popularSort,
+            isRelevant,
+            relevantSort,
+          ],
         );
       }
     } catch {
@@ -345,39 +371,17 @@ export class CatalogoAdminPgRepositorio implements CatalogoAdminRepositorio {
   }
 
   async obterCidade(id: string): Promise<CidadeAdmin | null> {
-    const linhas = await this.dados.query<
-      {
-        id: string;
-        name: string;
-        country_id: string;
-        country_name: string | null;
-        latitude: string | null;
-        longitude: string | null;
-        cover_storage_key: string | null;
-        is_popular: boolean;
-        popular_sort: number;
-      }[]
-    >(
-      `SELECT c.id, c.name, c.country_id, p.name AS country_name, c.latitude, c.longitude,
-              c.cover_storage_key, c.is_popular, c.popular_sort
+    const linhas = await this.dados.query<LinhaCidadeAdmin[]>(
+      `SELECT c.id, c.name, c.country_id, p.name AS country_name, p.iso2 AS country_iso2,
+              c.latitude, c.longitude, c.cover_storage_key, c.is_popular, c.popular_sort,
+              c.is_relevant, c.relevant_sort
        FROM geography.cities c
        LEFT JOIN geography.countries p ON p.id = c.country_id
        WHERE c.id = $1`,
       [id],
     );
     const l = linhas[0];
-    if (!l) return null;
-    return {
-      id: l.id,
-      name: l.name,
-      countryId: l.country_id,
-      countryName: l.country_name,
-      latitude: l.latitude === null ? null : Number(l.latitude),
-      longitude: l.longitude === null ? null : Number(l.longitude),
-      coverStorageKey: l.cover_storage_key,
-      isPopular: Boolean(l.is_popular),
-      popularSort: Number(l.popular_sort ?? 0),
-    };
+    return l ? mapearCidadeAdmin(l) : null;
   }
 
   async ficha(id: string): Promise<LugarAdmin | null> {
@@ -940,6 +944,38 @@ function objeto(valor: unknown): Record<string, unknown> | null {
 
 function comoBusca(valor: string): string {
   return `%${valor.replace(/[\\%_]/g, (trecho) => `\\${trecho}`)}%`;
+}
+
+interface LinhaCidadeAdmin {
+  id: string;
+  name: string;
+  country_id: string;
+  country_name: string | null;
+  country_iso2: string | null;
+  latitude: string | null;
+  longitude: string | null;
+  cover_storage_key: string | null;
+  is_popular: boolean;
+  popular_sort: number;
+  is_relevant: boolean;
+  relevant_sort: number;
+}
+
+function mapearCidadeAdmin(l: LinhaCidadeAdmin): CidadeAdmin {
+  return {
+    id: l.id,
+    name: l.name,
+    countryId: l.country_id,
+    countryName: l.country_name,
+    countryIso2: l.country_iso2,
+    latitude: l.latitude === null ? null : Number(l.latitude),
+    longitude: l.longitude === null ? null : Number(l.longitude),
+    coverStorageKey: l.cover_storage_key,
+    isPopular: Boolean(l.is_popular),
+    popularSort: Number(l.popular_sort ?? 0),
+    isRelevant: Boolean(l.is_relevant),
+    relevantSort: Number(l.relevant_sort ?? 0),
+  };
 }
 
 function falhaDe(erro: unknown): FalhaCatalogo | null {

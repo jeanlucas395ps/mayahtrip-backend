@@ -1,11 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { DataSource } from 'typeorm';
 import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
+import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
 import { fecharDivisao, ParteDaDivisao } from '../domain/divisao';
 import { ContextoDoGasto, FalhaGasto, GASTOS, GastosRepositorio, PainelDeGastos } from '../domain/gasto.port';
 
 const MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const LIMITE_BYTES = 10 * 1024 * 1024;
+
+/** Grill: “gasto relevante” — mínimo na moeda original (override: EXPENSE_NOTIFY_MIN_AMOUNT). */
+function minimoRelevante(): number {
+  const raw = Number(process.env.EXPENSE_NOTIFY_MIN_AMOUNT ?? '50');
+  return Number.isFinite(raw) && raw > 0 ? raw : 50;
+}
 
 export interface EntradaDeGasto {
   title?: string;
@@ -22,19 +30,34 @@ export interface EntradaDeGasto {
 
 @Injectable()
 export class GastosUseCase {
+  private readonly log = new Logger(GastosUseCase.name);
+
   constructor(
     @Inject(GASTOS) private readonly gastos: GastosRepositorio,
     @Inject(ARMAZENAMENTO) private readonly arquivos: ArmazenamentoDeArquivo,
+    @Inject(DataSource) private readonly dados: DataSource, // tsx: Inject explícito
+    @Optional() @Inject(NotificacaoUseCase) private readonly avisos?: NotificacaoUseCase,
   ) {}
 
   painel(userId: string, viagemId: string): Promise<PainelDeGastos | FalhaGasto> {
     return this.gastos.painel(userId, viagemId);
   }
 
-  criar(userId: string, viagemId: string, entrada: EntradaDeGasto): Promise<PainelDeGastos | FalhaGasto> {
+  painelComoAdmin(viagemId: string): Promise<PainelDeGastos | FalhaGasto> {
+    return this.gastos.painelComoAdmin(viagemId);
+  }
+
+  async criar(userId: string, viagemId: string, entrada: EntradaDeGasto): Promise<PainelDeGastos | FalhaGasto> {
     const gasto = preparar(entrada);
-    if (gasto === 'divisao') return Promise.resolve('divisao');
-    return this.gastos.criar(userId, viagemId, gasto);
+    if (gasto === 'divisao') return 'divisao';
+    const resultado = await this.gastos.criar(userId, viagemId, gasto);
+    if (typeof resultado === 'string') return resultado;
+    if (!entrada.isEstimate && entrada.amount >= minimoRelevante()) {
+      void this.avisarGastoRelevante(userId, viagemId, entrada).catch((erro) => {
+        this.log.warn(`Aviso gasto: ${erro instanceof Error ? erro.message : String(erro)}`);
+      });
+    }
+    return resultado;
   }
 
   editar(userId: string, viagemId: string, gastoId: string, entrada: EntradaDeGasto): Promise<PainelDeGastos | FalhaGasto> {
@@ -52,7 +75,18 @@ export class GastosUseCase {
     const chave = `viagens/${viagemId}/recibo-${gastoId}-${randomUUID()}`;
     await this.arquivos.guardar(chave, bytes, mime);
     const anterior = await this.gastos.guardarRecibo(userId, viagemId, gastoId, chave, mime);
-    if (anterior === 'ausente' || anterior === 'semGasto' || anterior === 'divisao' || anterior === 'moeda' || anterior === 'categoria' || anterior === 'pessoa' || anterior === 'data' || anterior === 'cambio' || anterior === 'recibo' || anterior === 'acerto') {
+    if (
+      anterior === 'ausente' ||
+      anterior === 'semGasto' ||
+      anterior === 'divisao' ||
+      anterior === 'moeda' ||
+      anterior === 'categoria' ||
+      anterior === 'pessoa' ||
+      anterior === 'data' ||
+      anterior === 'cambio' ||
+      anterior === 'recibo' ||
+      anterior === 'acerto'
+    ) {
       await this.arquivos.apagar(chave);
       return anterior;
     }
@@ -62,7 +96,18 @@ export class GastosUseCase {
 
   async recibo(userId: string, viagemId: string, gastoId: string): Promise<{ bytes: Buffer; mime: string } | FalhaGasto | 'recibo'> {
     const chave = await this.gastos.chaveDoRecibo(userId, viagemId, gastoId);
-    if (chave === 'ausente' || chave === 'semGasto' || chave === 'divisao' || chave === 'moeda' || chave === 'categoria' || chave === 'pessoa' || chave === 'data' || chave === 'cambio' || chave === 'recibo' || chave === 'acerto') {
+    if (
+      chave === 'ausente' ||
+      chave === 'semGasto' ||
+      chave === 'divisao' ||
+      chave === 'moeda' ||
+      chave === 'categoria' ||
+      chave === 'pessoa' ||
+      chave === 'data' ||
+      chave === 'cambio' ||
+      chave === 'recibo' ||
+      chave === 'acerto'
+    ) {
       return chave;
     }
     if (!chave) return 'recibo';
@@ -76,6 +121,39 @@ export class GastosUseCase {
 
   desfazerAcerto(userId: string, viagemId: string, acertoId: string): Promise<PainelDeGastos | FalhaGasto> {
     return this.gastos.desfazerAcerto(userId, viagemId, acertoId);
+  }
+
+  /** Notifica demais membros da viagem (não o autor). */
+  private async avisarGastoRelevante(userId: string, viagemId: string, entrada: EntradaDeGasto): Promise<void> {
+    if (!this.avisos) return;
+    const meta = await this.dados.query<{ title: string; nome: string }[]>(
+      `SELECT t.title, coalesce(p.display_name, 'Alguém') AS nome
+       FROM travel.trips t
+       LEFT JOIN identity.user_profiles p ON p.user_id = $2
+       WHERE t.id = $1 AND t.deleted_at IS NULL`,
+      [viagemId, userId],
+    );
+    if (!meta[0]) return;
+    const membros = await this.dados.query<{ user_id: string }[]>(
+      `SELECT DISTINCT u.user_id FROM (
+         SELECT owner_user_id AS user_id FROM travel.trips WHERE id = $1
+         UNION
+         SELECT user_id FROM travel.trip_participants WHERE trip_id = $1 AND removed_at IS NULL AND user_id IS NOT NULL
+       ) u
+       WHERE u.user_id IS NOT NULL AND u.user_id <> $2`,
+      [viagemId, userId],
+    );
+    const descricao =
+      (entrada.title ?? entrada.description ?? `${entrada.amount} ${entrada.currency}`).trim().slice(0, 80) ||
+      'um gasto';
+    for (const m of membros) {
+      await this.avisos.publicar(
+        m.user_id,
+        'expense.shared',
+        { nome: meta[0].nome, descricao, viagem: meta[0].title },
+        { tripId: viagemId, amount: String(entrada.amount), currency: entrada.currency },
+      );
+    }
   }
 }
 

@@ -25,3 +25,8 @@ export class EditarPerfilDto {
   @IsIn(['publico', 'privado'])
   visibilidade?: 'publico' | 'privado';
 }
+
+export class EscolherCapaPadraoDto {
+  @IsString()
+  id!: string;
+}

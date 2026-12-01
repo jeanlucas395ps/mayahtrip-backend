@@ -4,6 +4,7 @@ import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/p
 import { REMETENTE_DE_EMAIL, RemetenteDeEmail } from '../../identidade/domain/ports/remetente-de-email.port';
 import { VisitasUseCase } from '../../identidade/application/use-cases/visitas.use-case';
 import { Idioma } from '../../identidade/domain/value-objects/idioma.vo';
+import { UNSPLASH, UnsplashCliente } from '../../midia/domain/ports/unsplash.port';
 import {
   AtualizarViagem,
   Carteira,
@@ -57,6 +58,7 @@ export class ViagemUseCase {
     @Inject(VisitasUseCase) private readonly visitas: VisitasUseCase,
     @Inject(ARMAZENAMENTO) private readonly arquivos: ArmazenamentoDeArquivo,
     @Inject(REMETENTE_DE_EMAIL) private readonly remetente: RemetenteDeEmail,
+    @Inject(UNSPLASH) private readonly unsplash: UnsplashCliente,
   ) {}
 
   async criar(donoId: string, entrada: NovaViagem): Promise<ViagemLida | FalhaViagem> {
@@ -226,12 +228,27 @@ export class ViagemUseCase {
     return ficha ?? 'ausente';
   }
 
+  /** Local → Unsplash (nome exato do 1º destino) → sem capa. */
   async capa(donoId: string, viagemId: string): Promise<{ bytes: Buffer; mime: string } | 'ausente' | 'capa'> {
     const chave = await this.viagens.chaveDaCapa(donoId, viagemId);
     if (chave === 'ausente') return 'ausente';
-    if (!chave) return 'capa';
-    const arquivo = await this.arquivos.ler(chave);
-    return arquivo ?? 'capa';
+    if (chave) {
+      const arquivo = await this.arquivos.ler(chave);
+      if (arquivo) return arquivo;
+    }
+    const ficha = await this.viagens.ficha(donoId, viagemId);
+    if (!ficha) return 'ausente';
+    const termos = [
+      ...ficha.destinations.map((d) => d.cityName ?? d.customName ?? d.name),
+      ficha.title,
+    ]
+      .map((t) => t?.trim() ?? '')
+      .filter((t) => t.length >= 2);
+    for (const termo of termos) {
+      const foto = await this.unsplash.fotoExata(termo);
+      if (foto) return foto;
+    }
+    return 'capa';
   }
 
   private async normalizar(entrada: NovaViagem): Promise<Omit<CriarViagem, 'ownerId'> | FalhaViagem> {

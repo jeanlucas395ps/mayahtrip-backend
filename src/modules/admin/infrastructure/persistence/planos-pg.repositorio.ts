@@ -122,7 +122,7 @@ async function gravarDetalhes(
   id: string,
   entrada: NovoPlano,
 ): Promise<void> {
-  for (const locale of ['pt-BR', 'pt-PT', 'en', 'es']) {
+  for (const locale of ['pt-BR', 'en', 'es']) {
     await tx.query(
       `INSERT INTO subscription.plan_translations (plan_id, locale, name, description)
        VALUES ($1, $2, $3, $4)`,

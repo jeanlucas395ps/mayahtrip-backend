@@ -42,9 +42,12 @@ export class GeografiaController {
   }
 
   @Get('cities/:id/cover')
-  async capaCidade(@Param('id') id: string): Promise<StreamableFile> {
-    const arquivo = await executar(() => this.geografia.capaCidade(id));
-    return new StreamableFile(arquivo.bytes, { type: arquivo.mime });
+  async capaCidade(
+    @Param('id') id: string,
+    @Query('idioma') idioma?: string,
+  ): Promise<StreamableFile> {
+    const capa = await executar(() => this.geografia.capaCidade(id, idioma));
+    return new StreamableFile(capa.bytes, { type: capa.mime });
   }
 
   @Get('cities/:id')
@@ -58,9 +61,12 @@ export class GeografiaController {
   }
 
   @Get('countries/:id/cover')
-  async capaPais(@Param('id') id: string): Promise<StreamableFile> {
-    const arquivo = await executar(() => this.geografia.capaPais(id));
-    return new StreamableFile(arquivo.bytes, { type: arquivo.mime });
+  async capaPais(
+    @Param('id') id: string,
+    @Query('idioma') idioma?: string,
+  ): Promise<StreamableFile> {
+    const capa = await executar(() => this.geografia.capaPais(id, idioma));
+    return new StreamableFile(capa.bytes, { type: capa.mime });
   }
 
   @Get('countries')

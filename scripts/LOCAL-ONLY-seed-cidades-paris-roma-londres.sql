@@ -134,8 +134,12 @@ UPDATE geography.countries SET is_popular = true, popular_sort = v.sort
 FROM (VALUES ('IT', 1), ('FR', 2), ('GB', 6)) AS v(iso2, sort)
 WHERE UPPER(geography.countries.iso2) = v.iso2;
 
-UPDATE geography.cities SET is_popular = true, popular_sort = v.sort
-FROM (VALUES ('rome', 1), ('paris', 2), ('london', 5)) AS v(nome, sort)
-WHERE lower(geography.cities.name) = v.nome;
+UPDATE geography.cities c
+SET is_popular = true, popular_sort = v.sort
+FROM geography.countries p,
+(VALUES ('rome', 'IT', 1), ('paris', 'FR', 2), ('london', 'GB', 5)) AS v(nome, iso2, sort)
+WHERE c.country_id = p.id
+  AND UPPER(p.iso2) = v.iso2
+  AND lower(c.name) = v.nome;
 
 COMMIT;

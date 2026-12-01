@@ -77,6 +77,8 @@ export type FalhaGasto = 'ausente' | 'semGasto' | 'divisao' | 'moeda' | 'categor
 
 export interface GastosRepositorio {
   painel(userId: string, viagemId: string): Promise<PainelDeGastos | FalhaGasto>;
+  /** Leitura sem checar participação — só para o painel admin (acesso via `AdminGuard`). */
+  painelComoAdmin(viagemId: string): Promise<PainelDeGastos | FalhaGasto>;
   criar(userId: string, viagemId: string, gasto: GastoNovo): Promise<PainelDeGastos | FalhaGasto>;
   editar(userId: string, viagemId: string, gastoId: string, gasto: GastoNovo): Promise<PainelDeGastos | FalhaGasto>;
   excluir(userId: string, viagemId: string, gastoId: string): Promise<PainelDeGastos | FalhaGasto>;

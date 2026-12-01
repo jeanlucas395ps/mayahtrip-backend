@@ -78,7 +78,7 @@ describe('Conta: aviso, Maya, assinatura e integração (e2e, Postgres real)', (
     const evento = await dados.query(`SELECT 1 FROM notification.notification_events WHERE notification_id = $1 AND event_type = 'created'`, [avisos.body[0].id]);
     expect(evento).toHaveLength(1);
     const modelos = await dados.query<{ total: string }[]>(
-      `SELECT count(*)::text AS total FROM notification.notification_templates WHERE locale IN ('pt-BR', 'pt-PT', 'en', 'es') AND channel IN ('in_app', 'push')`,
+      `SELECT count(*)::text AS total FROM notification.notification_templates WHERE locale IN ('pt-BR', 'en', 'es') AND channel IN ('in_app', 'push')`,
     );
     expect(Number(modelos[0].total)).toBeGreaterThanOrEqual(88);
     const token = await request(app.getHttpServer()).post('/v1/devices/push-token').set(auth(autor)).send({ platform: 'ios', pushToken: 'token-do-aparelho-1', deviceId: 'iphone' });

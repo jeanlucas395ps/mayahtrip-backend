@@ -853,7 +853,7 @@ async function gravarConvites(
     if (pendente.length > 0) throw new FalhaNaViagem('pessoa');
     const contas = await tx.query<{ id: string; locale: IdiomaDoConvite }[]>(
       `SELECT u.id,
-              CASE WHEN pref.locale IN ('pt-BR', 'pt-PT', 'en', 'es') THEN pref.locale ELSE 'pt-BR' END AS locale
+              CASE WHEN pref.locale IN ('pt-BR', 'en', 'es') THEN pref.locale ELSE 'pt-BR' END AS locale
        FROM identity.users u
        LEFT JOIN identity.user_preferences pref ON pref.user_id = u.id
        WHERE lower(u.email) = $1 AND u.deleted_at IS NULL`,
@@ -919,7 +919,7 @@ async function gravarConvites(
 async function idiomaDe(tx: { query: DataSource['query'] }, userId: string): Promise<IdiomaDoConvite> {
   const linhas = await tx.query<{ locale: string }[]>(`SELECT locale FROM identity.user_preferences WHERE user_id = $1`, [userId]);
   const locale = linhas[0]?.locale;
-  if (locale === 'pt-BR' || locale === 'pt-PT' || locale === 'en' || locale === 'es') return locale;
+  if (locale === 'pt-BR' || locale === 'en' || locale === 'es') return locale;
   return 'pt-BR';
 }
 

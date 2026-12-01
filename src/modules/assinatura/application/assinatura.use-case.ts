@@ -1,8 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
-import { COBRANCA, Cobranca } from '../domain/cobranca.port';
+import { cicloAsaas, diasDoCiclo, CheckoutLimpo } from '../domain/checkout';
+import { COBRANCA, Cobranca, InstrucoesDePagamento, ResultadoDeCobranca } from '../domain/cobranca.port';
 
-export type FalhaAssinatura = 'ausente' | 'plano' | 'metodo' | 'cupom' | 'conta' | 'janela' | 'cobranca' | 'ultimo';
+export type FalhaAssinatura = 'ausente' | 'plano' | 'metodo' | 'cupom' | 'conta' | 'janela' | 'cobranca' | 'ultimo' | 'documento' | 'cartao';
 
 @Injectable()
 export class AssinaturaUseCase {
@@ -22,17 +23,25 @@ export class AssinaturaUseCase {
       coupon_id: string | null;
       promo_grant_id: string | null;
       provider_subscription_id: string | null;
+      amount: string | null;
+      currency: string | null;
+      billing_period: string | null;
     }[]>(
       `SELECT assinatura.id, plano.code, plano.name, assinatura.status::text AS status, assinatura.current_period_end,
-              assinatura.cancel_at_period_end, assinatura.coupon_id, assinatura.promo_grant_id, assinatura.provider_subscription_id
+              assinatura.cancel_at_period_end, assinatura.coupon_id, assinatura.promo_grant_id, assinatura.provider_subscription_id,
+              preco.amount::text AS amount, trim(preco.currency) AS currency, preco.billing_period::text AS billing_period
        FROM subscription.user_subscriptions assinatura
        JOIN subscription.plans plano ON plano.id = assinatura.plan_id
+       LEFT JOIN subscription.plan_prices preco ON preco.id = assinatura.plan_price_id
        WHERE assinatura.user_id = $1 AND assinatura.status IN ('active', 'trialing', 'past_due')
        ORDER BY assinatura.current_period_end DESC NULLS LAST
        LIMIT 1`,
       [userId],
     );
-    if (linhas.length === 0) return { code: 'free', name: 'Free', status: 'active', source: 'free', renewsAt: null, cancelAtPeriodEnd: false };
+    const checkout = await this.checkoutDe(userId);
+    if (linhas.length === 0) {
+      return { code: 'free', name: 'Free', status: 'active', source: 'free', renewsAt: null, cancelAtPeriodEnd: false, amount: null, currency: null, billingPeriod: null, card: null, checkout: null };
+    }
     const linha = linhas[0];
     const source = linha.provider_subscription_id ? 'paid' : linha.promo_grant_id ? 'promo' : linha.coupon_id ? 'coupon' : 'paid';
     return {
@@ -43,17 +52,44 @@ export class AssinaturaUseCase {
       source,
       renewsAt: linha.current_period_end ? new Date(linha.current_period_end).toISOString() : null,
       cancelAtPeriodEnd: linha.cancel_at_period_end,
+      amount: linha.amount,
+      currency: linha.currency,
+      billingPeriod: linha.billing_period,
+      card: checkout?.cardBrand || checkout?.cardLast4 ? { brand: checkout.cardBrand, last4: checkout.cardLast4 } : null,
+      checkout,
     };
   }
 
-  planos() {
-    return this.dados.query(
-      `SELECT plano.id, plano.code, plano.name, preco.id AS "priceId", trim(preco.currency) AS currency, preco.amount::text AS amount, preco.billing_period::text AS "billingPeriod"
+  async planos(locale = 'pt-BR') {
+    const idioma = locale === 'en' || locale === 'es' ? locale : 'pt-BR';
+    const linhas = await this.dados.query<{
+      id: string;
+      code: string;
+      name: string;
+      description: string | null;
+      priceId: string;
+      currency: string;
+      amount: string;
+      billingPeriod: string;
+      features: { key: string; value: string }[] | null;
+    }[]>(
+      `SELECT plano.id, plano.code,
+              COALESCE(traducao.name, plano.name) AS name,
+              COALESCE(traducao.description, plano.description) AS description,
+              preco.id AS "priceId", trim(preco.currency) AS currency, preco.amount::text AS amount, preco.billing_period::text AS "billingPeriod",
+              COALESCE(
+                (SELECT json_agg(json_build_object('key', feature.feature_key, 'value', feature.feature_value #>> '{}') ORDER BY feature.feature_key)
+                 FROM subscription.plan_features feature WHERE feature.plan_id = plano.id),
+                '[]'::json
+              ) AS features
        FROM subscription.plans plano
        JOIN subscription.plan_prices preco ON preco.plan_id = plano.id AND preco.is_active
+       LEFT JOIN subscription.plan_translations traducao ON traducao.plan_id = plano.id AND traducao.locale = $1
        WHERE plano.is_active AND NOT plano.is_free
        ORDER BY plano.name`,
+      [idioma],
     );
+    return linhas.map((linha) => ({ ...linha, features: linha.features ?? [] }));
   }
 
   metodos() {
@@ -62,9 +98,9 @@ export class AssinaturaUseCase {
     );
   }
 
-  async assinar(userId: string, planPriceId: string, method: 'credit_card' | 'boleto' | 'pix') {
-    const precos = await this.dados.query<{ plan_id: string; amount: string; code: string }[]>(
-      `SELECT preco.plan_id, preco.amount::text AS amount, plano.code
+  async assinar(userId: string, planPriceId: string, method: 'credit_card' | 'boleto' | 'pix', checkout: CheckoutLimpo) {
+    const precos = await this.dados.query<{ plan_id: string; amount: string; code: string; name: string; billing_period: string; duration_days: number | null }[]>(
+      `SELECT preco.plan_id, preco.amount::text AS amount, plano.code, plano.name, preco.billing_period::text AS billing_period, preco.duration_days
        FROM subscription.plan_prices preco
        JOIN subscription.plans plano ON plano.id = preco.plan_id
        WHERE preco.id = $1 AND preco.is_active AND plano.is_active AND NOT plano.is_free`,
@@ -72,39 +108,54 @@ export class AssinaturaUseCase {
     );
     if (precos.length === 0) return 'plano' as const;
     if (!(await this.metodoLigado(method))) return 'metodo' as const;
-    const resultado = await this.cobranca.cobrar({ amount: Number(precos[0].amount), method, description: precos[0].code });
+    const pessoa = await this.pessoa(userId);
+    const resultado = await this.cobranca.cobrar({
+      amount: Number(precos[0].amount),
+      method,
+      description: precos[0].name,
+      cycle: cicloAsaas(precos[0].billing_period),
+      customer: pessoa && checkout.cpfCnpj ? { userId, name: pessoa.name ?? pessoa.email, email: pessoa.email, cpfCnpj: checkout.cpfCnpj, phone: checkout.phone, postalCode: checkout.postalCode, addressNumber: checkout.addressNumber } : undefined,
+      card: checkout.card ?? undefined,
+      customerId: pessoa?.customer_id,
+    });
     await this.log('asaas', 'subscription.create', resultado.estado === 'falhou' ? 'failed' : 'ok');
     if (resultado.estado === 'falhou') return 'cobranca' as const;
     const pago = resultado.estado === 'pago';
+    const dias = diasDoCiclo(precos[0].billing_period, precos[0].duration_days);
     const criadas = await this.dados.query<{ id: string }[]>(
       `INSERT INTO subscription.user_subscriptions
          (user_id, plan_id, plan_price_id, status, provider, provider_subscription_id, started_at, current_period_start, current_period_end)
-       VALUES ($1, $2, $3, $4::subscription.subscription_status, 'asaas', $5, clock_timestamp(), clock_timestamp(), clock_timestamp() + interval '30 days')
+       VALUES ($1, $2, $3, $4::subscription.subscription_status, 'asaas', $5, clock_timestamp(), clock_timestamp(), clock_timestamp() + make_interval(days => $6::int))
        RETURNING id`,
-      [userId, precos[0].plan_id, planPriceId, pago ? 'active' : 'past_due', resultado.providerSubscriptionId],
+      [userId, precos[0].plan_id, planPriceId, pago ? 'active' : 'past_due', resultado.providerSubscriptionId, dias],
     );
     await this.dados.query(
       `INSERT INTO subscription.subscription_payments (subscription_id, provider_payment_id, amount, currency, status, paid_at)
        VALUES ($1, $2, $3, 'BRL', $4, CASE WHEN $5 THEN clock_timestamp() ELSE NULL END)`,
       [criadas[0].id, resultado.providerPaymentId, precos[0].amount, pago ? 'paid' : 'pending', pago],
     );
+    await this.gravarCheckout(criadas[0].id, method, resultado);
+    await this.gravarCliente(userId, resultado.providerCustomerId);
     return this.atual(userId);
   }
 
   async trocar(userId: string, subscriptionId: string, planPriceId: string) {
-    const atuais = await this.dados.query<{ plan_id: string }[]>(
-      `SELECT plan_id FROM subscription.user_subscriptions WHERE id = $1 AND user_id = $2 AND status = 'active' AND provider_subscription_id IS NOT NULL`,
+    const atuais = await this.dados.query<{ provider_subscription_id: string }[]>(
+      `SELECT provider_subscription_id FROM subscription.user_subscriptions WHERE id = $1 AND user_id = $2 AND status = 'active' AND provider_subscription_id IS NOT NULL`,
       [subscriptionId, userId],
     );
     if (atuais.length === 0) return 'ausente' as const;
-    const precos = await this.dados.query<{ plan_id: string; amount: string }[]>(
-      `SELECT plan_id, amount::text AS amount FROM subscription.plan_prices WHERE id = $1 AND is_active`,
+    const precos = await this.dados.query<{ plan_id: string; amount: string; billing_period: string }[]>(
+      `SELECT plan_id, amount::text AS amount, billing_period::text AS billing_period FROM subscription.plan_prices WHERE id = $1 AND is_active`,
       [planPriceId],
     );
     if (precos.length === 0) return 'plano' as const;
-    const resultado = await this.cobranca.cobrar({ amount: Number(precos[0].amount), method: 'credit_card', description: 'troca' });
-    await this.log('asaas', 'subscription.change', resultado.estado);
-    if (resultado.estado !== 'pago') return 'cobranca' as const;
+    const ciclo = cicloAsaas(precos[0].billing_period);
+    const confirmou = this.cobranca.atualizarPlano
+      ? await this.cobranca.atualizarPlano(atuais[0].provider_subscription_id, Number(precos[0].amount), ciclo)
+      : (await this.cobranca.cobrar({ amount: Number(precos[0].amount), method: 'credit_card', description: 'troca' })).estado === 'pago';
+    await this.log('asaas', 'subscription.change', confirmou ? 'pago' : 'falhou');
+    if (!confirmou) return 'cobranca' as const;
     await this.dados.query(
       `UPDATE subscription.user_subscriptions SET plan_id = $2, plan_price_id = $3, updated_at = clock_timestamp() WHERE id = $1`,
       [subscriptionId, precos[0].plan_id, planPriceId],
@@ -113,27 +164,117 @@ export class AssinaturaUseCase {
   }
 
   async cancelar(userId: string, subscriptionId: string) {
-    const linhas = await this.dados.query(
-      `UPDATE subscription.user_subscriptions
-       SET cancel_at_period_end = true, cancelled_at = clock_timestamp(), updated_at = clock_timestamp()
-       WHERE id = $1 AND user_id = $2 AND status = 'active'
-       RETURNING id`,
+    const atuais = await this.dados.query<{ provider_subscription_id: string | null }[]>(
+      `SELECT provider_subscription_id FROM subscription.user_subscriptions WHERE id = $1 AND user_id = $2 AND status = 'active'`,
       [subscriptionId, userId],
     );
-    if (linhasRetornadas(linhas).length === 0) return 'ausente' as const;
+    if (atuais.length === 0) return 'ausente' as const;
+    if (atuais[0].provider_subscription_id && this.cobranca.cancelarAssinatura) {
+      const cancelou = await this.cobranca.cancelarAssinatura(atuais[0].provider_subscription_id);
+      await this.log('asaas', 'subscription.cancel', cancelou ? 'ok' : 'falhou');
+      if (!cancelou) return 'cobranca' as const;
+    }
+    await this.dados.query(
+      `UPDATE subscription.user_subscriptions
+       SET cancel_at_period_end = true, cancelled_at = clock_timestamp(), updated_at = clock_timestamp()
+       WHERE id = $1`,
+      [subscriptionId],
+    );
+    return this.atual(userId);
+  }
+
+  async alterarMeio(userId: string, subscriptionId: string, method: 'credit_card' | 'boleto' | 'pix') {
+    if (!(await this.metodoLigado(method))) return 'metodo' as const;
+    const atuais = await this.dados.query<{ provider_subscription_id: string }[]>(
+      `SELECT provider_subscription_id FROM subscription.user_subscriptions
+       WHERE id = $1 AND user_id = $2 AND status IN ('active', 'past_due') AND provider_subscription_id IS NOT NULL`,
+      [subscriptionId, userId],
+    );
+    if (atuais.length === 0) return 'ausente' as const;
+    if (!this.cobranca.alterarMeio) return 'cobranca' as const;
+    const alterou = await this.cobranca.alterarMeio(atuais[0].provider_subscription_id, method);
+    await this.log('asaas', 'subscription.method', alterou ? 'ok' : 'falhou');
+    if (!alterou) return 'cobranca' as const;
+    return this.atual(userId);
+  }
+
+  async trocarCartao(userId: string, subscriptionId: string, checkout: CheckoutLimpo) {
+    if (!checkout.card || !checkout.cpfCnpj) return 'cartao' as const;
+    const atuais = await this.dados.query<{ provider_subscription_id: string }[]>(
+      `SELECT provider_subscription_id FROM subscription.user_subscriptions
+       WHERE id = $1 AND user_id = $2 AND provider_subscription_id IS NOT NULL`,
+      [subscriptionId, userId],
+    );
+    if (atuais.length === 0) return 'ausente' as const;
+    if (!this.cobranca.trocarCartao) return 'cobranca' as const;
+    const pessoa = await this.pessoa(userId);
+    if (!pessoa) return 'conta' as const;
+    const resultado = await this.cobranca.trocarCartao({
+      amount: 0,
+      method: 'credit_card',
+      description: 'cartao',
+      subscriptionId: atuais[0].provider_subscription_id,
+      customerId: pessoa.customer_id,
+      customer: { userId, name: pessoa.name ?? pessoa.email, email: pessoa.email, cpfCnpj: checkout.cpfCnpj, phone: checkout.phone, postalCode: checkout.postalCode, addressNumber: checkout.addressNumber },
+      card: checkout.card,
+    });
+    await this.log('asaas', 'subscription.card', resultado.estado === 'falhou' ? 'falhou' : 'ok');
+    if (resultado.estado === 'falhou') return 'cobranca' as const;
+    await this.gravarCheckout(subscriptionId, 'credit_card', resultado);
+    await this.gravarCliente(userId, resultado.providerCustomerId);
     return this.atual(userId);
   }
 
   faturas(userId: string) {
     return this.dados.query(
-      `SELECT pagamento.id, pagamento.amount::text AS amount, trim(pagamento.currency) AS currency, pagamento.status, pagamento.paid_at AS "paidAt", plano.code
+      `SELECT pagamento.id, pagamento.amount::text AS amount, trim(pagamento.currency) AS currency, pagamento.status,
+              pagamento.paid_at AS "paidAt", pagamento.provider_payment_id AS "providerPaymentId",
+              plano.code, plano.name,
+              evento.payload->>'method' AS method,
+              evento.payload->>'invoiceUrl' AS "invoiceUrl",
+              evento.payload->>'bankSlipUrl' AS "bankSlipUrl",
+              evento.payload->>'pixPayload' AS "pixPayload",
+              evento.payload->>'cardBrand' AS "cardBrand",
+              evento.payload->>'cardLast4' AS "cardLast4"
        FROM subscription.subscription_payments pagamento
        JOIN subscription.user_subscriptions assinatura ON assinatura.id = pagamento.subscription_id
        JOIN subscription.plans plano ON plano.id = assinatura.plan_id
+       LEFT JOIN LATERAL (
+         SELECT payload FROM subscription.subscription_events
+         WHERE subscription_id = assinatura.id AND event_type = 'checkout.created'
+           AND (payload->>'providerPaymentId' IS NULL OR payload->>'providerPaymentId' = pagamento.provider_payment_id)
+         ORDER BY created_at DESC
+         LIMIT 1
+       ) evento ON true
        WHERE assinatura.user_id = $1
        ORDER BY pagamento.created_at DESC`,
       [userId],
     );
+  }
+
+  async fatura(userId: string, paymentId: string) {
+    const linhas = await this.dados.query<Record<string, unknown>[]>(
+      `SELECT pagamento.id, pagamento.amount::text AS amount, trim(pagamento.currency) AS currency, pagamento.status,
+              pagamento.paid_at AS "paidAt", pagamento.refunded_at AS "refundedAt",
+              pagamento.provider_payment_id AS "providerPaymentId", pagamento.created_at AS "createdAt",
+              plano.code, plano.name,
+              evento.payload AS checkout
+       FROM subscription.subscription_payments pagamento
+       JOIN subscription.user_subscriptions assinatura ON assinatura.id = pagamento.subscription_id
+       JOIN subscription.plans plano ON plano.id = assinatura.plan_id
+       LEFT JOIN LATERAL (
+         SELECT payload FROM subscription.subscription_events
+         WHERE subscription_id = assinatura.id AND event_type = 'checkout.created'
+         ORDER BY created_at DESC LIMIT 1
+       ) evento ON true
+       WHERE pagamento.id = $1 AND assinatura.user_id = $2`,
+      [paymentId, userId],
+    );
+    if (linhas.length === 0) return 'ausente' as const;
+    const linha = linhas[0];
+    const providerPaymentId = typeof linha.providerPaymentId === 'string' ? linha.providerPaymentId : null;
+    const aoVivo = providerPaymentId && this.cobranca.detalhe ? await this.cobranca.detalhe(providerPaymentId) : null;
+    return { ...linha, checkout: semSegredo((linha.checkout as Record<string, unknown> | null) ?? {}), aoVivo };
   }
 
   async resgatarCupom(userId: string, code: string) {
@@ -474,6 +615,70 @@ export class AssinaturaUseCase {
     await this.dados.query(
       `INSERT INTO integration.integration_logs (provider, operation, status, response_code) VALUES ($1, $2, $3, $4)`,
       [provider, operation, status, status === 'failed' || status === 'falhou' ? 502 : 200],
+    );
+  }
+
+  private async pessoa(userId: string): Promise<{ email: string; name: string | null; customer_id: string | null } | null> {
+    const linhas = await this.dados.query<{ email: string; name: string | null; customer_id: string | null }[]>(
+      `SELECT conta.email, perfil.display_name AS name,
+              (SELECT external_id FROM integration.external_references
+               WHERE entity_type = 'user' AND entity_id = conta.id AND provider = 'asaas') AS customer_id
+       FROM identity.users conta
+       LEFT JOIN identity.user_profiles perfil ON perfil.user_id = conta.id
+       WHERE conta.id = $1 AND conta.deleted_at IS NULL`,
+      [userId],
+    );
+    return linhas[0] ?? null;
+  }
+
+  private async checkoutDe(userId: string): Promise<(InstrucoesDePagamento & { method: string | null }) | null> {
+    const linhas = await this.dados.query<{ payload: InstrucoesDePagamento & { method?: string } }[]>(
+      `SELECT evento.payload
+       FROM subscription.subscription_events evento
+       JOIN subscription.user_subscriptions assinatura ON assinatura.id = evento.subscription_id
+       WHERE assinatura.user_id = $1 AND evento.event_type = 'checkout.created'
+       ORDER BY evento.created_at DESC
+       LIMIT 1`,
+      [userId],
+    );
+    const payload = linhas[0]?.payload;
+    if (!payload) return null;
+    return {
+      method: payload.method ?? null,
+      invoiceUrl: payload.invoiceUrl ?? null,
+      bankSlipUrl: payload.bankSlipUrl ?? null,
+      pixPayload: payload.pixPayload ?? null,
+      pixImage: payload.pixImage ?? null,
+      cardBrand: payload.cardBrand ?? null,
+      cardLast4: payload.cardLast4 ?? null,
+    };
+  }
+
+  private async gravarCheckout(subscriptionId: string, method: string, resultado: ResultadoDeCobranca): Promise<void> {
+    const payload = {
+      method,
+      providerPaymentId: resultado.providerPaymentId,
+      invoiceUrl: resultado.invoiceUrl,
+      bankSlipUrl: resultado.bankSlipUrl,
+      pixPayload: resultado.pixPayload,
+      pixImage: resultado.pixImage,
+      cardBrand: resultado.cardBrand,
+      cardLast4: resultado.cardLast4,
+    };
+    await this.dados.query(
+      `INSERT INTO subscription.subscription_events (subscription_id, provider, event_type, provider_event_id, payload, processed_at)
+       VALUES ($1, 'asaas', 'checkout.created', $2, $3::jsonb, clock_timestamp())`,
+      [subscriptionId, resultado.providerPaymentId, JSON.stringify(payload)],
+    );
+  }
+
+  private async gravarCliente(userId: string, customerId: string | null): Promise<void> {
+    if (!customerId) return;
+    await this.dados.query(
+      `INSERT INTO integration.external_references (entity_type, entity_id, provider, external_id)
+       VALUES ('user', $1, 'asaas', $2)
+       ON CONFLICT (entity_type, entity_id, provider) DO UPDATE SET external_id = EXCLUDED.external_id`,
+      [userId, customerId],
     );
   }
 }

@@ -19,6 +19,8 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
   AvatarInvalidoError,
+  CapaPadraoInvalidaError,
+  CapaPadraoVisivel,
   PerfilAusenteError,
   PerfilUseCase,
   PerfilVisivel,
@@ -27,7 +29,7 @@ import {
 import { PerfilInvalidoError } from '../../../domain/perfil';
 import { UsernameEmUsoError } from '../../../domain/ports/perfil-repositorio.port';
 import { LocaleOficial } from '../../../domain/value-objects/idioma.vo';
-import { EditarPerfilDto } from '../dto/perfil.dto';
+import { EditarPerfilDto, EscolherCapaPadraoDto } from '../dto/perfil.dto';
 import { AccessTokenGuard, AccessTokenOpcionalGuard, RequestComConta, RequestComContaOpcional } from '../guards/access-token.guard';
 import { ChaveMensagemPerfil, mensagemPerfil } from '../mensagens-perfil';
 
@@ -67,25 +69,69 @@ export class MeuPerfilController {
   @UseInterceptors(FileInterceptor('arquivo', { limits: { fileSize: LIMITE_MULTER } }))
   async avatar(
     @Req() request: RequestComConta,
-    @UploadedFile() arquivo: { buffer?: Buffer; mimetype?: string; size?: number } | undefined,
+    @UploadedFile() arquivo: { buffer?: Buffer; mimetype?: string; size?: number; originalname?: string } | undefined,
     @Query('idioma') idioma?: string,
   ): Promise<{ mensagem: string }> {
     const locale = localeDe(idioma);
-    if (!arquivo?.buffer || !arquivo.mimetype) {
+    if (!arquivo?.buffer?.length) {
       throw new HttpException({ message: mensagemPerfil('avatarTipo', locale) }, HttpStatus.BAD_REQUEST);
     }
-    await executar(() => this.perfil.definirAvatar(request.contaId, arquivo.buffer as Buffer, arquivo.mimetype as string), locale);
+    const mime = mimeDeUpload(arquivo);
+    await executar(() => this.perfil.definirAvatar(request.contaId, arquivo.buffer as Buffer, mime), locale);
     return { mensagem: mensagemPerfil('fotoAtualizada', locale) };
   }
 
   @Get('avatar')
   async baixarMeu(@Req() request: RequestComConta, @Query('idioma') idioma?: string): Promise<StreamableFile> {
     const meu = await executar(() => this.perfil.meu(request.contaId), localeDe(idioma));
-    return this.enviar(meu.usuario, request.contaId, localeDe(idioma));
+    return this.enviarAvatar(meu.usuario, request.contaId, localeDe(idioma));
   }
 
-  private async enviar(username: string, espectadorId: string | null, locale: LocaleOficial): Promise<StreamableFile> {
+  @Get('covers/defaults')
+  listarCapasPadrao(): { capas: CapaPadraoVisivel[] } {
+    return { capas: this.perfil.listarCapasPadrao() };
+  }
+
+  @Post('cover')
+  @UseInterceptors(FileInterceptor('arquivo', { limits: { fileSize: LIMITE_MULTER } }))
+  async capa(
+    @Req() request: RequestComConta,
+    @UploadedFile() arquivo: { buffer?: Buffer; mimetype?: string; size?: number; originalname?: string } | undefined,
+    @Query('idioma') idioma?: string,
+  ): Promise<{ mensagem: string }> {
+    const locale = localeDe(idioma);
+    if (!arquivo?.buffer?.length) {
+      throw new HttpException({ message: mensagemPerfil('avatarTipo', locale) }, HttpStatus.BAD_REQUEST);
+    }
+    const mime = mimeDeUpload(arquivo);
+    await executar(() => this.perfil.definirCapa(request.contaId, arquivo.buffer as Buffer, mime), locale);
+    return { mensagem: mensagemPerfil('fotoAtualizada', locale) };
+  }
+
+  @Post('cover/default')
+  async capaPadrao(
+    @Req() request: RequestComConta,
+    @Body(corpo(EscolherCapaPadraoDto)) dto: EscolherCapaPadraoDto,
+    @Query('idioma') idioma?: string,
+  ): Promise<{ mensagem: string }> {
+    const locale = localeDe(idioma);
+    await executar(() => this.perfil.escolherCapaPadrao(request.contaId, dto.id), locale);
+    return { mensagem: mensagemPerfil('fotoAtualizada', locale) };
+  }
+
+  @Get('cover')
+  async baixarCapa(@Req() request: RequestComConta, @Query('idioma') idioma?: string): Promise<StreamableFile> {
+    const meu = await executar(() => this.perfil.meu(request.contaId), localeDe(idioma));
+    return this.enviarCapa(meu.usuario, request.contaId, localeDe(idioma));
+  }
+
+  private async enviarAvatar(username: string, espectadorId: string | null, locale: LocaleOficial): Promise<StreamableFile> {
     const arquivo = await executar(() => this.perfil.lerAvatar(username, espectadorId), locale);
+    return new StreamableFile(arquivo.bytes, { type: arquivo.mime });
+  }
+
+  private async enviarCapa(username: string, espectadorId: string | null, locale: LocaleOficial): Promise<StreamableFile> {
+    const arquivo = await executar(() => this.perfil.lerCapa(username, espectadorId), locale);
     return new StreamableFile(arquivo.bytes, { type: arquivo.mime });
   }
 }
@@ -94,6 +140,17 @@ export class MeuPerfilController {
 @UseGuards(AccessTokenOpcionalGuard)
 export class PerfilPublicoController {
   constructor(@Inject(PerfilUseCase) private readonly perfil: PerfilUseCase) {}
+
+  @Get('covers/defaults')
+  listarCapasPadrao(): { capas: CapaPadraoVisivel[] } {
+    return { capas: this.perfil.listarCapasPadrao() };
+  }
+
+  @Get('covers/defaults/:id')
+  async capaPadrao(@Param('id') id: string, @Query('idioma') idioma?: string): Promise<StreamableFile> {
+    const arquivo = await executar(() => this.perfil.lerCapaPadrao(id), localeDe(idioma));
+    return new StreamableFile(arquivo.bytes, { type: arquivo.mime });
+  }
 
   @Get(':username')
   async ver(
@@ -111,6 +168,16 @@ export class PerfilPublicoController {
     @Query('idioma') idioma?: string,
   ): Promise<StreamableFile> {
     const arquivo = await executar(() => this.perfil.lerAvatar(username, request.contaId), localeDe(idioma));
+    return new StreamableFile(arquivo.bytes, { type: arquivo.mime });
+  }
+
+  @Get(':username/cover')
+  async capa(
+    @Param('username') username: string,
+    @Req() request: RequestComContaOpcional,
+    @Query('idioma') idioma?: string,
+  ): Promise<StreamableFile> {
+    const arquivo = await executar(() => this.perfil.lerCapa(username, request.contaId), localeDe(idioma));
     return new StreamableFile(arquivo.bytes, { type: arquivo.mime });
   }
 }
@@ -143,6 +210,9 @@ function httpDe(erro: unknown, locale: LocaleOficial): unknown {
     const chave: ChaveMensagemPerfil = erro.motivo === 'tamanho' ? 'avatarGrande' : 'avatarTipo';
     return new HttpException({ message: mensagemPerfil(chave, locale) }, HttpStatus.BAD_REQUEST);
   }
+  if (erro instanceof CapaPadraoInvalidaError) {
+    return new HttpException({ message: mensagemPerfil('avatarTipo', locale) }, HttpStatus.BAD_REQUEST);
+  }
   if (erro instanceof PerfilAusenteError) {
     return new HttpException({ message: mensagemPerfil('ausente', locale) }, HttpStatus.NOT_FOUND);
   }
@@ -150,6 +220,19 @@ function httpDe(erro: unknown, locale: LocaleOficial): unknown {
 }
 
 function localeDe(valor: string | undefined): LocaleOficial {
-  if (valor === 'pt-BR' || valor === 'pt-PT' || valor === 'en' || valor === 'es') return valor;
+  if (valor === 'pt-BR' || valor === 'en' || valor === 'es') return valor;
   return 'pt-BR';
+}
+
+/** Multer/Flutter às vezes mandam `application/octet-stream` — usa o nome do arquivo. */
+function mimeDeUpload(arquivo: { mimetype?: string; originalname?: string }): string {
+  const bruto = (arquivo.mimetype || '').toLowerCase().trim();
+  if (bruto && bruto !== 'application/octet-stream') {
+    return bruto === 'image/jpg' ? 'image/jpeg' : bruto;
+  }
+  const nome = (arquivo.originalname || '').toLowerCase();
+  if (nome.endsWith('.png')) return 'image/png';
+  if (nome.endsWith('.webp')) return 'image/webp';
+  if (nome.endsWith('.jpg') || nome.endsWith('.jpeg')) return 'image/jpeg';
+  return 'image/jpeg';
 }

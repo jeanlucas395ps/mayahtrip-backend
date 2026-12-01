@@ -707,7 +707,7 @@ function literalDeRetorno(
   arquivo: string,
   mensagens: Record<string, Record<string, string>>,
 ): unknown {
-  const simples = corpo.match(/return \{([\s\S]*?)\};/);
+  const simples = corpo.match(/return \{([\s\S]*?)\};/) ?? corpo.match(/return comCodigoDev\(\s*\{([\s\S]*?)\}\s*,/);
   if (!simples) return undefined;
   const objeto: Record<string, unknown> = {};
   for (const par of partirPorVirgula(simples[1])) {

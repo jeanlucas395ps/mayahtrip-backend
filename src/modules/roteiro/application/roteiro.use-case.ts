@@ -10,13 +10,21 @@ import {
   RoteiroLido,
   RoteiroRepositorio,
 } from '../domain/roteiro.port';
+import { EventoGeracao, GeracaoProgressivaService } from './geracao-progressiva.service';
 
 @Injectable()
 export class RoteiroUseCase {
-  constructor(@Inject(ROTEIRO) private readonly roteiros: RoteiroRepositorio) {}
+  constructor(
+    @Inject(ROTEIRO) private readonly roteiros: RoteiroRepositorio,
+    @Inject(GeracaoProgressivaService) private readonly geracao: GeracaoProgressivaService,
+  ) {}
 
   ler(userId: string, viagemId: string): Promise<RoteiroLido | 'ausente'> {
     return this.roteiros.ler(userId, viagemId);
+  }
+
+  lerComoAdmin(viagemId: string): Promise<RoteiroLido | 'ausente'> {
+    return this.roteiros.lerComoAdmin(viagemId);
   }
 
   criarDia(userId: string, viagemId: string, dia: DiaNovo): Promise<RoteiroLido | FalhaRoteiro> {
@@ -53,8 +61,24 @@ export class RoteiroUseCase {
     return this.roteiros.reordenarParadas(userId, viagemId, diaId, stopIds);
   }
 
-  gerar(userId: string, viagemId: string, pedido: PedidoDeGeracao, chave?: string | null): Promise<GeracaoLida | FalhaRoteiro> {
-    return this.roteiros.gerar(userId, viagemId, pedido, chave);
+  async gerar(
+    userId: string,
+    viagemId: string,
+    pedido: PedidoDeGeracao,
+    chave?: string | null,
+  ): Promise<GeracaoLida | FalhaRoteiro> {
+    const resultado = await this.roteiros.gerar(userId, viagemId, pedido, chave);
+    if (typeof resultado === 'string') return resultado;
+    if (resultado.status === 'running') {
+      void this.geracao.rodar(resultado.jobId, viagemId, resultado.itineraryId);
+    } else {
+      void this.geracao.emitirCatalogoPronto(resultado.jobId, resultado.itineraryId);
+    }
+    return resultado;
+  }
+
+  ouvirGeracao(jobId: string, listener: (evento: EventoGeracao) => void): () => void {
+    return this.geracao.on(jobId, listener);
   }
 
   otimizar(userId: string, viagemId: string): Promise<RoteiroLido | FalhaRoteiro> {

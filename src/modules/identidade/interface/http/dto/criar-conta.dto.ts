@@ -38,6 +38,6 @@ export class CriarContaDto {
    * fechada em `BUSINESS/02` — decisão de implementação desta fatia.
    */
   @IsOptional()
-  @IsIn(['pt-BR', 'pt-PT', 'en', 'es'])
+  @IsIn(['pt-BR', 'en', 'es'])
   idioma?: string;
 }

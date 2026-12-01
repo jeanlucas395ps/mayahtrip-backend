@@ -138,6 +138,8 @@ export class CatalogoAdminController {
       longitude?: number;
       isPopular?: boolean;
       popularSort?: number;
+      isRelevant?: boolean;
+      relevantSort?: number;
     },
   ) {
     const cidade = await this.catalogo.salvarCidade(null, dto);
@@ -158,6 +160,8 @@ export class CatalogoAdminController {
       longitude?: number;
       isPopular?: boolean;
       popularSort?: number;
+      isRelevant?: boolean;
+      relevantSort?: number;
     },
   ) {
     const cidade = await this.catalogo.salvarCidade(id, dto);

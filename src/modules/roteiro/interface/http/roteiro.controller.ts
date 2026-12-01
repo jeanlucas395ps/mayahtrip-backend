@@ -1,5 +1,25 @@
-import { Body, Controller, Delete, Get, Headers, HttpCode, HttpException, HttpStatus, Inject, Param, Patch, Post, Req, UseGuards, ValidationPipe } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Headers,
+  HttpCode,
+  HttpException,
+  HttpStatus,
+  Inject,
+  MessageEvent,
+  Param,
+  Patch,
+  Post,
+  Req,
+  Sse,
+  UseGuards,
+  ValidationPipe,
+} from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { Observable } from 'rxjs';
+import { DataSource } from 'typeorm';
 import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface/http/guards/access-token.guard';
 import { RoteiroUseCase } from '../../application/roteiro.use-case';
 import { FalhaRoteiro, GeracaoLida, RoteiroLido } from '../../domain/roteiro.port';
@@ -9,7 +29,10 @@ import { DeslocamentoDto, DiaDto, GerarDto, ParadaDto, ReordenarParadasDto } fro
 @Controller('trips/:id/itinerary')
 @UseGuards(AccessTokenGuard)
 export class RoteiroController {
-  constructor(@Inject(RoteiroUseCase) private readonly roteiros: RoteiroUseCase) {}
+  constructor(
+    @Inject(RoteiroUseCase) private readonly roteiros: RoteiroUseCase,
+    @Inject(DataSource) private readonly dados: DataSource,
+  ) {}
 
   @Get()
   async ler(@Req() request: RequestComConta, @Param('id') id: string): Promise<RoteiroLido> {
@@ -55,6 +78,37 @@ export class RoteiroController {
     const normalizada = normalizarChave(chave);
     if (normalizada === 'invalida') throw new HttpException({ message: 'A chave de idempotência é inválida.' }, HttpStatus.BAD_REQUEST);
     return responderGeracao(this.roteiros.gerar(request.contaId, id, dto ?? {}, normalizada));
+  }
+
+  /** Grill 0003: stream progressivo da geração (`titles` → `stop_ready` → `done`). */
+  @Sse('generate/:jobId/stream')
+  async streamGeracao(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Param('jobId') jobId: string,
+  ): Promise<Observable<MessageEvent>> {
+    const jobs = await this.dados.query<{ id: string }[]>(
+      `SELECT j.id
+       FROM itinerary.itinerary_generation_jobs j
+       JOIN travel.trips t ON t.id = j.trip_id AND t.deleted_at IS NULL
+       LEFT JOIN travel.trip_participants p
+         ON p.trip_id = t.id AND p.user_id = $3 AND p.removed_at IS NULL
+       WHERE j.id = $1 AND j.trip_id = $2
+         AND (t.owner_user_id = $3 OR p.id IS NOT NULL)`,
+      [jobId, id, request.contaId],
+    );
+    if (jobs.length === 0) {
+      throw new HttpException({ message: 'Job de geração não encontrado.' }, HttpStatus.NOT_FOUND);
+    }
+    return new Observable<MessageEvent>((subscriber) => {
+      const off = this.roteiros.ouvirGeracao(jobId, (evento) => {
+        subscriber.next({ data: evento } as MessageEvent);
+        if (evento.type === 'done' || evento.type === 'error') {
+          subscriber.complete();
+        }
+      });
+      return () => off();
+    });
   }
 
   @Post('optimize')

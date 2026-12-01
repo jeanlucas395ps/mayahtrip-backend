@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { CATEGORIAS_LUGAR, idEstavelCategoria, idEstavelGoogle } from '../../domain/categoria-lugar';
 import {
   BuscaLugaresOpcoes,
   CatalogoRepositorio,
@@ -12,6 +13,7 @@ import {
   DicaLida,
   MidiaLida,
   PaginaDeLugares,
+  PayloadUpsertOsm,
   PrecoLido,
   ReferenciaLida,
   ResumoLido,
@@ -87,29 +89,10 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
       ? [idioma, lat, lng, comoBusca(texto), pageSize, offset]
       : [idioma, lat, lng, pageSize, offset];
 
+    // Sem texto: só catálogo local por proximidade. Com texto: distância + relevância.
     const ordenacao = temBusca
       ? `ORDER BY distance_km ASC, COALESCE(total_reviews, 0) DESC, name ASC, id ASC`
-      : `ORDER BY
-           CASE WHEN id IN (SELECT id FROM top5) THEN 0 ELSE 1 END,
-           CASE WHEN id IN (SELECT id FROM top5) THEN relevance_score ELSE NULL END DESC NULLS LAST,
-           distance_km ASC,
-           name ASC,
-           id ASC`;
-
-    const cteTopo = temBusca
-      ? ''
-      : `,
-       top5 AS (
-         SELECT id
-         FROM base
-         WHERE distance_km <= 3
-         ORDER BY
-           CASE WHEN is_relevant THEN 0 ELSE 1 END,
-           relevant_sort ASC,
-           relevance_score DESC,
-           distance_km ASC
-         LIMIT 5
-       )`;
+      : `ORDER BY distance_km ASC, COALESCE(total_reviews, 0) DESC, name ASC, id ASC`;
 
     const linhas = await this.dados.query<(LinhaLugar & { distance_km: string; total_reviews: string | null })[]>(
       `WITH base AS (
@@ -120,27 +103,16 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
                 c.id AS city_id,
                 COALESCE(tc.translated_name, c.name) AS city_name,
                 (${distanciaSql}) AS distance_km,
-                COALESCE(rs.total_reviews, 0) AS total_reviews,
-                COALESCE(posts.cnt, 0) AS posts_count,
-                (rp.place_id IS NOT NULL) AS is_relevant,
-                COALESCE(rp.sort_order, 2147483647) AS relevant_sort,
-                (COALESCE(rs.total_reviews, 0) + COALESCE(posts.cnt, 0) * 3
-                  + CASE WHEN rp.place_id IS NOT NULL THEN 1000 ELSE 0 END) AS relevance_score
+                COALESCE(rs.total_reviews, 0) AS total_reviews
          FROM catalog.places p
          LEFT JOIN catalog.place_translations t ON t.place_id = p.id AND t.locale = $1
          LEFT JOIN geography.cities c ON c.id = p.city_id
          LEFT JOIN geography.geographic_translations tc
            ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $1
          LEFT JOIN catalog.place_ratings_summary rs ON rs.place_id = p.id
-         LEFT JOIN catalog.relevant_places rp ON rp.place_id = p.id
-         LEFT JOIN (
-           SELECT place_id, COUNT(*)::int AS cnt
-           FROM community.post_places
-           GROUP BY place_id
-         ) posts ON posts.place_id = p.id
          WHERE p.status = 'active'
            ${filtroTexto(qList ?? "''")}
-       )${cteTopo}
+       )
        SELECT id, slug, name, description, latitude, longitude, website_url, phone, city_id, city_name,
               distance_km, total_reviews
        FROM base
@@ -161,6 +133,8 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
         const dist = Number(linha.distance_km);
         return {
           ...item,
+          source: 'local' as const,
+          skeleton: false,
           distanceKm: Number.isFinite(dist) && dist < 900000 ? Math.round(dist * 10) / 10 : null,
         };
       }),
@@ -168,6 +142,226 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
       page,
       pageSize,
     };
+  }
+
+  async idsPorOsm(externalIds: string[]): Promise<Map<string, string>> {
+    const mapa = new Map<string, string>();
+    if (externalIds.length === 0) return mapa;
+    const linhas = await this.dados.query<{ external_id: string; place_id: string }[]>(
+      `SELECT external_id, place_id
+       FROM catalog.place_external_references
+       WHERE provider = 'osm' AND external_id = ANY($1::text[])`,
+      [externalIds],
+    );
+    for (const linha of linhas) mapa.set(linha.external_id, linha.place_id);
+    return mapa;
+  }
+
+  async enfileirarUpsertOsm(payload: PayloadUpsertOsm, eventType: string): Promise<void> {
+    await this.dados.query(
+      `INSERT INTO platform.outbox_events (aggregate_type, aggregate_id, event_type, payload)
+       SELECT 'place', $1::uuid, $2::varchar(150), $3::jsonb
+       WHERE NOT EXISTS (
+         SELECT 1 FROM platform.outbox_events
+         WHERE aggregate_type = 'place'
+           AND aggregate_id = $1::uuid
+           AND event_type = $2::varchar(150)
+           AND published_at IS NULL
+       )`,
+      [payload.placeId, eventType, JSON.stringify(payload)],
+    );
+  }
+
+  async upsertDeOsm(payload: PayloadUpsertOsm): Promise<string> {
+    const provider = payload.provider ?? 'osm';
+    const externalId = payload.externalId;
+    const existentes = await this.dados.query<{ place_id: string }[]>(
+      `SELECT place_id FROM catalog.place_external_references
+       WHERE provider = $1 AND external_id = $2`,
+      [provider, externalId],
+    );
+    const placeId = existentes[0]?.place_id ?? payload.placeId;
+    const slug =
+      provider === 'google_places'
+        ? `gplace-${externalId}`.slice(0, 180)
+        : `osm-${payload.osmType}-${payload.osmId}`.slice(0, 180);
+    const categoryId = idEstavelCategoria(payload.categorySlug);
+    const externalUrl =
+      provider === 'google_places'
+        ? `https://www.google.com/maps/place/?q=place_id:${externalId}`
+        : `https://www.openstreetmap.org/${payload.osmType}/${payload.osmId}`;
+    const metadata = {
+      osmType: payload.osmType,
+      osmId: payload.osmId,
+      displayName: payload.displayName,
+      countryCode: payload.countryCode,
+      googlePhotoReference: payload.googlePhotoReference ?? null,
+      types: payload.types ?? [],
+      businessStatus: payload.businessStatus ?? null,
+      priceLevel: payload.priceLevel ?? null,
+      openingHoursWeekdayText: payload.openingHoursWeekdayText ?? [],
+      reviews: payload.reviews ?? [],
+      detalhe: payload.googleDetalheBruto ?? null,
+      fotosValidadas: (payload.fotosValidadas ?? []).map((f) => ({
+        url: f.url,
+        reference: f.reference ?? null,
+        width: f.width ?? null,
+        height: f.height ?? null,
+      })),
+    };
+
+    await this.dados.query(
+      `INSERT INTO catalog.places
+         (id, slug, name, description, latitude, longitude, website_url, phone, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active')
+       ON CONFLICT (id) DO UPDATE
+         SET name = EXCLUDED.name,
+             description = COALESCE(EXCLUDED.description, catalog.places.description),
+             latitude = EXCLUDED.latitude,
+             longitude = EXCLUDED.longitude,
+             website_url = COALESCE(EXCLUDED.website_url, catalog.places.website_url),
+             phone = COALESCE(EXCLUDED.phone, catalog.places.phone),
+             updated_at = clock_timestamp()`,
+      [
+        placeId,
+        slug,
+        payload.name,
+        payload.description ?? null,
+        payload.lat,
+        payload.lng,
+        payload.website ?? null,
+        payload.phone ?? null,
+      ],
+    );
+
+    await this.dados.query(
+      `INSERT INTO catalog.place_external_references
+         (place_id, provider, external_id, external_url, provider_metadata, last_synced_at)
+       VALUES ($1, $2, $3, $4, $5::jsonb, clock_timestamp())
+       ON CONFLICT (provider, external_id) DO UPDATE
+         SET place_id = EXCLUDED.place_id,
+             external_url = EXCLUDED.external_url,
+             provider_metadata = EXCLUDED.provider_metadata,
+             last_synced_at = clock_timestamp()`,
+      [placeId, provider, externalId, externalUrl, JSON.stringify(metadata)],
+    );
+
+    await this.dados.query(
+      `INSERT INTO catalog.place_translations (place_id, locale, name, description)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (place_id, locale) DO UPDATE
+         SET name = EXCLUDED.name,
+             description = COALESCE(EXCLUDED.description, catalog.place_translations.description)`,
+      [placeId, payload.idioma, payload.name, payload.description ?? null],
+    );
+
+    await this.dados.query(
+      `INSERT INTO catalog.place_categories (id, slug)
+       VALUES ($1, $2)
+       ON CONFLICT (slug) DO NOTHING`,
+      [categoryId, payload.categorySlug],
+    );
+    await this.dados.query(
+      `INSERT INTO catalog.place_category_relations (place_id, category_id)
+       VALUES ($1, $2)
+       ON CONFLICT DO NOTHING`,
+      [placeId, categoryId],
+    );
+
+    if (payload.line1 || payload.neighborhood) {
+      const ja = await this.dados.query<{ id: string }[]>(
+        `SELECT id FROM catalog.place_addresses WHERE place_id = $1 LIMIT 1`,
+        [placeId],
+      );
+      if (ja[0]) {
+        await this.dados.query(
+          `UPDATE catalog.place_addresses SET line1 = COALESCE($2, line1), neighborhood = COALESCE($3, neighborhood)
+           WHERE id = $1`,
+          [ja[0].id, payload.line1, payload.neighborhood],
+        );
+      } else {
+        await this.dados.query(
+          `INSERT INTO catalog.place_addresses (place_id, line1, neighborhood)
+           VALUES ($1, $2, $3)`,
+          [placeId, payload.line1, payload.neighborhood],
+        );
+      }
+    }
+
+    if (payload.rating != null || payload.userRatingsTotal != null) {
+      await this.dados.query(
+        `INSERT INTO catalog.place_ratings_summary (place_id, average_rating, total_reviews, updated_at)
+         VALUES ($1, $2, COALESCE($3, 0), clock_timestamp())
+         ON CONFLICT (place_id) DO UPDATE
+           SET average_rating = COALESCE(EXCLUDED.average_rating, catalog.place_ratings_summary.average_rating),
+               total_reviews = COALESCE(EXCLUDED.total_reviews, catalog.place_ratings_summary.total_reviews),
+               updated_at = clock_timestamp()`,
+        [placeId, payload.rating ?? null, payload.userRatingsTotal ?? 0],
+      );
+    }
+
+    if (payload.priceLevel != null) {
+      const precos = await this.dados.query<{ id: string }[]>(
+        `SELECT id FROM catalog.place_price_information WHERE place_id = $1 LIMIT 1`,
+        [placeId],
+      );
+      if (precos[0]) {
+        await this.dados.query(
+          `UPDATE catalog.place_price_information
+           SET price_level = $2, updated_at = clock_timestamp()
+           WHERE id = $1`,
+          [precos[0].id, payload.priceLevel],
+        );
+      } else {
+        await this.dados.query(
+          `INSERT INTO catalog.place_price_information (place_id, price_level)
+           VALUES ($1, $2)`,
+          [placeId, payload.priceLevel],
+        );
+      }
+    }
+
+    if (payload.openingHoursPeriods && payload.openingHoursPeriods.length > 0) {
+      await this.dados.query(`DELETE FROM catalog.place_opening_hours WHERE place_id = $1`, [placeId]);
+      for (const periodo of payload.openingHoursPeriods) {
+        const weekday = periodo.open.day;
+        if (weekday < 0 || weekday > 6) continue;
+        const opening = horaGoogle(periodo.open.time);
+        const closing = periodo.close ? horaGoogle(periodo.close.time) : null;
+        await this.dados.query(
+          `INSERT INTO catalog.place_opening_hours (place_id, weekday, opening_time, closing_time, is_closed)
+           VALUES ($1, $2, $3::time, $4::time, false)`,
+          [placeId, weekday, opening, closing],
+        );
+      }
+    }
+
+    if (payload.fotosValidadas && payload.fotosValidadas.length > 0) {
+      await this.dados.query(
+        `DELETE FROM catalog.place_media
+         WHERE place_id = $1
+           AND external_url IS NOT NULL
+           AND storage_key IS NULL
+           AND attribution = 'Google Places'`,
+        [placeId],
+      );
+      let ordem = 0;
+      for (const foto of payload.fotosValidadas) {
+        const midiaId = idEstavelGoogle(`media:${externalId}:${foto.url}`);
+        await this.dados.query(
+          `INSERT INTO catalog.place_media
+             (id, place_id, media_type, external_url, attribution, sort_order)
+           VALUES ($1, $2, 'photo', $3, 'Google Places', $4)
+           ON CONFLICT (id) DO UPDATE
+             SET external_url = EXCLUDED.external_url,
+                 attribution = EXCLUDED.attribution,
+                 sort_order = EXCLUDED.sort_order`,
+          [midiaId, placeId, foto.url, ordem++],
+        );
+      }
+    }
+
+    return placeId;
   }
 
   async lugar(id: string, idioma: IdiomaCatalogo): Promise<LugarLido | null> {
@@ -214,6 +408,17 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
       [lugarId, midiaId],
     );
     return linhas[0]?.storage_key ?? null;
+  }
+
+  async urlExternaDeMidia(lugarId: string, midiaId: string): Promise<string | null> {
+    const linhas = await this.dados.query<{ external_url: string }[]>(
+      `SELECT m.external_url
+       FROM catalog.place_media m
+       JOIN catalog.places p ON p.id = m.place_id
+       WHERE p.id = $1 AND p.status = 'active' AND m.id = $2 AND m.external_url IS NOT NULL`,
+      [lugarId, midiaId],
+    );
+    return linhas[0]?.external_url ?? null;
   }
 
   private async enderecos(lugarId: string): Promise<EnderecoLido[]> {
@@ -276,10 +481,10 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
   }
 
   private async midias(lugarId: string): Promise<MidiaLida[]> {
-    const linhas = await this.dados.query<LinhaMidia[]>(
-      `SELECT id, media_type, attribution, sort_order
+    const linhas = await this.dados.query<(LinhaMidia & { external_url: string | null })[]>(
+      `SELECT id, media_type, attribution, sort_order, external_url
        FROM catalog.place_media
-       WHERE place_id = $1 AND storage_key IS NOT NULL
+       WHERE place_id = $1 AND (storage_key IS NOT NULL OR external_url IS NOT NULL)
        ORDER BY sort_order NULLS LAST, id`,
       [lugarId],
     );
@@ -288,6 +493,7 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
       mediaType: linha.media_type,
       attribution: linha.attribution,
       sortOrder: inteiro(linha.sort_order),
+      externalUrl: linha.external_url,
     }));
   }
 
@@ -355,7 +561,8 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
               COUNT(*)::int AS media_count,
               (ARRAY_AGG(id ORDER BY sort_order NULLS LAST, id))[1] AS cover_id
        FROM catalog.place_media
-       WHERE place_id = ANY($1::uuid[]) AND storage_key IS NOT NULL
+       WHERE place_id = ANY($1::uuid[])
+         AND (storage_key IS NOT NULL OR external_url IS NOT NULL)
        GROUP BY place_id`,
       [ids],
     );
@@ -482,6 +689,25 @@ interface LinhaDica {
   display_name: string | null;
 }
 
+const SLUGS_OFICIAIS = new Set<string>(CATEGORIAS_LUGAR.map((c) => c.slug));
+
+const ALIAS_SLUG: Record<string, string> = {
+  'ponto-turistico': 'monumento-e-historia',
+  tourism: 'monumento-e-historia',
+  attraction: 'monumento-e-historia',
+};
+
+function categorySlugDe(categories: CategoriaLida[]): string | null {
+  const oficial = categories.find((c) => SLUGS_OFICIAIS.has(c.slug));
+  if (oficial) return oficial.slug;
+  for (const c of categories) {
+    const alias = ALIAS_SLUG[c.slug];
+    if (alias) return alias;
+  }
+  if (categories.length > 0) return 'outros';
+  return 'outros';
+}
+
 function paraBusca(
   linha: LinhaLugar,
   categories: CategoriaLida[],
@@ -495,16 +721,14 @@ function paraBusca(
     cityId: linha.city_id,
     cityName: linha.city_name,
     categories,
+    categorySlug: categorySlugDe(categories),
     averageRating: resumo?.averageRating ?? null,
     totalReviews: resumo?.totalReviews ?? 0,
     mediaCount: midia?.count ?? 0,
     coverMediaId: midia?.coverId ?? null,
+    source: 'local',
+    skeleton: false,
   };
-}
-
-function linhasDe<T>(resultado: unknown): T[] {
-  if (Array.isArray(resultado) && Array.isArray(resultado[0])) return resultado[0] as T[];
-  return resultado as T[];
 }
 
 function numero(valor: string | number | null): number | null {
@@ -539,4 +763,12 @@ function instante(valor: Date | string | null): string | null {
 
 function comoBusca(valor: string): string {
   return `%${valor.replace(/[\\%_]/g, (trecho) => `\\${trecho}`)}%`;
+}
+
+/** Google envia `time` como "HHmm"; Postgres TIME aceita "HH:MM". */
+function horaGoogle(valor: string): string | null {
+  const limpo = valor.replace(/\D/g, '');
+  if (limpo.length < 3) return null;
+  const padded = limpo.padStart(4, '0').slice(0, 4);
+  return `${padded.slice(0, 2)}:${padded.slice(2, 4)}`;
 }

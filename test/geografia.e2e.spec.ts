@@ -66,6 +66,14 @@ describe('Geografia (e2e, Postgres real)', () => {
       ]),
     );
 
+    const porAliasSemLocale = await request(app.getHttpServer())
+      .get('/v1/geography/cities')
+      .query({ q: `lixo-geonames-${lugar.marca}`, idioma: 'pt-BR', page: 1, pageSize: 20 });
+    expect(porAliasSemLocale.status).toBe(200);
+    expect(porAliasSemLocale.body.items).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ cityId: lugar.cidadeId })]),
+    );
+
     const porPais = await request(app.getHttpServer())
       .get('/v1/geography/destinations')
       .query({ q: `Seed Country ${lugar.marca}`, idioma: 'en', page: 1, pageSize: 20 });
@@ -81,7 +89,7 @@ describe('Geografia (e2e, Postgres real)', () => {
 
     const ficha = await request(app.getHttpServer())
       .get(`/v1/geography/cities/${lugar.cidadeId}`)
-      .query({ idioma: 'pt-PT' });
+      .query({ idioma: 'es' });
     expect(ficha.status).toBe(200);
     expect(ficha.body).toMatchObject({
       cityName: `Cidade ${lugar.marca}`,
@@ -157,7 +165,7 @@ async function semear(
   );
   const nomes: Record<string, [string, string, string, string]> = {
     'pt-BR': [`Continente ${marca}`, `País ${marca}`, `Região ${marca}`, `Cidade ${marca}`],
-    'pt-PT': [`Continente ${marca}`, `País ${marca}`, `Região ${marca}`, `Cidade ${marca}`],
+    'es': [`Continente ${marca}`, `País ${marca}`, `Região ${marca}`, `Cidade ${marca}`],
     en: [`Seed Continent ${marca}`, `Seed Country ${marca}`, `Seed Region ${marca}`, `Seed City ${marca}`],
     es: [`Continente ${marca}`, `País ${marca}`, `Región ${marca}`, `Ciudad ${marca}`],
   };
@@ -171,6 +179,11 @@ async function semear(
   await dados.query(
     `INSERT INTO geography.geographic_aliases (entity_type, entity_id, alias, locale) VALUES ('city', $1, $2, 'es')`,
     [cidadeId, apelido],
+  );
+  // Alias GeoNames sem locale não deve entrar na busca (falso positivo tipo Beresford→Paris).
+  await dados.query(
+    `INSERT INTO geography.geographic_aliases (entity_type, entity_id, alias, locale) VALUES ('city', $1, $2, NULL)`,
+    [cidadeId, `lixo-geonames-${marca}`],
   );
   return { marca, apelido, continenteId, paisId, cidadeId };
 }

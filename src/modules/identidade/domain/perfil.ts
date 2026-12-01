@@ -19,6 +19,7 @@ export interface PerfilGravado {
   websiteUrl: string | null;
   bio: string | null;
   avatarStorageKey: string | null;
+  coverStorageKey: string | null;
   visibility: VisibilidadeDoPerfil;
 }
 

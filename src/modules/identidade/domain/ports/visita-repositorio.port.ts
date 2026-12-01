@@ -39,10 +39,14 @@ export interface ViagemParaMapa {
 
 export interface VisitaRepositorio {
   paisExiste(paisId: string): Promise<boolean>;
+  /** Resolve UUID do país a partir de ISO2 (ex.: `FR`, `br`). */
+  paisIdPorIso2(iso2: string): Promise<string | null>;
   cidade(cidadeId: string): Promise<{ paisId: string } | null>;
   listarPaises(userId: string, locale: string): Promise<VisitaPais[]>;
   listarCidades(userId: string, locale: string): Promise<VisitaCidade[]>;
   contarPlanejados(userId: string): Promise<number>;
+  /** Viagens encerradas do usuário (para backfill do mapa). */
+  viagensEncerradasDoUsuario(userId: string): Promise<string[]>;
   marcarPais(paisId: string, marcacao: Marcacao): Promise<void>;
   marcarCidade(cidadeId: string, marcacao: Marcacao): Promise<void>;
   removerPais(userId: string, paisId: string): Promise<'removido' | 'ausente' | 'viagem'>;

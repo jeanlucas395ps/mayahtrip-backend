@@ -17,12 +17,12 @@ import {
   ValidateNested,
 } from 'class-validator';
 
-const IDIOMAS = ['pt-BR', 'pt-PT', 'en', 'es'] as const;
+const IDIOMAS = ['pt-BR', 'en', 'es'] as const;
 const HORA = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
 
 export class TraducaoLugarDto {
   @IsIn(IDIOMAS)
-  locale!: 'pt-BR' | 'pt-PT' | 'en' | 'es';
+  locale!: 'pt-BR' | 'en' | 'es';
 
   @IsOptional()
   @IsString()
@@ -219,7 +219,7 @@ export class SalvarLugarDto {
 
 export class TraducaoCategoriaDto {
   @IsIn(IDIOMAS)
-  locale!: 'pt-BR' | 'pt-PT' | 'en' | 'es';
+  locale!: 'pt-BR' | 'en' | 'es';
 
   @IsString()
   @MinLength(1)

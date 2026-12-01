@@ -138,6 +138,16 @@ import { AccessTokenGuard, AccessTokenOpcionalGuard } from './interface/http/gua
       useFactory: (config: ConfigType<typeof signUpConfig>) => config.codeTtlMinutes,
     },
   ],
-  exports: [SessaoDeAcesso, AccessTokenGuard, JwtModule, LISTA_DE_REVOGACAO, MetricsModule, ARMAZENAMENTO, VisitasUseCase, REMETENTE_DE_EMAIL],
+  exports: [
+    SessaoDeAcesso,
+    AccessTokenGuard,
+    AccessTokenOpcionalGuard,
+    JwtModule,
+    LISTA_DE_REVOGACAO,
+    MetricsModule,
+    ARMAZENAMENTO,
+    VisitasUseCase,
+    REMETENTE_DE_EMAIL,
+  ],
 })
 export class IdentidadeModule {}

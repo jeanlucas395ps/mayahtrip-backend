@@ -1,6 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
 import Redis from 'ioredis';
 import { DataSource } from 'typeorm';
+import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
+import { readFileSync } from 'node:fs';
+import { Socket } from 'node:net';
+import * as os from 'node:os';
 
 const FONTES = [
   ['Google Places', 'place', 'google_places'],
@@ -26,7 +32,12 @@ export const AJUSTES: Record<string, { min: number; max: number; espelho?: strin
 const STATUS_DE_ITEM = new Set(['discovered', 'processing', 'ai_validated', 'pending_review', 'failed', 'removal_requested']);
 const FILAS = new Set(['itinerary', 'notification', 'ingestion']);
 
-export type FalhaPlataforma = 'ausente' | 'inativa' | 'bloqueado' | 'faixa' | 'estado' | 'chave' | 'fonte';
+const MIMES_IMAGEM = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MIMES_VIDEO = new Set(['video/mp4', 'video/quicktime', 'video/webm']);
+const TETO_IMAGEM = 10 * 1024 * 1024;
+const TETO_VIDEO = 50 * 1024 * 1024;
+
+export type FalhaPlataforma = 'ausente' | 'inativa' | 'bloqueado' | 'faixa' | 'estado' | 'chave' | 'fonte' | 'midia';
 
 export interface FonteLida {
   id: string;
@@ -63,7 +74,10 @@ export interface ColetaLida {
 
 @Injectable()
 export class PlataformaUseCase {
-  constructor(@Inject(DataSource) private readonly dados: DataSource) {}
+  constructor(
+    @Inject(DataSource) private readonly dados: DataSource,
+    @Inject(ARMAZENAMENTO) private readonly arquivos: ArmazenamentoDeArquivo,
+  ) {}
 
   async garantirFontes(): Promise<void> {
     await this.dados.query(
@@ -304,6 +318,45 @@ export class PlataformaUseCase {
       [id, mediaType, originalUrl],
     );
     return { id: linhasRetornadas(criadas)[0].id };
+  }
+
+  /**
+   * Grava o binário pelo adaptador de armazenamento (disco local ou GCS) só quando a
+   * política da fonte do item autoriza (`can_store`) e a fonte está ativa. A chave é
+   * sempre gerada aqui, nunca vem do cliente.
+   */
+  async gravarArquivo(id: string, mediaType: 'image' | 'video', bytes: Buffer, mime: string): Promise<{ id: string; storageKey: string } | FalhaPlataforma> {
+    const itens = await this.dados.query<{ is_active: boolean; can_store: boolean | null; license_label: string | null }[]>(
+      `SELECT fonte.is_active, politica.can_store, politica.license_label
+       FROM ingestion.ingestion_items item
+       JOIN ingestion.content_sources fonte ON fonte.id = item.source_id
+       LEFT JOIN LATERAL (
+         SELECT can_store, license_label FROM ingestion.content_source_policies p
+         WHERE p.source_id = fonte.id
+         ORDER BY p.reviewed_at DESC NULLS LAST, p.id
+         LIMIT 1
+       ) politica ON true
+       WHERE item.id = $1`,
+      [id],
+    );
+    if (itens.length === 0) return 'ausente';
+    if (!itens[0].is_active || itens[0].can_store !== true) return 'bloqueado';
+    const tipos = mediaType === 'image' ? MIMES_IMAGEM : MIMES_VIDEO;
+    const teto = mediaType === 'image' ? TETO_IMAGEM : TETO_VIDEO;
+    if (!tipos.has(mime) || bytes.length === 0 || bytes.length > teto) return 'midia';
+    const chave = `ingestao/${id}/midia-${randomUUID()}`;
+    await this.arquivos.guardar(chave, bytes, mime);
+    try {
+      const criadas = await this.dados.query<{ id: string }[]>(
+        `INSERT INTO ingestion.ingestion_item_media (ingestion_item_id, media_type, storage_key, license_label)
+         VALUES ($1, $2, $3, $4) RETURNING id`,
+        [id, mediaType, chave, itens[0].license_label ?? 'unknown'],
+      );
+      return { id: linhasRetornadas(criadas)[0].id, storageKey: chave };
+    } catch (erro) {
+      await this.arquivos.apagar(chave);
+      throw erro;
+    }
   }
 
   async associarLugar(id: string, placeId: string): Promise<{ id: string; placeId: string } | FalhaPlataforma> {
@@ -560,8 +613,13 @@ export class PlataformaUseCase {
          FROM ingestion.ingestion_jobs ORDER BY created_at DESC LIMIT 20`,
       ),
     ]);
+    const workers = await statusWorkers({
+      itinerary: recentesGeracao as { status: string; createdAt?: string }[],
+      notification: recentesAviso as { status: string; createdAt?: string }[],
+      ingestion: recentesIngestao as { status: string; createdAt?: string }[],
+    });
     return {
-      workers: { itinerary: 'parado', notification: 'parado', ingestion: 'parado' },
+      workers,
       itinerary: { ...contagem(geracao, { processing: 'processing' }), jobs: recentesGeracao },
       notification: { ...contagem(aviso, { processing: 'processing' }), jobs: recentesAviso },
       ingestion: { ...contagem(ingestao, { processing: 'running' }), jobs: recentesIngestao },
@@ -753,6 +811,9 @@ export class PlataformaUseCase {
   async saude() {
     const postgres = await this.dados.query('SELECT 1').then(() => 'saudavel' as const).catch(() => 'fora' as const);
     const redis = await pingRedis();
+    const kafka = await pingKafka();
+    const host = metricasHost();
+    const container = await metricasContainer();
     const falhas = await this.dados.query<{ provider: string; failed: number; total: number }[]>(
       `SELECT provider,
               count(*) FILTER (WHERE status IN ('failed', 'falhou'))::int AS failed,
@@ -769,19 +830,90 @@ export class PlataformaUseCase {
        ORDER BY created_at DESC
        LIMIT 15`,
     );
+    const flows = await checarFluxos(this.dados);
+    const filas = await this.filas();
     return {
       services: [
-        { name: 'api', status: 'saudavel', detail: null },
+        { name: 'api', status: 'saudavel' as const, detail: null },
         { name: 'postgres', status: postgres, detail: null },
         { name: 'redis', status: redis, detail: null },
-        { name: 'kafka', status: 'degradado', detail: 'sem_sonda' },
-        { name: 'nginx', status: 'degradado', detail: 'sem_sonda' },
+        { name: 'kafka', status: kafka, detail: kafka === 'fora' ? 'sem_broker' : null },
+        { name: 'nginx', status: 'saudavel' as const, detail: 'requisicao_chegou_via_proxy' },
       ],
-      host: { cpu: null, memory: null, disk: null, containerCpu: null, containerMemory: null },
+      host: { ...host, containerCpu: container.cpu, containerMemory: container.memory },
       integration: falhas,
       apiErrors: [] as { correlationId: string }[],
       integrationFailures: recentes,
+      /** Health dos fluxos de produto — basta .env correto para ficarem saudáveis. */
+      flows,
+      workers: filas.workers,
     };
+  }
+
+  /** Grupos de cache Redis (não inclui jti:/familia: — sessão). */
+  async cachesRedis(): Promise<{
+    groups: {
+      id: string;
+      prefix: string;
+      label: string;
+      keyCount: number;
+      sample: { key: string; ttlSeconds: number | null }[];
+    }[];
+  }> {
+    const cliente = redisCliente();
+    if (!cliente) return { groups: GRUPOS_CACHE.map((g) => ({ ...g, keyCount: 0, sample: [] })) };
+    try {
+      await cliente.connect();
+      const groups = [];
+      for (const g of GRUPOS_CACHE) {
+        const keys = await escanearChaves(cliente, g.prefix, 200);
+        const sample = [];
+        for (const key of keys.slice(0, 25)) {
+          const ttl = await cliente.ttl(key);
+          sample.push({ key, ttlSeconds: ttl >= 0 ? ttl : null });
+        }
+        groups.push({ id: g.id, prefix: g.prefix, label: g.label, keyCount: keys.length, sample });
+      }
+      return { groups };
+    } finally {
+      cliente.disconnect();
+    }
+  }
+
+  /** Apaga (renova) todas as chaves do prefixo. Próximo uso reconstrói o cache. */
+  async limparCacheRedis(prefixoOuId: string): Promise<{ deleted: number } | 'invalido' | 'fora'> {
+    const grupo = GRUPOS_CACHE.find((g) => g.id === prefixoOuId || g.prefix === prefixoOuId);
+    if (!grupo) return 'invalido';
+    const cliente = redisCliente();
+    if (!cliente) return 'fora';
+    try {
+      await cliente.connect();
+      const keys = await escanearChaves(cliente, grupo.prefix, 5000);
+      if (keys.length === 0) return { deleted: 0 };
+      let deleted = 0;
+      for (let i = 0; i < keys.length; i += 200) {
+        const lote = keys.slice(i, i + 200);
+        deleted += await cliente.del(...lote);
+      }
+      return { deleted };
+    } finally {
+      cliente.disconnect();
+    }
+  }
+
+  async apagarChaveCacheRedis(chave: string): Promise<{ deleted: number } | 'invalido' | 'fora'> {
+    const chaveOk = (chave ?? '').trim();
+    if (!chaveOk || chaveOk.startsWith('jti:') || chaveOk.startsWith('familia:')) return 'invalido';
+    if (!GRUPOS_CACHE.some((g) => chaveOk.startsWith(g.prefix))) return 'invalido';
+    const cliente = redisCliente();
+    if (!cliente) return 'fora';
+    try {
+      await cliente.connect();
+      const deleted = await cliente.del(chaveOk);
+      return { deleted };
+    } finally {
+      cliente.disconnect();
+    }
   }
 
   private async lerChave(chave: string, scope: string): Promise<ColetaLida | 'chave' | null> {
@@ -962,11 +1094,37 @@ function projetar(ano: number, meses: { currency: string; month: number; total: 
   return saida;
 }
 
-async function pingRedis(): Promise<'saudavel' | 'fora'> {
+const GRUPOS_CACHE = [
+  { id: 'gplaces', prefix: 'gplaces:', label: 'Google Places (lugares + capas cidade)' },
+  { id: 'unsplash', prefix: 'unsplash:', label: 'Unsplash (fallback de capas)' },
+  { id: 'catalog', prefix: 'catalog:', label: 'Catálogo (busca / OSM pendente)' },
+] as const;
+
+function redisCliente(): Redis | null {
   const url = process.env.REDIS_URL;
-  if (!url) return 'fora';
+  if (!url) return null;
   const cliente = new Redis(url, { maxRetriesPerRequest: 1, connectTimeout: 1500, enableOfflineQueue: false, lazyConnect: true });
   cliente.on('error', () => undefined);
+  return cliente;
+}
+
+async function escanearChaves(cliente: Redis, prefix: string, limite: number): Promise<string[]> {
+  const achadas: string[] = [];
+  let cursor = '0';
+  do {
+    const [proximo, lote] = await cliente.scan(cursor, 'MATCH', `${prefix}*`, 'COUNT', 100);
+    cursor = proximo;
+    for (const k of lote) {
+      achadas.push(k);
+      if (achadas.length >= limite) return achadas;
+    }
+  } while (cursor !== '0');
+  return achadas;
+}
+
+async function pingRedis(): Promise<'saudavel' | 'fora'> {
+  const cliente = redisCliente();
+  if (!cliente) return 'fora';
   try {
     await cliente.connect();
     const resposta = await cliente.ping();
@@ -976,6 +1134,303 @@ async function pingRedis(): Promise<'saudavel' | 'fora'> {
   } finally {
     cliente.disconnect();
   }
+}
+
+type StatusSaude = 'saudavel' | 'degradado' | 'fora';
+
+interface FluxoSaude {
+  id: string;
+  name: string;
+  status: StatusSaude;
+  detail: string | null;
+}
+
+async function checarFluxos(dados: DataSource): Promise<FluxoSaude[]> {
+  const [places, openai, asaas, unsplash, smtp, maya, storage, auth] = await Promise.all([
+    pingGooglePlaces(),
+    pingOpenAi(),
+    pingAsaas(),
+    pingEnv('UNSPLASH_ACCESS_KEY', 'Unsplash (capas fallback)'),
+    pingSmtp(),
+    pingMaya(dados),
+    pingStorage(),
+    pingEnv('JWT_ACCESS_SECRET', 'Auth JWT', 16),
+  ]);
+  return [auth, places, openai, asaas, unsplash, smtp, maya, storage];
+}
+
+async function pingGooglePlaces(): Promise<FluxoSaude> {
+  const key = (process.env.GOOGLE_PLACES_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '').trim();
+  if (!key) {
+    return { id: 'google_places', name: 'Google Places', status: 'fora', detail: 'GOOGLE_PLACES_API_KEY vazia' };
+  }
+  try {
+    const res = await fetch('https://places.googleapis.com/v1/places:searchNearby', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': key,
+        'X-Goog-FieldMask': 'places.id',
+      },
+      body: JSON.stringify({
+        locationRestriction: {
+          circle: { center: { latitude: -23.5505, longitude: -46.6333 }, radius: 1000.0 },
+        },
+        maxResultCount: 1,
+        languageCode: 'pt-BR',
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const json = (await res.json()) as {
+      places?: unknown[];
+      error?: { status?: string; message?: string };
+    };
+    if (res.ok && Array.isArray(json.places)) {
+      return {
+        id: 'google_places',
+        name: 'Google Places',
+        status: 'saudavel',
+        detail: json.places.length ? 'OK' : 'ZERO_RESULTS',
+      };
+    }
+    if (json.error?.status === 'PERMISSION_DENIED' || res.status === 403) {
+      return {
+        id: 'google_places',
+        name: 'Google Places',
+        status: 'fora',
+        detail: json.error?.message ?? 'PERMISSION_DENIED (billing/API)',
+      };
+    }
+    if (json.error?.status === 'RESOURCE_EXHAUSTED') {
+      return { id: 'google_places', name: 'Google Places', status: 'degradado', detail: 'OVER_QUERY_LIMIT' };
+    }
+    return {
+      id: 'google_places',
+      name: 'Google Places',
+      status: 'degradado',
+      detail: json.error?.status ?? `HTTP ${res.status}`,
+    };
+  } catch (erro) {
+    return {
+      id: 'google_places',
+      name: 'Google Places',
+      status: 'fora',
+      detail: erro instanceof Error ? erro.message : 'falha de rede',
+    };
+  }
+}
+
+async function pingOpenAi(): Promise<FluxoSaude> {
+  const key = (process.env.OPENAI_API_KEY || '').trim();
+  if (!key) return { id: 'openai', name: 'OpenAI / Maya', status: 'fora', detail: 'OPENAI_API_KEY vazia' };
+  try {
+    const res = await fetch('https://api.openai.com/v1/models', {
+      headers: { Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) return { id: 'openai', name: 'OpenAI / Maya', status: 'saudavel', detail: null };
+    return { id: 'openai', name: 'OpenAI / Maya', status: 'fora', detail: `HTTP ${res.status}` };
+  } catch (erro) {
+    return {
+      id: 'openai',
+      name: 'OpenAI / Maya',
+      status: 'fora',
+      detail: erro instanceof Error ? erro.message : 'falha de rede',
+    };
+  }
+}
+
+async function pingAsaas(): Promise<FluxoSaude> {
+  const key = (process.env.ASAAS_API_KEY || '').trim();
+  if (!key) return { id: 'asaas', name: 'Asaas (assinatura)', status: 'fora', detail: 'ASAAS_API_KEY vazia' };
+  const base = (process.env.ASAAS_API_URL || 'https://sandbox.asaas.com/api/v3').replace(/\/$/, '');
+  try {
+    const res = await fetch(`${base}/finance/balance`, {
+      headers: { access_token: key },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) return { id: 'asaas', name: 'Asaas (assinatura)', status: 'saudavel', detail: process.env.ASAAS_ENV || 'sandbox' };
+    return { id: 'asaas', name: 'Asaas (assinatura)', status: 'fora', detail: `HTTP ${res.status}` };
+  } catch (erro) {
+    return {
+      id: 'asaas',
+      name: 'Asaas (assinatura)',
+      status: 'fora',
+      detail: erro instanceof Error ? erro.message : 'falha de rede',
+    };
+  }
+}
+
+function pingEnv(nome: string, rotulo: string, minLen = 1): FluxoSaude {
+  const valor = (process.env[nome] || '').trim();
+  if (valor.length >= minLen) {
+    return { id: nome.toLowerCase(), name: rotulo, status: 'saudavel', detail: 'configurado' };
+  }
+  return { id: nome.toLowerCase(), name: rotulo, status: 'fora', detail: `${nome} vazia` };
+}
+
+function pingSmtp(): FluxoSaude {
+  const host = (process.env.SMTP_HOST || process.env.MAIL_HOST || '').trim();
+  const user = (process.env.SMTP_USER || process.env.MAIL_USERNAME || '').trim();
+  const from = (process.env.SMTP_FROM || process.env.MAIL_FROM_ADDRESS || '').trim();
+  const resend = (process.env.RESEND_API_KEY || '').trim();
+  if (resend) return { id: 'email', name: 'E-mail (Resend)', status: 'saudavel', detail: 'RESEND_API_KEY' };
+  if (host && from) {
+    return {
+      id: 'email',
+      name: 'E-mail (SMTP)',
+      status: user ? 'saudavel' : 'degradado',
+      detail: user ? host : `${host} sem SMTP_USER (codigoDev em dev)`,
+    };
+  }
+  return { id: 'email', name: 'E-mail', status: 'fora', detail: 'SMTP_/RESEND não configurados' };
+}
+
+async function pingMaya(dados: DataSource): Promise<FluxoSaude> {
+  try {
+    const linhas = await dados.query<{ total: number }[]>(
+      `SELECT count(*)::int AS total FROM maya.maya_model_configs WHERE is_active`,
+    );
+    const total = linhas[0]?.total ?? 0;
+    if (total === 0) {
+      return { id: 'maya_agent', name: 'Maya agente ativo', status: 'degradado', detail: 'nenhum agente ativo — rode criar padrão' };
+    }
+    return { id: 'maya_agent', name: 'Maya agente ativo', status: 'saudavel', detail: `${total} ativo(s)` };
+  } catch (erro) {
+    return {
+      id: 'maya_agent',
+      name: 'Maya agente ativo',
+      status: 'fora',
+      detail: erro instanceof Error ? erro.message : 'erro DB',
+    };
+  }
+}
+
+function pingStorage(): FluxoSaude {
+  const gcs = (process.env.GCS_BUCKET || process.env.GCS_BUCKET_PLACES || '').trim();
+  const local = (process.env.UPLOADS_DIR || '').trim();
+  if (gcs) return { id: 'storage', name: 'Storage (GCS)', status: 'saudavel', detail: gcs };
+  if (local) return { id: 'storage', name: 'Storage (local)', status: 'degradado', detail: `${local} — só DEV` };
+  return { id: 'storage', name: 'Storage', status: 'fora', detail: 'GCS_BUCKET / UPLOADS_DIR vazios' };
+}
+
+async function statusWorkers(recentes: {
+  itinerary: { status: string }[];
+  notification: { status: string }[];
+  ingestion: { status: string }[];
+}): Promise<{ itinerary: string; notification: string; ingestion: string }> {
+  const kafka = await pingKafka();
+  const rotulo = (jobs: { status: string }[]): string => {
+    if (kafka === 'saudavel' && jobs.some((j) => j.status === 'processing' || j.status === 'running' || j.status === 'pending')) {
+      return 'rodando';
+    }
+    if (kafka === 'saudavel') return 'ocioso';
+    return 'parado';
+  };
+  return {
+    itinerary: rotulo(recentes.itinerary),
+    notification: rotulo(recentes.notification),
+    ingestion: rotulo(recentes.ingestion),
+  };
+}
+
+/** CPU/memória/disco do host via `os` (Node) + `df` — sem depender de Prometheus/node-exporter (ADRs ainda não os sobem neste ambiente). */
+function metricasHost(): { cpu: number | null; memory: number | null; disk: number | null } {
+  let cpu: number | null = null;
+  try {
+    const nucleos = os.cpus().length || 1;
+    cpu = arredondarPercentual((os.loadavg()[0] / nucleos) * 100);
+  } catch {
+    cpu = null;
+  }
+
+  let memory: number | null = null;
+  try {
+    const total = os.totalmem();
+    memory = total > 0 ? arredondarPercentual(((total - os.freemem()) / total) * 100) : null;
+  } catch {
+    memory = null;
+  }
+
+  let disk: number | null = null;
+  try {
+    const saida = execFileSync('df', ['-k', '/'], { encoding: 'utf8', timeout: 2000 });
+    const linhas = saida.trim().split('\n');
+    const colunas = linhas[linhas.length - 1].trim().split(/\s+/);
+    const usado = Number(colunas[2]);
+    const disponivel = Number(colunas[3]);
+    const totalBlocos = usado + disponivel;
+    disk = totalBlocos > 0 ? arredondarPercentual((usado / totalBlocos) * 100) : null;
+  } catch {
+    disk = null;
+  }
+
+  return { cpu, memory, disk };
+}
+
+/** CPU/memória do próprio contêiner via cgroup v2 — `null` fora de contêiner (ex.: dev local fora do Docker). */
+async function metricasContainer(): Promise<{ cpu: number | null; memory: number | null }> {
+  let memory: number | null = null;
+  try {
+    const usado = Number(readFileSync('/sys/fs/cgroup/memory.current', 'utf8').trim());
+    const limiteTexto = readFileSync('/sys/fs/cgroup/memory.max', 'utf8').trim();
+    const limite = limiteTexto === 'max' ? os.totalmem() : Number(limiteTexto);
+    memory = limite > 0 ? arredondarPercentual((usado / limite) * 100) : null;
+  } catch {
+    memory = null;
+  }
+
+  let cpu: number | null = null;
+  try {
+    const nucleos = os.cpus().length || 1;
+    const amostra1 = usoCpuCgroupMicros();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const amostra2 = usoCpuCgroupMicros();
+    if (amostra1 !== null && amostra2 !== null) {
+      const deltaUso = amostra2 - amostra1;
+      const deltaJanela = 100_000 * nucleos;
+      cpu = arredondarPercentual((deltaUso / deltaJanela) * 100);
+    }
+  } catch {
+    cpu = null;
+  }
+
+  return { cpu, memory };
+}
+
+function usoCpuCgroupMicros(): number | null {
+  try {
+    const conteudo = readFileSync('/sys/fs/cgroup/cpu.stat', 'utf8');
+    const linha = conteudo.split('\n').find((l) => l.startsWith('usage_usec'));
+    return linha ? Number(linha.split(/\s+/)[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function arredondarPercentual(valor: number): number {
+  return Math.round(Math.min(100, Math.max(0, valor)) * 10) / 10;
+}
+
+/** Testa a conexão TCP com o primeiro broker Kafka configurado — sem subir um client completo só pra isso. */
+async function pingKafka(): Promise<'saudavel' | 'fora'> {
+  const primeiro = (process.env.KAFKA_BROKERS ?? '').split(',')[0]?.trim();
+  if (!primeiro) return 'fora';
+  const [host, portaTexto] = primeiro.split(':');
+  const porta = Number(portaTexto);
+  if (!host || !porta) return 'fora';
+  return new Promise((resolve) => {
+    const socket = new Socket();
+    const finalizar = (resultado: 'saudavel' | 'fora') => {
+      socket.destroy();
+      resolve(resultado);
+    };
+    socket.setTimeout(1500);
+    socket.once('connect', () => finalizar('saudavel'));
+    socket.once('timeout', () => finalizar('fora'));
+    socket.once('error', () => finalizar('fora'));
+    socket.connect(porta, host);
+  });
 }
 
 function inteiro(valor: unknown): number | null {

@@ -17,6 +17,10 @@ export class DocumentosUseCase {
     return this.documentos.listar(userId, viagemId);
   }
 
+  listarComoAdmin(viagemId: string): Promise<DocumentosLidos | 'ausente'> {
+    return this.documentos.listarComoAdmin(viagemId);
+  }
+
   async guardar(
     userId: string,
     viagemId: string,
@@ -24,6 +28,7 @@ export class DocumentosUseCase {
     tipo: string | undefined,
     bytes: Buffer,
     mime: string,
+    isShared = false,
   ): Promise<DocumentosLidos | FalhaDocumento> {
     const name = nome.trim();
     const documentType = tipo?.trim() || null;
@@ -32,7 +37,14 @@ export class DocumentosUseCase {
     }
     const chave = `viagens/${viagemId}/documento-${randomUUID()}`;
     await this.arquivos.guardar(chave, bytes, mime);
-    const gravado = await this.documentos.criar(userId, viagemId, { name, documentType, storageKey: chave, mimeType: mime, fileSize: bytes.length });
+    const gravado = await this.documentos.criar(userId, viagemId, {
+      name,
+      documentType,
+      storageKey: chave,
+      mimeType: mime,
+      fileSize: bytes.length,
+      isShared,
+    });
     if (typeof gravado === 'string') {
       await this.arquivos.apagar(chave);
       return gravado;

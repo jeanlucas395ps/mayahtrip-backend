@@ -24,6 +24,10 @@ export class GastosPgRepositorio implements GastosRepositorio {
     return this.montar(userId, viagemId);
   }
 
+  painelComoAdmin(viagemId: string): Promise<PainelDeGastos | FalhaGasto> {
+    return this.montar('', viagemId, this.dados, { comoAdmin: true });
+  }
+
   async criar(userId: string, viagemId: string, gasto: GastoNovo): Promise<PainelDeGastos | FalhaGasto> {
     const acesso = await this.pode(userId, viagemId);
     if (acesso !== 'ok') return acesso;
@@ -207,10 +211,20 @@ export class GastosPgRepositorio implements GastosRepositorio {
     return 'ok';
   }
 
-  private async montar(userId: string, viagemId: string, tx: { query: DataSource['query'] } = this.dados): Promise<PainelDeGastos | FalhaGasto> {
-    const acesso = await this.pode(userId, viagemId);
-    if (acesso !== 'ok') return acesso;
-    const exibicao = await moedaDe(tx, userId);
+  private async montar(
+    userId: string,
+    viagemId: string,
+    tx: { query: DataSource['query'] } = this.dados,
+    opcoesAdmin?: { comoAdmin: true },
+  ): Promise<PainelDeGastos | FalhaGasto> {
+    if (!opcoesAdmin?.comoAdmin) {
+      const acesso = await this.pode(userId, viagemId);
+      if (acesso !== 'ok') return acesso;
+    } else {
+      const viagens = await tx.query<{ id: string }[]>(`SELECT id FROM travel.trips WHERE id = $1 AND deleted_at IS NULL`, [viagemId]);
+      if (viagens.length === 0) return 'ausente';
+    }
+    const exibicao = opcoesAdmin?.comoAdmin ? 'BRL' : await moedaDe(tx, userId);
     const viagem = await tx.query<{ budget_amount: string | null; budget_currency: string | null }[]>(
       `SELECT budget_amount::text, budget_currency FROM travel.trips WHERE id = $1`,
       [viagemId],

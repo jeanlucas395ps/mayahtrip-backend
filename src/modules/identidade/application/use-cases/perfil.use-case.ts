@@ -1,7 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
+import { ConfigType } from '@nestjs/config';
+import { storageConfig } from '../../../../config/storage.config';
+import {
+  CAPAS_PADRAO,
+  chaveCapaPadrao,
+  ehCapaPadrao,
+  idCapaPadraoDeChave,
+} from '../../domain/capas-padrao';
 import { aplicarEdicao, EdicaoDePerfil, PerfilGravado, VisibilidadeDoPerfil } from '../../domain/perfil';
-import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../domain/ports/armazenamento.port';
+import { ARMAZENAMENTO, ArmazenamentoDeArquivo, OpcoesDeArmazenamento } from '../../domain/ports/armazenamento.port';
 import { PERFIL_REPOSITORIO, PerfilRepositorio, UsernameEmUsoError } from '../../domain/ports/perfil-repositorio.port';
 import { PREPARADOR_DE_AVATAR, PreparadorDeAvatar } from '../../domain/ports/preparador-de-avatar.port';
 
@@ -9,6 +17,8 @@ import { PREPARADOR_DE_AVATAR, PreparadorDeAvatar } from '../../domain/ports/pre
 export const LIMITE_AVATAR_BYTES = 10 * 1024 * 1024;
 
 export interface PerfilVisivel {
+  /** userId (JWT sub) — exposto para o cliente filtrar posts próprios. */
+  id: string;
   nome: string;
   usuario: string;
   cidade: string | null;
@@ -16,8 +26,19 @@ export interface PerfilVisivel {
   bio: string | null;
   visibilidade: 'publico' | 'privado';
   temAvatar: boolean;
+  temCapa: boolean;
+  capaPadraoId: string | null;
   conteudoVisivel: boolean;
 }
+
+export interface CapaPadraoVisivel {
+  id: string;
+  rotulo: string;
+}
+
+const MIMES_CAPA = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+/** Mesmo teto do avatar / capa de viagem. */
+export const LIMITE_CAPA_BYTES = 10 * 1024 * 1024;
 
 export class AvatarInvalidoError extends Error {
   constructor(readonly motivo: 'tipo' | 'tamanho') {
@@ -33,12 +54,20 @@ export class PerfilAusenteError extends Error {
   }
 }
 
+export class CapaPadraoInvalidaError extends Error {
+  constructor() {
+    super('capa padrao invalida');
+    this.name = 'CapaPadraoInvalidaError';
+  }
+}
+
 @Injectable()
 export class PerfilUseCase {
   constructor(
     @Inject(PERFIL_REPOSITORIO) private readonly perfis: PerfilRepositorio,
     @Inject(ARMAZENAMENTO) private readonly armazenamento: ArmazenamentoDeArquivo,
     @Inject(PREPARADOR_DE_AVATAR) private readonly preparador: PreparadorDeAvatar,
+    @Inject(storageConfig.KEY) private readonly storage: ConfigType<typeof storageConfig>,
   ) {}
 
   async meu(userId: string): Promise<PerfilVisivel> {
@@ -64,6 +93,10 @@ export class PerfilUseCase {
     return visao(perfil, podeVer);
   }
 
+  listarCapasPadrao(): CapaPadraoVisivel[] {
+    return CAPAS_PADRAO.map(({ id, rotulo }) => ({ id, rotulo }));
+  }
+
   async definirAvatar(userId: string, bytes: Buffer, mime: string): Promise<void> {
     if (bytes.length > LIMITE_AVATAR_BYTES) throw new AvatarInvalidoError('tamanho');
     const atual = await this.exigir(userId);
@@ -75,15 +108,16 @@ export class PerfilUseCase {
     }
 
     const chave = `avatars/${userId}/${randomUUID()}`;
-    await this.armazenamento.guardar(chave, pronto.bytes, pronto.mime);
+    const bucketUsers = this.opcoesUsers();
+    await this.armazenamento.guardar(chave, pronto.bytes, pronto.mime, bucketUsers);
     try {
       await this.perfis.salvar({ ...atual, avatarStorageKey: chave });
     } catch (erro) {
-      await this.armazenamento.apagar(chave).catch(() => undefined);
+      await this.armazenamento.apagar(chave, bucketUsers).catch(() => undefined);
       throw erro;
     }
     if (atual.avatarStorageKey && atual.avatarStorageKey !== chave) {
-      await this.armazenamento.apagar(atual.avatarStorageKey).catch(() => undefined);
+      await this.armazenamento.apagar(atual.avatarStorageKey, bucketUsers).catch(() => undefined);
     }
   }
 
@@ -91,9 +125,77 @@ export class PerfilUseCase {
     const perfil = await this.perfis.buscarPorUsername(username.replace(/^@+/, ''));
     if (!perfil?.avatarStorageKey) throw new PerfilAusenteError();
     if (!(await this.podeVerConteudo(perfil, espectadorId))) throw new PerfilAusenteError();
-    const arquivo = await this.armazenamento.ler(perfil.avatarStorageKey);
+    const arquivo = await this.armazenamento.ler(perfil.avatarStorageKey, this.opcoesUsers());
     if (!arquivo) throw new PerfilAusenteError();
     return arquivo;
+  }
+
+  async definirCapa(userId: string, bytes: Buffer, mime: string): Promise<void> {
+    if (bytes.length === 0 || bytes.length > LIMITE_CAPA_BYTES) throw new AvatarInvalidoError('tamanho');
+    if (!MIMES_CAPA.has(mime)) throw new AvatarInvalidoError('tipo');
+    const atual = await this.exigir(userId);
+    const chave = `covers/${userId}/${randomUUID()}`;
+    const bucketUsers = this.opcoesUsers();
+    await this.armazenamento.guardar(chave, bytes, mime, bucketUsers);
+    try {
+      await this.perfis.salvar({ ...atual, coverStorageKey: chave });
+    } catch (erro) {
+      await this.armazenamento.apagar(chave, bucketUsers).catch(() => undefined);
+      throw erro;
+    }
+    await this.apagarCapaAnteriorSeUpload(atual.coverStorageKey, chave);
+  }
+
+  async escolherCapaPadrao(userId: string, id: string): Promise<void> {
+    let chave: string;
+    try {
+      chave = chaveCapaPadrao(id);
+    } catch {
+      throw new CapaPadraoInvalidaError();
+    }
+    const atual = await this.exigir(userId);
+    const existe = await this.armazenamento.ler(chave, this.opcoesPlaces());
+    if (!existe) throw new CapaPadraoInvalidaError();
+    await this.perfis.salvar({ ...atual, coverStorageKey: chave });
+    await this.apagarCapaAnteriorSeUpload(atual.coverStorageKey, chave);
+  }
+
+  async lerCapaPadrao(id: string): Promise<{ bytes: Buffer; mime: string }> {
+    let chave: string;
+    try {
+      chave = chaveCapaPadrao(id);
+    } catch {
+      throw new CapaPadraoInvalidaError();
+    }
+    const arquivo = await this.armazenamento.ler(chave, this.opcoesPlaces());
+    if (!arquivo) throw new CapaPadraoInvalidaError();
+    return arquivo;
+  }
+
+  async lerCapa(username: string, espectadorId: string | null): Promise<{ bytes: Buffer; mime: string }> {
+    const perfil = await this.perfis.buscarPorUsername(username.replace(/^@+/, ''));
+    if (!perfil?.coverStorageKey) throw new PerfilAusenteError();
+    if (!(await this.podeVerConteudo(perfil, espectadorId))) throw new PerfilAusenteError();
+    const arquivo = await this.armazenamento.ler(perfil.coverStorageKey, this.opcoesDaCapa(perfil.coverStorageKey));
+    if (!arquivo) throw new PerfilAusenteError();
+    return arquivo;
+  }
+
+  private async apagarCapaAnteriorSeUpload(antiga: string | null, nova: string): Promise<void> {
+    if (!antiga || antiga === nova || ehCapaPadrao(antiga)) return;
+    await this.armazenamento.apagar(antiga, this.opcoesUsers()).catch(() => undefined);
+  }
+
+  private opcoesUsers(): OpcoesDeArmazenamento {
+    return { bucket: this.storage.bucket || this.storage.bucketPlaces };
+  }
+
+  private opcoesPlaces(): OpcoesDeArmazenamento {
+    return { bucket: this.storage.bucketPlaces || this.storage.bucket };
+  }
+
+  private opcoesDaCapa(chave: string): OpcoesDeArmazenamento {
+    return ehCapaPadrao(chave) ? this.opcoesPlaces() : this.opcoesUsers();
   }
 
   private async exigir(userId: string): Promise<PerfilGravado> {
@@ -113,6 +215,7 @@ function visao(perfil: PerfilGravado, conteudoVisivel: boolean): PerfilVisivel {
   const visibilidade = perfil.visibility === 'private' ? 'privado' : 'publico';
   if (!conteudoVisivel) {
     return {
+      id: perfil.userId,
       nome: perfil.displayName,
       usuario: perfil.username,
       cidade: null,
@@ -120,10 +223,13 @@ function visao(perfil: PerfilGravado, conteudoVisivel: boolean): PerfilVisivel {
       bio: null,
       visibilidade,
       temAvatar: false,
+      temCapa: false,
+      capaPadraoId: null,
       conteudoVisivel: false,
     };
   }
   return {
+    id: perfil.userId,
     nome: perfil.displayName,
     usuario: perfil.username,
     cidade: perfil.homeCity,
@@ -131,6 +237,8 @@ function visao(perfil: PerfilGravado, conteudoVisivel: boolean): PerfilVisivel {
     bio: perfil.bio,
     visibilidade,
     temAvatar: perfil.avatarStorageKey !== null,
+    temCapa: perfil.coverStorageKey !== null,
+    capaPadraoId: idCapaPadraoDeChave(perfil.coverStorageKey ?? ''),
     conteudoVisivel: true,
   };
 }
