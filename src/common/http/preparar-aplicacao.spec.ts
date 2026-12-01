@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { VERSAO_API, VERSAO_URI, prepararAplicacao } from './preparar-aplicacao';
+import { VERSAO_API, VERSAO_URI, origensCors, prepararAplicacao } from './preparar-aplicacao';
 
 describe('prepararAplicacao', () => {
   const env = { ...process.env };
@@ -35,6 +35,14 @@ describe('prepararAplicacao', () => {
     delete process.env.CORS_ALLOWED_ORIGINS;
     process.env.PANEL_ORIGIN = 'https://painel';
     expect(preparar().enableCors.mock.calls[0][0].origin).toBe('https://painel');
+  });
+
+  it('em produção recusa estrela e aceita a lista explícita', () => {
+    process.env.NODE_ENV = 'production';
+    process.env.CORS_ALLOWED_ORIGINS = '*';
+    expect(() => origensCors()).toThrow(/não pode ser \*/);
+    process.env.CORS_ALLOWED_ORIGINS = 'https://web.mayahtrip.com,https://admin-painel.mayahtrip.com';
+    expect(origensCors()).toEqual(['https://web.mayahtrip.com', 'https://admin-painel.mayahtrip.com']);
   });
 
   it('em produção sem configuração não habilita CORS', () => {

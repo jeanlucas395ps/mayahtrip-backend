@@ -33,12 +33,17 @@ export function prepararAplicacao(app: INestApplication): void {
 /**
  * Preferência: `CORS_ALLOWED_ORIGINS` (vírgula).
  * Fallback legado: `PANEL_ORIGIN`.
- * `*` libera qualquer origem (útil no ambiente de teste / celular).
+ * `*` libera qualquer origem só em development e test.
+ * Em production, `*` impede o boot.
  * Em development/test sem config: libera origens locais comuns (painel, Flutter web).
  */
-function origensCors(): string[] | true {
+export function origensCors(): string[] | true {
+  const ambiente = process.env.NODE_ENV ?? 'development';
   const bruto = (process.env.CORS_ALLOWED_ORIGINS ?? process.env.PANEL_ORIGIN ?? '').trim();
   if (bruto === '*' || bruto.toLowerCase() === 'true') {
+    if (ambiente === 'production') {
+      throw new Error('CORS_ALLOWED_ORIGINS não pode ser * em production.');
+    }
     return true;
   }
   if (bruto) {
@@ -48,7 +53,6 @@ function origensCors(): string[] | true {
       .filter((origin) => origin.length > 0);
   }
 
-  const ambiente = process.env.NODE_ENV ?? 'development';
   if (ambiente === 'development' || ambiente === 'test') {
     return [
       'http://127.0.0.1:4200',

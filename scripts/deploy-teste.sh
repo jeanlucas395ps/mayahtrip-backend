@@ -178,7 +178,7 @@ import re, sys
 path = sys.argv[1]
 text = open(path).read()
 repl = {
-  "NODE_ENV": "test",
+  "NODE_ENV": "production",
   "PORT": "3000",
   "DB_HOST": "127.0.0.1",
   "DB_PORT": "5432",
@@ -186,8 +186,8 @@ repl = {
   "DB_PASSWORD": "mayahtrip",
   "DB_NAME": "mayahtrip",
   "REDIS_URL": "redis://mayahtrip:M%40yahtr1pRed1s@127.0.0.1:6379",
-  "PANEL_ORIGIN": "*",
-  "CORS_ALLOWED_ORIGINS": "*",
+  "PANEL_ORIGIN": "https://web.mayahtrip.com,https://admin-painel.mayahtrip.com,https://painel.mayahtrip.com",
+  "CORS_ALLOWED_ORIGINS": "https://web.mayahtrip.com,https://admin-painel.mayahtrip.com,https://painel.mayahtrip.com",
   "KAFKA_BROKERS": "127.0.0.1:9092",
   "KAFKA_CLIENT_ID": "mayahtrip-api",
   "KAFKA_GROUP_ID": "mayahtrip-notification",
@@ -208,9 +208,9 @@ ssh_teste "bash -s" <<EOF
 set -euo pipefail
 cd "$API_DIR"
 touch .env
-grep -q '^NODE_ENV=' .env && sed -i 's/^NODE_ENV=.*/NODE_ENV=test/' .env || echo 'NODE_ENV=test' >> .env
-grep -q '^PANEL_ORIGIN=' .env && sed -i 's|^PANEL_ORIGIN=.*|PANEL_ORIGIN=*|' .env || echo 'PANEL_ORIGIN=*' >> .env
-grep -q '^CORS_ALLOWED_ORIGINS=' .env && sed -i 's|^CORS_ALLOWED_ORIGINS=.*|CORS_ALLOWED_ORIGINS=*|' .env || echo 'CORS_ALLOWED_ORIGINS=*' >> .env
+grep -q '^NODE_ENV=' .env && sed -i 's/^NODE_ENV=.*/NODE_ENV=production/' .env || echo 'NODE_ENV=production' >> .env
+grep -q '^PANEL_ORIGIN=' .env && sed -i 's|^PANEL_ORIGIN=.*|PANEL_ORIGIN=https://web.mayahtrip.com,https://admin-painel.mayahtrip.com,https://painel.mayahtrip.com|' .env || echo 'PANEL_ORIGIN=https://web.mayahtrip.com,https://admin-painel.mayahtrip.com,https://painel.mayahtrip.com' >> .env
+grep -q '^CORS_ALLOWED_ORIGINS=' .env && sed -i 's|^CORS_ALLOWED_ORIGINS=.*|CORS_ALLOWED_ORIGINS=https://web.mayahtrip.com,https://admin-painel.mayahtrip.com,https://painel.mayahtrip.com|' .env || echo 'CORS_ALLOWED_ORIGINS=https://web.mayahtrip.com,https://admin-painel.mayahtrip.com,https://painel.mayahtrip.com' >> .env
 grep -q '^DB_HOST=' .env && sed -i 's/^DB_HOST=.*/DB_HOST=127.0.0.1/' .env || echo 'DB_HOST=127.0.0.1' >> .env
 grep -q '^DB_NAME=' .env && sed -i 's/^DB_NAME=.*/DB_NAME=mayahtrip/' .env || echo 'DB_NAME=mayahtrip' >> .env
 grep -q '^DB_USERNAME=' .env && sed -i 's/^DB_USERNAME=.*/DB_USERNAME=mayahtrip/' .env || echo 'DB_USERNAME=mayahtrip' >> .env
