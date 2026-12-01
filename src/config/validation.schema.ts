@@ -52,6 +52,7 @@ export const validationSchema = Joi.object({
   FCM_CLIENT_EMAIL: Joi.string().allow('').optional(),
   FCM_PRIVATE_KEY: Joi.string().allow('').optional(),
   FCM_WEB_PUSH_VAPID_KEY: Joi.string().allow('').optional(),
+  METRICS_TOKEN: Joi.string().allow('').optional(),
 
   UNSPLASH_ACCESS_KEY: Joi.string().allow('').optional(),
   UNSPLASH_API_URL: Joi.string().uri().allow('').optional(),
