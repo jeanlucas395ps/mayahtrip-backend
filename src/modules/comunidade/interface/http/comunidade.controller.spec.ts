@@ -13,7 +13,8 @@ const GUARDS = [AccessTokenGuard, AccessTokenOpcionalGuard];
 
 describe('ComunidadeController (HTTP)', () => {
   const uc = {
-    feed: vi.fn(), criar: vi.fn(), anexar: vi.fn(), salvar: vi.fn(), curtir: vi.fn(), comentarios: vi.fn(), comentar: vi.fn(),
+    feed: vi.fn(), criar: vi.fn(), anexar: vi.fn(), salvar: vi.fn(), curtir: vi.fn(), registrarView: vi.fn(),
+    comentarios: vi.fn(), comentar: vi.fn(),
     apagarComentario: vi.fn(), curtirComentario: vi.fn(), seguir: vi.fn(), deixarDeSeguir: vi.fn(), responderPedido: vi.fn(),
     bloquear: vi.fn(), silenciar: vi.fn(), avaliar: vi.fn(), categorias: vi.fn(), denunciar: vi.fn(),
   };
@@ -58,8 +59,10 @@ describe('ComunidadeController (HTTP)', () => {
       expect(JSON.stringify(paraVoce.body)).not.toMatch(/email|phone|telefone/i);
       expect(uc.feed).toHaveBeenLastCalledWith(null, 'para-voce', undefined, undefined);
 
+      uc.feed.mockResolvedValue({ items: [{ id: 'p-alta' }], janela: 'atual' });
       const emAlta = await http().get('/v1/feed?aba=em-alta&page=1&pageSize=4');
       expect(emAlta.status).toBe(200);
+      expect(emAlta.body).toEqual({ items: [expect.objectContaining({ id: 'p-alta' })], janela: 'atual' });
       expect(uc.feed).toHaveBeenLastCalledWith(null, 'em-alta', '1', '4');
 
       expect((await http().get('/v1/feed?aba=seguindo')).status).toBe(401);
@@ -170,6 +173,52 @@ describe('ComunidadeController (HTTP)', () => {
     it('publicação inexistente é 404 "Publicação não encontrada."', async () => {
       uc.curtir.mockResolvedValue('ausente');
       const res = await http().post('/v1/posts/x/likes');
+      expect([res.status, res.body.message]).toEqual([404, 'Publicação não encontrada.']);
+    });
+  });
+
+  describe('KAN-147 views', () => {
+    const device = '550e8400-e29b-41d4-a716-446655440000';
+
+    it('com token regista view sem exigir X-Device-Id', async () => {
+      uc.registrarView.mockResolvedValue({ publicacao: { id: 'p1', viewCount: 1 }, counted: true });
+      const res = await http().post('/v1/posts/p1/views');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ publicacao: expect.objectContaining({ id: 'p1', viewCount: 1 }), counted: true });
+      expect(uc.registrarView).toHaveBeenCalledWith(CONTA_DE_TESTE, 'p1', null);
+    });
+
+    it('sem token e sem X-Device-Id é 400', async () => {
+      await app.close();
+      app = await montarApp({
+        controllers: [ComunidadeController],
+        providers: [{ provide: ComunidadeUseCase, useValue: uc }],
+        guards: GUARDS,
+        identidade: { contaId: null },
+      });
+      uc.registrarView.mockResolvedValue('viewer');
+      const res = await http().post('/v1/posts/p1/views');
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain('X-Device-Id');
+    });
+
+    it('sem token com X-Device-Id UUID v4 regista view', async () => {
+      await app.close();
+      app = await montarApp({
+        controllers: [ComunidadeController],
+        providers: [{ provide: ComunidadeUseCase, useValue: uc }],
+        guards: GUARDS,
+        identidade: { contaId: null },
+      });
+      uc.registrarView.mockResolvedValue({ publicacao: { id: 'p1', viewCount: 1 }, counted: true });
+      const res = await http().post('/v1/posts/p1/views').set('X-Device-Id', device);
+      expect(res.status).toBe(200);
+      expect(uc.registrarView).toHaveBeenCalledWith(null, 'p1', device);
+    });
+
+    it('post inexistente é 404', async () => {
+      uc.registrarView.mockResolvedValue('ausente');
+      const res = await http().post('/v1/posts/x/views');
       expect([res.status, res.body.message]).toEqual([404, 'Publicação não encontrada.']);
     });
   });

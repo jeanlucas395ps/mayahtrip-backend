@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   HttpCode,
   HttpException,
   HttpStatus,
@@ -26,7 +27,14 @@ import {
   RequestComContaOpcional,
 } from '../../../identidade/interface/http/guards/access-token.guard';
 import { ComunidadeUseCase } from '../../application/comunidade.use-case';
-import { AbaDoFeed, ComentarioLido, FalhaComunidade, PublicacaoLida } from '../../domain/comunidade.port';
+import {
+  AbaDoFeed,
+  ComentarioLido,
+  FalhaComunidade,
+  FeedResposta,
+  PublicacaoLida,
+  ViewRegistrada,
+} from '../../domain/comunidade.port';
 import { ComentarioDto, DenunciaDto, PublicacaoDto } from './dto/comunidade.dto';
 
 const LIMITE_MULTER = 50 * 1024 * 1024;
@@ -50,7 +58,7 @@ export class ComunidadeController {
     @Query('aba') aba = 'para-voce',
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
-  ): Promise<PublicacaoLida[]> {
+  ): Promise<FeedResposta> {
     if (!ABAS.has(aba as AbaDoFeed)) {
       throw new HttpException({ message: 'Escolha Para você, Seguindo, Salvos ou Em alta.' }, HttpStatus.BAD_REQUEST);
     }
@@ -111,6 +119,28 @@ export class ComunidadeController {
   @UseGuards(AccessTokenGuard)
   descurtir(@Req() request: RequestComConta, @Param('id') id: string): Promise<PublicacaoLida> {
     return responder(this.comunidade.curtir(request.contaId, id, false));
+  }
+
+  /**
+   * KAN-147: view pública. Com Bearer → userId; sem token → exige X-Device-Id (UUID v4).
+   * Rate limit: LimiteDeTaxaGuard global (sem @Throttle por rota — padrão do app).
+   */
+  @Post('posts/:id/views')
+  @UseGuards(AccessTokenOpcionalGuard)
+  @HttpCode(HttpStatus.OK)
+  async registrarView(
+    @Req() request: RequestComContaOpcional,
+    @Param('id') id: string,
+    @Headers('x-device-id') deviceId?: string,
+  ): Promise<ViewRegistrada> {
+    const resultado = await this.comunidade.registrarView(request.contaId, id, deviceId?.trim() || null);
+    if (resultado === 'viewer') {
+      throw new HttpException(
+        { message: 'Informe o cabeçalho X-Device-Id (UUID v4) ou autentique-se.' },
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+    return responder(Promise.resolve(resultado));
   }
 
   @Get('posts/:id/comments')

@@ -16,9 +16,24 @@ export interface PublicacaoLida {
   saved: boolean;
   likeCount: number;
   commentCount: number;
+  /** Contador vitalício de views (KAN-147). */
+  viewCount: number;
   places: { id: string; name: string }[];
   mentions: { userId: string; username: string }[];
   cover: { id: string; width: number; height: number } | null;
+}
+
+/** Resposta de «Em alta» com indicador da janela usada (KAN-147). */
+export interface FeedEmAltaResposta {
+  items: PublicacaoLida[];
+  janela: 'atual' | 'anterior';
+}
+
+export type FeedResposta = PublicacaoLida[] | FeedEmAltaResposta;
+
+export interface ViewRegistrada {
+  publicacao: PublicacaoLida;
+  counted: boolean;
 }
 
 export interface FeedPaginacao {
@@ -87,11 +102,13 @@ export type FalhaComunidade =
   | 'alvo';
 
 export interface ComunidadeRepositorio {
-  feed(userId: string | null, aba: AbaDoFeed, paginacao?: FeedPaginacao): Promise<PublicacaoLida[]>;
+  feed(userId: string | null, aba: AbaDoFeed, paginacao?: FeedPaginacao): Promise<FeedResposta>;
   criar(userId: string, entrada: PublicacaoNova): Promise<PublicacaoLida | FalhaComunidade>;
   anexar(userId: string, postId: string, midia: MidiaNova): Promise<PublicacaoLida | FalhaComunidade>;
   salvar(userId: string, postId: string, salvo: boolean): Promise<PublicacaoLida | FalhaComunidade>;
   curtir(userId: string, postId: string, ativo: boolean): Promise<PublicacaoLida | FalhaComunidade>;
+  /** KAN-147: no máximo 1 view/(post, viewerKey)/24h. */
+  registrarView(userId: string | null, postId: string, viewerKey: string): Promise<ViewRegistrada | FalhaComunidade>;
   comentarios(userId: string, postId: string): Promise<ComentarioLido[] | FalhaComunidade>;
   comentar(userId: string, postId: string, content: string, parentId: string | null): Promise<ComentarioLido[] | FalhaComunidade>;
   apagarComentario(userId: string, commentId: string): Promise<'ok' | FalhaComunidade>;
