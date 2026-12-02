@@ -17,6 +17,7 @@ API_DIR="${DEPLOY_API_DIR:-/var/www/mayahtrip}"
 PM2_NAME="${DEPLOY_PM2_NAME:-mayahtrip-api-v2}"
 API_DOMAIN="${DEPLOY_API_DOMAIN:-api-v2.mayahtrip.com}"
 API_PORT="${DEPLOY_API_PORT:-3000}"
+HEALTH_PATH="${DEPLOY_HEALTH_PATH:-/v1/trips}"
 KEEP_RELEASES="${DEPLOY_KEEP_RELEASES:-5}"
 VHOST_HTTP="/etc/apache2/sites-available/${API_DOMAIN}.conf"
 VHOST_SSL="/etc/apache2/sites-available/${API_DOMAIN}-le-ssl.conf"
@@ -266,6 +267,7 @@ ssh_teste env \
   "KEEP_RELEASES=$KEEP_RELEASES" \
   "PM2_NAME=$PM2_NAME" \
   "API_PORT=$API_PORT" \
+  "DEPLOY_HEALTH_PATH=$HEALTH_PATH" \
   "CURRENT_LINK=$CURRENT_LINK" \
   bash -s <<REMOTE_BUILD
 set -euo pipefail
@@ -279,12 +281,14 @@ npx tsx scripts/run-migrations.ts
 
 api_release_swap_current "\$API_DIR" "\$RELEASE_DIR" "\$KEEP_RELEASES"
 
-# Ecosystem persistente junto da raiz (cwd aponta para current)
-ECO="\$API_DIR/ecosystem.api-v2.cjs"
+# Ecosystem persistente junto da raiz (cwd aponta para current).
+# Nome DEVE conter ".config." — senão o pm2 trata o ficheiro como script.
+ECO="\$API_DIR/ecosystem.api-v2.config.cjs"
 api_release_pm2_reload "\$PM2_NAME" "\$CURRENT_LINK" "\$ECO"
 pm2 startup systemd -u root --hp /root >/dev/null 2>&1 || true
 # Obrigatório: se a API não responder, aborta e indica rollback
 api_release_healthcheck_docs "\$API_PORT"
+api_release_pm2_assert_online "\$PM2_NAME"
 curl -sS -o /dev/null -w "local_metrics=%{http_code}\n" "http://127.0.0.1:\$API_PORT/metrics" || true
 pm2 status "\$PM2_NAME"
 REMOTE_BUILD
@@ -334,7 +338,9 @@ EOF
 
 info "7/7 Checagem pública"
 sleep 2
-curl -sS -o /dev/null -w "https_docs=%{http_code}\n" "https://$API_DOMAIN/docs"
-curl -sS -o /dev/null -w "https_readme=%{http_code}\n" "https://$API_DOMAIN/readme" || true
-curl -sS -o /dev/null -w "https_metrics=%{http_code}\n" "https://$API_DOMAIN/metrics" || true
-info "Deploy api-v2 OK (branch: $BRANCH, release: $RELEASE_ID) → https://$API_DOMAIN/docs (current=$CURRENT_LINK)"
+pub_code="$(curl -sS -o /dev/null -w '%{http_code}' "https://$API_DOMAIN${HEALTH_PATH}" 2>/dev/null || echo 000)"
+echo "https_health=${pub_code} url=https://$API_DOMAIN${HEALTH_PATH}"
+if [[ ! "$pub_code" =~ ^[2-4][0-9][0-9]$ ]]; then
+  die "Checagem pública falhou: https://$API_DOMAIN${HEALTH_PATH} → HTTP $pub_code"
+fi
+info "Deploy api-v2 OK (branch: $BRANCH, release: $RELEASE_ID) → https://$API_DOMAIN${HEALTH_PATH} (current=$CURRENT_LINK)"

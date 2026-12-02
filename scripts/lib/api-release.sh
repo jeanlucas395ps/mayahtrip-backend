@@ -253,13 +253,28 @@ api_release_pm2_on_current() {
 # Gera ecosystem e aplica start / migração única (delete+start) / startOrReload.
 # IMPORTANTE: pm2 startOrReload/reload NÃO altera cwd nem script de um processo
 # já existente — por isso a migração do layout plano exige delete+start uma vez.
+# O ficheiro ecosystem DEVE conter ".config." no nome (ex.: ecosystem.api-v2.config.cjs);
+# sem isso o pm2 trata o ficheiro como script e o processo fica com o nome do ficheiro.
 api_release_pm2_reload() {
   local name="$1" cwd="$2" eco_file="${3:-}"
   local cleanup=0
   if [[ -z "$eco_file" ]]; then
-    eco_file="$(mktemp --suffix=.cjs)"
+    eco_file="$(mktemp --suffix=.config.cjs)"
     cleanup=1
   fi
+
+  # Incidente KAN-133: órfão "ecosystem.api-v2" (ficheiro .cjs tratado como script).
+  if api_release_pm2_inspect "ecosystem.api-v2" >/dev/null 2>&1; then
+    pm2 delete "ecosystem.api-v2" >/dev/null 2>&1 || true
+    echo "pm2 delete órfão ecosystem.api-v2"
+  fi
+  local old_eco
+  old_eco="$(dirname "$eco_file")/ecosystem.api-v2.cjs"
+  if [[ -f "$old_eco" ]]; then
+    rm -f "$old_eco"
+    echo "removido ecosystem antigo: $old_eco"
+  fi
+
   local name_js cwd_js
   name_js="${name//\'/\\\'}"
   cwd_js="${cwd//\'/\\\'}"
@@ -300,15 +315,56 @@ ECO
   fi
 }
 
+# Lista processos pm2 (nome + status) e falha se $name não estiver online.
+api_release_pm2_assert_online() {
+  local name="$1"
+  local json
+  json="$(pm2 jlist 2>/dev/null || echo '[]')"
+  echo "pm2 processos (nome status):"
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$json" | jq -r '.[] | "  \(.name) \(.pm2_env.status // "unknown")"'
+    local st
+    st="$(printf '%s' "$json" | jq -r --arg n "$name" '
+      .[] | select(.name == $n) | .pm2_env.status // empty
+    ' | head -1)"
+    if [[ "$st" != "online" ]]; then
+      echo "ERRO: processo pm2 '$name' não está online (status=${st:-ausente})" >&2
+      return 1
+    fi
+  else
+    if ! node -e '
+const name = process.argv[1];
+let apps;
+try { apps = JSON.parse(process.argv[2] || "[]"); } catch { process.exit(1); }
+for (const a of apps || []) {
+  if (!a) continue;
+  const status = (a.pm2_env && a.pm2_env.status) || "unknown";
+  process.stdout.write("  " + a.name + " " + status + "\n");
+}
+const app = (apps || []).find((a) => a && a.name === name);
+if (!app || !app.pm2_env || app.pm2_env.status !== "online") {
+  process.stderr.write("ERRO: processo pm2 \x27" + name + "\x27 não está online\n");
+  process.exit(2);
+}
+' "$name" "$json"; then
+      return 1
+    fi
+  fi
+  echo "pm2 assert online OK ($name)"
+}
+
 # Healthcheck local após reload. Retenta ~30s. Em falha: mensagem de rollback e exit 1.
+# Aceita HTTP 200–499 (API viva, ex.: 401 em /v1/trips). 000 ou >=500 = falha.
+# Path: DEPLOY_HEALTH_PATH (default /v1/trips) — /docs só existe em development/test.
 api_release_healthcheck_docs() {
   local port="${1:-3000}"
-  local url="http://127.0.0.1:${port}/docs"
+  local path="${DEPLOY_HEALTH_PATH:-/v1/trips}"
+  local url="http://127.0.0.1:${port}${path}"
   local i code=000
   for i in $(seq 1 30); do
     code="$(curl -sS -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || echo 000)"
-    if [[ "$code" =~ ^[23][0-9][0-9]$ ]]; then
-      echo "healthcheck_docs=ok code=$code attempt=$i"
+    if [[ "$code" =~ ^[2-4][0-9][0-9]$ ]]; then
+      echo "healthcheck=ok code=$code path=$path attempt=$i"
       return 0
     fi
     sleep 1
