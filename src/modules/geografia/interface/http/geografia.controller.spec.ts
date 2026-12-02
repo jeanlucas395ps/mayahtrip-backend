@@ -73,22 +73,49 @@ describe('GeografiaController (HTTP)', () => {
     expect(res.body.message).toBe('Cidade não encontrada.');
   });
 
-  it('serve a capa como imagem com o mime devolvido e 404 quando não há mídia', async () => {
-    uc.capaCidade.mockResolvedValueOnce({ bytes: Buffer.from('jpg'), mime: 'image/jpeg' });
+  it('serve a capa como imagem com ETag forte, 304 e 404 quando não há mídia', async () => {
+    uc.capaCidade.mockResolvedValue({ bytes: Buffer.from('jpg'), mime: 'image/jpeg' });
     const ok = await request(app.getHttpServer()).get('/v1/geography/cities/c1/cover?idioma=en');
     expect(ok.status).toBe(200);
     expect(ok.headers['content-type']).toContain('image/jpeg');
+    expect(ok.headers['etag']).toMatch(/^"[0-9a-f]{64}"$/);
+    expect(ok.headers['cache-control']).toMatch(/public/);
+    expect(ok.headers['cache-control']).toMatch(/max-age=86400/);
     expect(ok.body.toString()).toBe('jpg');
     expect(uc.capaCidade).toHaveBeenCalledWith('c1', 'en');
+
+    const revalidado = await request(app.getHttpServer())
+      .get('/v1/geography/cities/c1/cover?idioma=en')
+      .set('If-None-Match', ok.headers['etag'] as string);
+    expect(revalidado.status).toBe(304);
 
     uc.capaPais.mockResolvedValueOnce({ bytes: Buffer.from('png'), mime: 'image/png' });
     const pais = await request(app.getHttpServer()).get('/v1/geography/countries/p1/cover');
     expect(pais.headers['content-type']).toContain('image/png');
+    expect(pais.headers['etag']).toMatch(/^"[0-9a-f]{64}"$/);
 
     uc.capaPais.mockRejectedValueOnce(new MidiaAusenteError());
     const falta = await request(app.getHttpServer()).get('/v1/geography/countries/p1/cover');
     expect(falta.status).toBe(404);
     expect(falta.body.message).toBe('Mídia não encontrada.');
+  });
+
+  it('KAN-137: JSON público traz Cache-Control public; sem Accept-Encoding não comprime', async () => {
+    uc.paises.mockResolvedValue([{ id: 'p', name: 'x'.repeat(2000) }]);
+    // superagent manda gzip por omissão — identity simula cliente sem compressão.
+    const semGzip = await request(app.getHttpServer())
+      .get('/v1/geography/countries')
+      .set('Accept-Encoding', 'identity');
+    expect(semGzip.status).toBe(200);
+    expect(semGzip.headers['cache-control']).toMatch(/public/);
+    expect(semGzip.headers['content-encoding']).toBeUndefined();
+    expect(semGzip.body).toEqual([{ id: 'p', name: 'x'.repeat(2000) }]);
+
+    const comGzip = await request(app.getHttpServer())
+      .get('/v1/geography/countries')
+      .set('Accept-Encoding', 'gzip');
+    expect(comGzip.status).toBe(200);
+    expect(comGzip.headers['content-encoding']).toBe('gzip');
   });
 
   it('erro inesperado não vira 404', async () => {

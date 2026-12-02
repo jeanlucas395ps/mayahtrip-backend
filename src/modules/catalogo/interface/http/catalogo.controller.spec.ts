@@ -26,12 +26,19 @@ describe('CatalogoController (HTTP)', () => {
     expect(catalogo.buscar).toHaveBeenCalledWith('praia', 'en', '2', '5', '1.5', '-2.5', CONTA_DE_TESTE);
   });
 
-  it('devolve a capa com o tipo da imagem', async () => {
+  it('devolve a capa com o tipo da imagem, ETag forte e Cache-Control', async () => {
     catalogo.capa.mockResolvedValue({ bytes: BYTES, mime: 'image/webp' });
     const res = await http().get('/v1/catalog/places/l1/cover?idioma=es');
     expect(res.headers['content-type']).toBe('image/webp');
+    expect(res.headers['etag']).toMatch(/^"[0-9a-f]{64}"$/);
+    expect(res.headers['cache-control']).toMatch(/max-age=86400/);
     expect(res.body).toEqual(BYTES);
     expect(catalogo.capa).toHaveBeenCalledWith('l1', 'es');
+
+    const revalidado = await http()
+      .get('/v1/catalog/places/l1/cover?idioma=es')
+      .set('If-None-Match', res.headers['etag'] as string);
+    expect(revalidado.status).toBe(304);
   });
 
   it('devolve o lugar e a mídia', async () => {
