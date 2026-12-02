@@ -1,0 +1,3 @@
+lisb total 1 first Lisboa
+paris total 2 first Paris
+rom total 18 first Rom

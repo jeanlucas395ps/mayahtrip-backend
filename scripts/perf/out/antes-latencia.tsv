@@ -1,0 +1,4 @@
+# antes @ http://127.0.0.1:3000 (2026-12-02T16:01:53Z)
+antes	cities?q=lisb	frio_s=0.146521	p50_ms=132.5	p95_ms=135.65	n=10
+antes	cities?q=paris	frio_s=0.129399	p50_ms=129.5	p95_ms=136.75	n=10
+antes	destinations?q=rom	frio_s=0.131478	p50_ms=132.5	p95_ms=137.65	n=10

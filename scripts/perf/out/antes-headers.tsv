@@ -1,0 +1,6 @@
+# antes @ http://127.0.0.1:3000 (2026-12-02T16:01:53Z)
+antes	countries+gzip	status=200	size=53989	encoding=-	cache=-	etag=W/"d2e5-OUNeBdfErMgJ5tWta5grYCZizJw"
+antes	countries-sem-ae	status=200	size=53989	encoding=-	cache=-	etag=W/"d2e5-OUNeBdfErMgJ5tWta5grYCZizJw"
+antes	destinations?q=rom+gzip	status=200	size=5800	encoding=-	cache=-	etag=W/"16a8-KtJrMX45QLeLFQrkY+KGtBIFO0o"
+antes	catalog/places?q=museu+gzip	status=200	size=10680	encoding=-	cache=-	etag=W/"29b8-ljAzlP2WYW7y1x5VUGCgA3tVfXc"
+antes	cities/:id/cover	status=404	size=221	encoding=-	cache=-	etag=W/"dd-xh25sA6YlLZ3uD9mQ5z8jXiOpHc"

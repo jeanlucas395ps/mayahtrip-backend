@@ -1,0 +1,138 @@
+                                                                                          QUERY PLAN                                                                                          
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=1441.42..1441.43 rows=1 width=32) (actual time=2.309..2.318 rows=1 loops=1)
+   Buffers: shared hit=781
+   ->  HashAggregate  (cost=1437.55..1439.27 rows=172 width=16) (actual time=2.301..2.311 rows=1 loops=1)
+         Group Key: c.id
+         Batches: 1  Memory Usage: 40kB
+         Buffers: shared hit=781
+         ->  Append  (cost=0.41..1437.12 rows=172 width=16) (actual time=0.026..2.301 rows=3 loops=1)
+               Buffers: shared hit=781
+               ->  Index Scan using cities_relevant_idx on cities c  (cost=0.41..6.19 rows=1 width=16) (actual time=0.025..0.094 rows=1 loops=1)
+                     Index Cond: (is_relevant = true)
+                     Filter: ((name)::text ~~* '%lisb%'::text)
+                     Rows Removed by Filter: 206
+                     Buffers: shared hit=7
+               ->  Bitmap Heap Scan on cities c_1  (cost=166.44..181.53 rows=4 width=16) (actual time=0.350..0.351 rows=0 loops=1)
+                     Recheck Cond: ((name)::text ~~* 'lisb%'::text)
+                     Filter: (NOT is_relevant)
+                     Rows Removed by Filter: 1
+                     Heap Blocks: exact=1
+                     Buffers: shared hit=41
+                     ->  Bitmap Index Scan on cities_name_trgm_idx  (cost=0.00..166.43 rows=4 width=0) (actual time=0.343..0.343 rows=1 loops=1)
+                           Index Cond: ((name)::text ~~* 'lisb%'::text)
+                           Buffers: shared hit=40
+               ->  Nested Loop  (cost=0.83..22.65 rows=1 width=16) (actual time=0.043..1.243 rows=1 loops=1)
+                     Buffers: shared hit=639
+                     ->  Index Scan using cities_relevant_idx on cities c_2  (cost=0.41..6.18 rows=1 width=16) (actual time=0.011..0.048 rows=207 loops=1)
+                           Index Cond: (is_relevant = true)
+                           Buffers: shared hit=7
+                     ->  Index Scan using geographic_translations_unique on geographic_translations tc  (cost=0.41..8.44 rows=1 width=16) (actual time=0.006..0.006 rows=0 loops=207)
+                           Index Cond: (((entity_type)::text = 'city'::text) AND (entity_id = c_2.id) AND ((locale)::text = 'pt-BR'::text))
+                           Filter: ((translated_name)::text ~~* '%lisb%'::text)
+                           Rows Removed by Filter: 0
+                           Buffers: shared hit=632
+               ->  Nested Loop  (cost=39.23..65.89 rows=1 width=16) (actual time=0.121..0.122 rows=0 loops=1)
+                     Buffers: shared hit=15
+                     ->  Bitmap Heap Scan on geographic_translations tc_1  (cost=38.94..57.58 rows=1 width=16) (actual time=0.104..0.105 rows=1 loops=1)
+                           Recheck Cond: ((translated_name)::text ~~* 'lisb%'::text)
+                           Filter: (((entity_type)::text = 'city'::text) AND ((locale)::text = 'pt-BR'::text))
+                           Rows Removed by Filter: 5
+                           Heap Blocks: exact=2
+                           Buffers: shared hit=12
+                           ->  Bitmap Index Scan on geographic_translations_translated_name_trgm_idx  (cost=0.00..38.94 rows=5 width=0) (actual time=0.089..0.089 rows=6 loops=1)
+                                 Index Cond: ((translated_name)::text ~~* 'lisb%'::text)
+                                 Buffers: shared hit=10
+                     ->  Index Scan using cities_pkey on cities c_3  (cost=0.29..8.31 rows=1 width=16) (actual time=0.014..0.014 rows=0 loops=1)
+                           Index Cond: (id = tc_1.entity_id)
+                           Filter: (NOT is_relevant)
+                           Rows Removed by Filter: 1
+                           Buffers: shared hit=3
+               ->  Nested Loop  (cost=30.55..95.77 rows=1 width=16) (actual time=0.076..0.077 rows=1 loops=1)
+                     Join Filter: (c_4.id = a.entity_id)
+                     Buffers: shared hit=17
+                     ->  Bitmap Heap Scan on geographic_aliases a  (cost=30.13..89.58 rows=1 width=16) (actual time=0.059..0.059 rows=1 loops=1)
+                           Recheck Cond: ((alias)::text ~~* '%lisb%'::text)
+                           Filter: ((locale IS NOT NULL) AND ((entity_type)::text = 'city'::text))
+                           Rows Removed by Filter: 10
+                           Heap Blocks: exact=6
+                           Buffers: shared hit=13
+                           ->  Bitmap Index Scan on geographic_aliases_alias_trgm_idx  (cost=0.00..30.13 rows=16 width=0) (actual time=0.036..0.036 rows=11 loops=1)
+                                 Index Cond: ((alias)::text ~~* '%lisb%'::text)
+                                 Buffers: shared hit=7
+                     ->  Index Scan using cities_relevant_idx on cities c_4  (cost=0.41..6.18 rows=1 width=16) (actual time=0.015..0.015 rows=1 loops=1)
+                           Index Cond: (is_relevant = true)
+                           Buffers: shared hit=4
+               ->  Nested Loop  (cost=56.35..123.81 rows=1 width=16) (actual time=0.147..0.148 rows=0 loops=1)
+                     Buffers: shared hit=24
+                     ->  Bitmap Heap Scan on geographic_aliases a_1  (cost=56.06..115.50 rows=1 width=16) (actual time=0.141..0.142 rows=1 loops=1)
+                           Recheck Cond: ((alias)::text ~~* 'lisb%'::text)
+                           Rows Removed by Index Recheck: 1
+                           Filter: ((locale IS NOT NULL) AND ((entity_type)::text = 'city'::text))
+                           Rows Removed by Filter: 1
+                           Heap Blocks: exact=3
+                           Buffers: shared hit=21
+                           ->  Bitmap Index Scan on geographic_aliases_alias_trgm_idx  (cost=0.00..56.06 rows=16 width=0) (actual time=0.131..0.131 rows=3 loops=1)
+                                 Index Cond: ((alias)::text ~~* 'lisb%'::text)
+                                 Buffers: shared hit=18
+                     ->  Index Scan using cities_pkey on cities c_5  (cost=0.29..8.31 rows=1 width=16) (actual time=0.004..0.005 rows=0 loops=1)
+                           Index Cond: (id = a_1.entity_id)
+                           Filter: (NOT is_relevant)
+                           Rows Removed by Filter: 1
+                           Buffers: shared hit=3
+               ->  Nested Loop  (cost=9.83..690.41 rows=160 width=16) (actual time=0.079..0.080 rows=0 loops=1)
+                     Buffers: shared hit=4
+                     ->  Seq Scan on countries p  (cost=0.00..7.12 rows=1 width=16) (actual time=0.079..0.079 rows=0 loops=1)
+                           Filter: ((name)::text ~~* 'lisb%'::text)
+                           Rows Removed by Filter: 250
+                           Buffers: shared hit=4
+                     ->  Bitmap Heap Scan on cities c_6  (cost=9.83..676.13 rows=715 width=32) (never executed)
+                           Recheck Cond: (country_id = p.id)
+                           ->  Bitmap Index Scan on cities_country_idx  (cost=0.00..9.65 rows=715 width=0) (never executed)
+                                 Index Cond: (country_id = p.id)
+               ->  Nested Loop  (cost=57.88..95.52 rows=1 width=16) (actual time=0.067..0.068 rows=0 loops=1)
+                     Buffers: shared hit=13
+                     ->  Hash Join  (cost=57.59..64.75 rows=1 width=32) (actual time=0.065..0.066 rows=0 loops=1)
+                           Hash Cond: (p_1.id = tp.entity_id)
+                           Buffers: shared hit=13
+                           ->  Seq Scan on countries p_1  (cost=0.00..6.50 rows=250 width=16) (actual time=0.001..0.001 rows=1 loops=1)
+                                 Buffers: shared hit=1
+                           ->  Hash  (cost=57.58..57.58 rows=1 width=16) (actual time=0.047..0.047 rows=0 loops=1)
+                                 Buckets: 1024  Batches: 1  Memory Usage: 8kB
+                                 Buffers: shared hit=12
+                                 ->  Bitmap Heap Scan on geographic_translations tp  (cost=38.94..57.58 rows=1 width=16) (actual time=0.046..0.047 rows=0 loops=1)
+                                       Recheck Cond: ((translated_name)::text ~~* 'lisb%'::text)
+                                       Filter: (((entity_type)::text = 'country'::text) AND ((locale)::text = 'pt-BR'::text))
+                                       Rows Removed by Filter: 6
+                                       Heap Blocks: exact=2
+                                       Buffers: shared hit=12
+                                       ->  Bitmap Index Scan on geographic_translations_translated_name_trgm_idx  (cost=0.00..38.94 rows=5 width=0) (actual time=0.041..0.041 rows=6 loops=1)
+                                             Index Cond: ((translated_name)::text ~~* 'lisb%'::text)
+                                             Buffers: shared hit=10
+                     ->  Index Scan using cities_country_idx on cities c_7  (cost=0.29..23.62 rows=715 width=32) (never executed)
+                           Index Cond: (country_id = p_1.id)
+               ->  Nested Loop  (cost=56.49..154.50 rows=2 width=16) (actual time=0.110..0.111 rows=0 loops=1)
+                     Buffers: shared hit=21
+                     ->  Nested Loop  (cost=56.20..123.73 rows=1 width=32) (actual time=0.109..0.110 rows=0 loops=1)
+                           Buffers: shared hit=21
+                           ->  Bitmap Heap Scan on geographic_aliases a_2  (cost=56.06..115.50 rows=1 width=16) (actual time=0.108..0.109 rows=0 loops=1)
+                                 Recheck Cond: ((alias)::text ~~* 'lisb%'::text)
+                                 Rows Removed by Index Recheck: 1
+                                 Filter: ((locale IS NOT NULL) AND ((entity_type)::text = 'country'::text))
+                                 Rows Removed by Filter: 2
+                                 Heap Blocks: exact=3
+                                 Buffers: shared hit=21
+                                 ->  Bitmap Index Scan on geographic_aliases_alias_trgm_idx  (cost=0.00..56.06 rows=16 width=0) (actual time=0.104..0.104 rows=3 loops=1)
+                                       Index Cond: ((alias)::text ~~* 'lisb%'::text)
+                                       Buffers: shared hit=18
+                           ->  Index Only Scan using countries_pkey on countries p_2  (cost=0.14..8.16 rows=1 width=16) (never executed)
+                                 Index Cond: (id = a_2.entity_id)
+                                 Heap Fetches: 0
+                     ->  Index Scan using cities_country_idx on cities c_8  (cost=0.29..23.62 rows=715 width=32) (never executed)
+                           Index Cond: (country_id = p_2.id)
+ Planning:
+   Buffers: shared hit=539
+ Planning Time: 2.395 ms
+ Execution Time: 2.596 ms
+(134 rows)
+

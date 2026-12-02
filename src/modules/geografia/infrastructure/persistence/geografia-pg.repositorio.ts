@@ -29,57 +29,34 @@ export class GeografiaPgRepositorio implements GeografiaRepositorio {
     // País só com 3+ chars — "re" não pode casar "República Tcheca".
     const incluirPais = temBusca && escaparLike(texto).length >= 3;
 
-    // Nome / tradução sempre. Alias só com locale (traduções intencionais) —
-    // aliases GeoNames sem locale (ex.: Beresford→"Paris") poluem a busca.
-    const matchCidade = (param: string) => `
-          c.name ILIKE ${param} ESCAPE '\\'
-          OR COALESCE(tc.translated_name, '') ILIKE ${param} ESCAPE '\\'
-          OR EXISTS (
-            SELECT 1 FROM geography.geographic_aliases a
-            WHERE a.entity_type = 'city' AND a.entity_id = c.id
-              AND a.locale IS NOT NULL
-              AND a.alias ILIKE ${param} ESCAPE '\\'
-          )`;
-    const matchPaisPrefixo = `
-          p.name ILIKE $3 ESCAPE '\\'
-          OR COALESCE(tp.translated_name, '') ILIKE $3 ESCAPE '\\'
-          OR EXISTS (
-            SELECT 1 FROM geography.geographic_aliases a
-            WHERE a.entity_type = 'country' AND a.entity_id = p.id
-              AND a.locale IS NOT NULL
-              AND a.alias ILIKE $3 ESCAPE '\\'
-          )`;
+    if (!temBusca) {
+      const totalLinhas = await this.dados.query<{ total: string }[]>(
+        `SELECT COUNT(*)::text AS total FROM geography.cities c`,
+      );
+      const linhas = await this.dados.query<LinhaDestino[]>(
+        `${baseCidade}
+         ORDER BY c.is_relevant DESC, c.relevant_sort ASC, city_name ASC, country_name ASC
+         LIMIT $2 OFFSET $3`,
+        [idioma, pageSize, offset],
+      );
+      return {
+        items: linhas.map(paraDestino),
+        total: Number(totalLinhas[0]?.total ?? 0),
+        page,
+        pageSize,
+      };
+    }
 
-    const where = temBusca
-      ? `WHERE (
-           (c.is_relevant AND (${matchCidade('$2')}))
-           OR (NOT c.is_relevant AND (${matchCidade('$3')}))
-           ${incluirPais ? `OR (${matchPaisPrefixo})` : ''}
-         )`
-      : '';
+    // UNION de ids candidatos — cada ramo usa ILIKE direto na coluna indexada
+    // (sem OR com COALESCE) para o planner aproveitar gin_trgm_ops.
+    const candidatos = sqlCandidatos(incluirPais);
 
-    const paramsCount = temBusca ? [idioma, contem, prefixo] : [idioma];
     const totalLinhas = await this.dados.query<{ total: string }[]>(
-      `SELECT COUNT(*)::text AS total
-       FROM geography.cities c
-       JOIN geography.countries p ON p.id = c.country_id
-       LEFT JOIN geography.geographic_translations tc
-         ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $1
-       LEFT JOIN geography.geographic_translations tp
-         ON tp.entity_type = 'country' AND tp.entity_id = p.id AND tp.locale = $1
-       ${where}`,
-      paramsCount,
+      `SELECT COUNT(*)::text AS total FROM (${candidatos}) candidatos`,
+      [idioma, contem, prefixo],
     );
 
-    const limitParam = temBusca ? 5 : 2;
-    const offsetParam = temBusca ? 6 : 3;
-    const paramsLista = temBusca
-      ? [idioma, contem, prefixo, exato, pageSize, offset]
-      : [idioma, pageSize, offset];
-
-    // Exato → prefixo no nome → demais; dentro disso relevantes primeiro.
-    const ordem = temBusca
-      ? `ORDER BY
+    const ordem = `ORDER BY
            CASE
              WHEN LOWER(c.name) = LOWER($4)
                OR LOWER(COALESCE(tc.translated_name, '')) = LOWER($4) THEN 0
@@ -90,15 +67,14 @@ export class GeografiaPgRepositorio implements GeografiaRepositorio {
            c.is_relevant DESC,
            c.relevant_sort ASC,
            city_name ASC,
-           country_name ASC`
-      : `ORDER BY c.is_relevant DESC, c.relevant_sort ASC, city_name ASC, country_name ASC`;
+           country_name ASC`;
 
     const linhas = await this.dados.query<LinhaDestino[]>(
       `${baseCidade}
-       ${where}
+       WHERE c.id IN (${candidatos})
        ${ordem}
-       LIMIT $${limitParam} OFFSET $${offsetParam}`,
-      paramsLista,
+       LIMIT $5 OFFSET $6`,
+      [idioma, contem, prefixo, exato, pageSize, offset],
     );
 
     return {
@@ -204,6 +180,68 @@ export class GeografiaPgRepositorio implements GeografiaRepositorio {
       countryCount: Number(linha.country_count),
     }));
   }
+}
+
+/**
+ * Ramos indexáveis: name / translated_name / alias (cidade) e país (prefixo).
+ * $1 = locale, $2 = %q% (relevantes), $3 = q% (demais / país).
+ */
+function sqlCandidatos(incluirPais: boolean): string {
+  const cidade = `
+    SELECT c.id
+    FROM geography.cities c
+    WHERE c.is_relevant AND c.name ILIKE $2 ESCAPE '\\'
+    UNION
+    SELECT c.id
+    FROM geography.cities c
+    WHERE NOT c.is_relevant AND c.name ILIKE $3 ESCAPE '\\'
+    UNION
+    SELECT tc.entity_id
+    FROM geography.geographic_translations tc
+    JOIN geography.cities c ON c.id = tc.entity_id
+    WHERE tc.entity_type = 'city' AND tc.locale = $1
+      AND c.is_relevant AND tc.translated_name ILIKE $2 ESCAPE '\\'
+    UNION
+    SELECT tc.entity_id
+    FROM geography.geographic_translations tc
+    JOIN geography.cities c ON c.id = tc.entity_id
+    WHERE tc.entity_type = 'city' AND tc.locale = $1
+      AND NOT c.is_relevant AND tc.translated_name ILIKE $3 ESCAPE '\\'
+    UNION
+    SELECT a.entity_id
+    FROM geography.geographic_aliases a
+    JOIN geography.cities c ON c.id = a.entity_id
+    WHERE a.entity_type = 'city' AND a.locale IS NOT NULL
+      AND c.is_relevant AND a.alias ILIKE $2 ESCAPE '\\'
+    UNION
+    SELECT a.entity_id
+    FROM geography.geographic_aliases a
+    JOIN geography.cities c ON c.id = a.entity_id
+    WHERE a.entity_type = 'city' AND a.locale IS NOT NULL
+      AND NOT c.is_relevant AND a.alias ILIKE $3 ESCAPE '\\'
+  `;
+  if (!incluirPais) return cidade;
+  return `${cidade}
+    UNION
+    SELECT c.id
+    FROM geography.cities c
+    JOIN geography.countries p ON p.id = c.country_id
+    WHERE p.name ILIKE $3 ESCAPE '\\'
+    UNION
+    SELECT c.id
+    FROM geography.cities c
+    JOIN geography.countries p ON p.id = c.country_id
+    JOIN geography.geographic_translations tp
+      ON tp.entity_type = 'country' AND tp.entity_id = p.id AND tp.locale = $1
+    WHERE tp.translated_name ILIKE $3 ESCAPE '\\'
+    UNION
+    SELECT c.id
+    FROM geography.cities c
+    JOIN geography.countries p ON p.id = c.country_id
+    JOIN geography.geographic_aliases a
+      ON a.entity_type = 'country' AND a.entity_id = p.id AND a.locale IS NOT NULL
+    WHERE a.alias ILIKE $3 ESCAPE '\\'
+  `;
 }
 
 const baseCidade = `

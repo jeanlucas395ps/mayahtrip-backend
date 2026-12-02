@@ -1,0 +1,64 @@
+                                                                                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                                                                                       
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=17812.19..17812.44 rows=100 width=89) (actual time=78.336..78.342 rows=1 loops=1)
+   Buffers: shared hit=6014
+   ->  Sort  (cost=17812.19..17887.71 rows=30208 width=89) (actual time=78.335..78.340 rows=1 loops=1)
+         Sort Key: (CASE WHEN ((lower((c.name)::text) = 'lisb'::text) OR (lower((COALESCE(tc.translated_name, ''::character varying))::text) = 'lisb'::text)) THEN 0 WHEN (((c.name)::text ~~* 'lisb%'::text) OR ((COALESCE(tc.translated_name, ''::character varying))::text ~~* 'lisb%'::text)) THEN 1 ELSE 2 END), c.is_relevant DESC, c.relevant_sort, (COALESCE(tc.translated_name, c.name)), (COALESCE(tp.translated_name, p.name))
+         Sort Method: quicksort  Memory: 25kB
+         Buffers: shared hit=6014
+         ->  Hash Left Join  (cost=1607.55..16657.66 rows=30208 width=89) (actual time=78.019..78.301 rows=1 loops=1)
+               Hash Cond: (p.id = tp.entity_id)
+               Filter: ((c.is_relevant AND (((c.name)::text ~~* '%lisb%'::text) OR ((COALESCE(tc.translated_name, ''::character varying))::text ~~* '%lisb%'::text) OR (hashed SubPlan 2))) OR ((NOT c.is_relevant) AND (((c.name)::text ~~* 'lisb%'::text) OR ((COALESCE(tc.translated_name, ''::character varying))::text ~~* 'lisb%'::text) OR (hashed SubPlan 4))) OR ((p.name)::text ~~* 'lisb%'::text) OR ((COALESCE(tp.translated_name, ''::character varying))::text ~~* 'lisb%'::text) OR (hashed SubPlan 6))
+               Rows Removed by Filter: 40011
+               Buffers: shared hit=6003
+               ->  Hash Left Join  (cost=1373.41..2613.15 rows=40062 width=67) (actual time=4.322..18.879 rows=40012 loops=1)
+                     Hash Cond: (c.id = tc.entity_id)
+                     Buffers: shared hit=1168
+                     ->  Hash Join  (cost=9.62..1144.19 rows=40062 width=57) (actual time=0.110..10.414 rows=40012 loops=1)
+                           Hash Cond: (c.country_id = p.id)
+                           Buffers: shared hit=631
+                           ->  Seq Scan on cities c  (cost=0.00..1027.62 rows=40062 width=63) (actual time=0.005..5.105 rows=40012 loops=1)
+                                 Buffers: shared hit=627
+                           ->  Hash  (cost=6.50..6.50 rows=250 width=42) (actual time=0.092..0.093 rows=250 loops=1)
+                                 Buckets: 1024  Batches: 1  Memory Usage: 27kB
+                                 Buffers: shared hit=4
+                                 ->  Seq Scan on countries p  (cost=0.00..6.50 rows=250 width=42) (actual time=0.004..0.039 rows=250 loops=1)
+                                       Buffers: shared hit=4
+                     ->  Hash  (cost=1321.80..1321.80 rows=3359 width=26) (actual time=4.187..4.188 rows=7 loops=1)
+                           Buckets: 4096  Batches: 1  Memory Usage: 33kB
+                           Buffers: shared hit=537
+                           ->  Seq Scan on geographic_translations tc  (cost=0.00..1321.80 rows=3359 width=26) (actual time=4.167..4.176 rows=7 loops=1)
+                                 Filter: (((entity_type)::text = 'city'::text) AND ((locale)::text = 'pt-BR'::text))
+                                 Rows Removed by Filter: 52384
+                                 Buffers: shared hit=537
+               ->  Hash  (cost=233.24..233.24 rows=72 width=26) (actual time=0.186..0.187 rows=250 loops=1)
+                     Buckets: 1024  Batches: 1  Memory Usage: 23kB
+                     Buffers: shared hit=20
+                     ->  Bitmap Heap Scan on geographic_translations tp  (cost=32.75..233.24 rows=72 width=26) (actual time=0.087..0.137 rows=250 loops=1)
+                           Recheck Cond: (((entity_type)::text = 'country'::text) AND ((locale)::text = 'pt-BR'::text))
+                           Heap Blocks: exact=11
+                           Buffers: shared hit=20
+                           ->  Bitmap Index Scan on geographic_translations_unique  (cost=0.00..32.73 rows=72 width=0) (actual time=0.079..0.079 rows=253 loops=1)
+                                 Index Cond: (((entity_type)::text = 'country'::text) AND ((locale)::text = 'pt-BR'::text))
+                                 Buffers: shared hit=9
+               SubPlan 2
+                 ->  Seq Scan on geographic_aliases a  (cost=0.00..4015.59 rows=1 width=16) (actual time=5.532..5.534 rows=1 loops=1)
+                       Filter: ((locale IS NOT NULL) AND ((alias)::text ~~* '%lisb%'::text) AND ((entity_type)::text = 'city'::text))
+                       Rows Removed by Filter: 160319
+                       Buffers: shared hit=1605
+               SubPlan 4
+                 ->  Seq Scan on geographic_aliases a_1  (cost=0.00..4015.59 rows=1 width=16) (actual time=6.496..6.498 rows=1 loops=1)
+                       Filter: ((locale IS NOT NULL) AND ((alias)::text ~~* 'lisb%'::text) AND ((entity_type)::text = 'city'::text))
+                       Rows Removed by Filter: 160319
+                       Buffers: shared hit=1605
+               SubPlan 6
+                 ->  Seq Scan on geographic_aliases a_2  (cost=0.00..4015.59 rows=1 width=16) (actual time=6.005..6.005 rows=0 loops=1)
+                       Filter: ((locale IS NOT NULL) AND ((alias)::text ~~* 'lisb%'::text) AND ((entity_type)::text = 'country'::text))
+                       Rows Removed by Filter: 160320
+                       Buffers: shared hit=1605
+ Planning:
+   Buffers: shared hit=611
+ Planning Time: 2.565 ms
+ Execution Time: 78.492 ms
+(60 rows)
+
