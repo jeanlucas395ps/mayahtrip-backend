@@ -79,6 +79,21 @@ describe('GeografiaUseCase', () => {
     expect(repo.continentes).toHaveBeenCalledWith('es');
   });
 
+  it('KAN-130: cidadesPopulares devolve Nova York / Nueva York / New York conforme idioma', async () => {
+    const ny = '1ca337e4-2895-5e5c-b367-684b39b27047';
+    for (const [idioma, cityName] of [
+      ['pt-BR', 'Nova York'],
+      ['es', 'Nueva York'],
+      ['en', 'New York'],
+    ] as const) {
+      repo.cidadesPopulares.mockResolvedValueOnce([{ cityId: ny, cityName }]);
+      expect(await uc.cidadesPopulares(idioma)).toEqual([
+        expect.objectContaining({ cityId: ny, cityName }),
+      ]);
+      expect(repo.cidadesPopulares).toHaveBeenLastCalledWith(idioma);
+    }
+  });
+
   describe('capaPais', () => {
     it('recusa id inválido', async () => {
       await expect(uc.capaPais('x')).rejects.toBeInstanceOf(MidiaAusenteError);
