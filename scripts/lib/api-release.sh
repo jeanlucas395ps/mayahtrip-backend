@@ -192,7 +192,67 @@ api_release_apply_vhosts() {
   echo "reload"
 }
 
-# Gera ecosystem e faz startOrReload (graceful). Fallback: pm2 reload / start.
+# Lê pm2 jlist e imprime "pm_cwd<TAB>pm_exec_path" do processo com o nome dado.
+# Exit 1 se o processo não existir. Prefer jq; fallback node -e.
+api_release_pm2_inspect() {
+  local name="$1"
+  local json
+  json="$(pm2 jlist 2>/dev/null || echo '[]')"
+  if command -v jq >/dev/null 2>&1; then
+    local row
+    row="$(printf '%s' "$json" | jq -r --arg n "$name" '
+      .[] | select(.name == $n) | "\(.pm2_env.pm_cwd // "")\t\(.pm2_env.pm_exec_path // "")"
+    ' | head -1)"
+    [[ -n "$row" ]] || return 1
+    printf '%s\n' "$row"
+    return 0
+  fi
+  node -e '
+const name = process.argv[1];
+let apps;
+try { apps = JSON.parse(process.argv[2] || "[]"); } catch { process.exit(1); }
+const app = (apps || []).find((a) => a && a.name === name);
+if (!app || !app.pm2_env) process.exit(1);
+const cwd = app.pm2_env.pm_cwd || "";
+const execPath = app.pm2_env.pm_exec_path || "";
+process.stdout.write(cwd + "\t" + execPath + "\n");
+' "$name" "$json"
+}
+
+# True se o processo já corre sob o layout atómico (cwd/current).
+# Aceita cwd literal "$desired" ou o destino resolvido do symlink current;
+# exec_path deve estar sob current (literal ou resolvido).
+api_release_pm2_on_current() {
+  local desired="$1" pm_cwd="$2" pm_exec="$3"
+  local desired_real="" cwd_real=""
+  desired_real="$(readlink -f "$desired" 2>/dev/null || true)"
+  cwd_real="$(readlink -f "$pm_cwd" 2>/dev/null || true)"
+
+  local cwd_ok=0
+  if [[ "$pm_cwd" == "$desired" ]]; then
+    cwd_ok=1
+  elif [[ -n "$desired_real" && -n "$cwd_real" && "$cwd_real" == "$desired_real" ]]; then
+    cwd_ok=1
+  fi
+  [[ "$cwd_ok" -eq 1 ]] || return 1
+
+  local exec_ok=0
+  if [[ -n "$pm_exec" ]]; then
+    case "$pm_exec" in
+      "$desired"/*|"$desired") exec_ok=1 ;;
+    esac
+    if [[ "$exec_ok" -eq 0 && -n "$desired_real" ]]; then
+      case "$pm_exec" in
+        "$desired_real"/*|"$desired_real") exec_ok=1 ;;
+      esac
+    fi
+  fi
+  [[ "$exec_ok" -eq 1 ]]
+}
+
+# Gera ecosystem e aplica start / migração única (delete+start) / startOrReload.
+# IMPORTANTE: pm2 startOrReload/reload NÃO altera cwd nem script de um processo
+# já existente — por isso a migração do layout plano exige delete+start uma vez.
 api_release_pm2_reload() {
   local name="$1" cwd="$2" eco_file="${3:-}"
   local cleanup=0
@@ -200,7 +260,6 @@ api_release_pm2_reload() {
     eco_file="$(mktemp --suffix=.cjs)"
     cleanup=1
   fi
-  # Escapar aspas simples para literal JS
   local name_js cwd_js
   name_js="${name//\'/\\\'}"
   cwd_js="${cwd//\'/\\\'}"
@@ -216,18 +275,47 @@ module.exports = {
   }],
 };
 ECO
-  if pm2 startOrReload "$eco_file" --update-env; then
-    echo "pm2 startOrReload OK ($name cwd=$cwd)"
-  else
-    echo "AVISO: startOrReload falhou — tentando pm2 reload / start" >&2
-    if pm2 describe "$name" >/dev/null 2>&1; then
-      pm2 reload "$name" --update-env
+
+  local inspected="" pm_cwd="" pm_exec=""
+  if inspected="$(api_release_pm2_inspect "$name")"; then
+    pm_cwd="${inspected%%$'\t'*}"
+    pm_exec="${inspected#*$'\t'}"
+    if api_release_pm2_on_current "$cwd" "$pm_cwd" "$pm_exec"; then
+      pm2 startOrReload "$eco_file" --update-env
+      echo "pm2 startOrReload OK ($name cwd=$cwd)"
     else
-      pm2 start dist/main.js --name "$name" --cwd "$cwd"
+      echo "AVISO: pm2 cwd/exec fora de $cwd (cwd=${pm_cwd:-vazio} exec=${pm_exec:-vazio}) — migração única: delete + start (restart único)" >&2
+      pm2 delete "$name" >/dev/null 2>&1 || true
+      pm2 start "$eco_file"
+      echo "pm2 migração única OK ($name agora cwd=$cwd)"
     fi
+  else
+    pm2 start "$eco_file"
+    echo "pm2 start OK ($name cwd=$cwd) — processo novo"
   fi
+
   pm2 save
   if [[ "$cleanup" -eq 1 ]]; then
     rm -f "$eco_file"
   fi
+}
+
+# Healthcheck local após reload. Retenta ~30s. Em falha: mensagem de rollback e exit 1.
+api_release_healthcheck_docs() {
+  local port="${1:-3000}"
+  local url="http://127.0.0.1:${port}/docs"
+  local i code=000
+  for i in $(seq 1 30); do
+    code="$(curl -sS -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || echo 000)"
+    if [[ "$code" =~ ^[23][0-9][0-9]$ ]]; then
+      echo "healthcheck_docs=ok code=$code attempt=$i"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "ERRO: healthcheck falhou em $url (último HTTP $code) após ~30s." >&2
+  echo "A API pode estar em mau estado. Faça rollback:" >&2
+  echo "  ./scripts/rollback-teste.sh" >&2
+  echo "Ou na VPS: apontar current para a release anterior e pm2 startOrReload do ecosystem." >&2
+  return 1
 }
