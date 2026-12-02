@@ -86,6 +86,20 @@ describe('ComunidadeController (HTTP)', () => {
       expect(uc.criar).toHaveBeenCalledWith(CONTA_DE_TESTE, { content: 'Que lugar!', visibility: 'public', placeIds: [U1], mentionIds: [] });
     });
 
+    it('aceita placeId UUID v5 do catálogo (ex. Cervejaria do Valente) e liga o post', async () => {
+      const placeV5 = '6764c7e1-7b7b-594c-a174-736c66b51ed7';
+      uc.criar.mockResolvedValue({ id: 'p1', places: [{ id: placeV5, name: 'Cervejaria do Valente' }] });
+      const res = await http().post('/v1/posts').send({ visibility: 'public', placeIds: [placeV5] });
+      expect(res.status).toBe(201);
+      expect(uc.criar).toHaveBeenCalledWith(CONTA_DE_TESTE, {
+        content: null,
+        visibility: 'public',
+        placeIds: [placeV5],
+        mentionIds: [],
+      });
+      expect(res.body.places[0].id).toBe(placeV5);
+    });
+
     it('texto em branco vira null e menções são repassadas', async () => {
       uc.criar.mockResolvedValue({ id: 'p1' });
       await http().post('/v1/posts').send({ content: '   ', visibility: 'private', placeIds: [U1], mentionIds: [U2] });
@@ -113,6 +127,15 @@ describe('ComunidadeController (HTTP)', () => {
       expect([pessoa.status, pessoa.body.message]).toEqual([404, 'Pessoa não encontrada.']);
       uc.criar.mockResolvedValueOnce('proibido');
       expect((await http().post('/v1/posts').send(corpo)).status).toBe(403);
+    });
+
+    it('UUID válido inexistente no catálogo responde 404 claro', async () => {
+      const inexistente = 'aaaaaaaa-bbbb-5ccc-8ddd-eeeeeeeeeeee';
+      uc.criar.mockResolvedValueOnce('lugar');
+      const res = await http().post('/v1/posts').send({ visibility: 'public', placeIds: [inexistente] });
+      expect(res.status).toBe(404);
+      expect(res.body.message).toBe('Lugar não encontrado.');
+      expect(res.status).not.toBe(500);
     });
   });
 
