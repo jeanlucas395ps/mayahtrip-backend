@@ -62,6 +62,13 @@ describe('ViagemController e ConviteController (HTTP)', () => {
   });
 
   describe('carteira e ficha', () => {
+    it('KAN-137: GET /v1/trips nunca recebe Cache-Control public', async () => {
+      viagens.carteira.mockResolvedValueOnce({ proximas: [] });
+      const r = await http().get('/v1/trips').expect(200);
+      expect(r.headers['cache-control']).toBe('no-store');
+      expect(String(r.headers['cache-control'] ?? '')).not.toMatch(/public/);
+    });
+
     it('lista com filtro; filtro recusado → 400', async () => {
       viagens.carteira.mockResolvedValueOnce({ proximas: [] });
       expect((await http().get('/v1/trips?filtro=proximas').expect(200)).body).toEqual({ proximas: [] });

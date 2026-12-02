@@ -1,5 +1,17 @@
-import { Controller, Get, HttpException, HttpStatus, Inject, Param, Query, StreamableFile } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  HttpException,
+  HttpStatus,
+  Inject,
+  Param,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import type { Request, Response } from 'express';
+import { responderCapa } from '../../../../common/http/capa-http';
 import {
   CidadeAusenteError,
   GeografiaUseCase,
@@ -44,10 +56,12 @@ export class GeografiaController {
   @Get('cities/:id/cover')
   async capaCidade(
     @Param('id') id: string,
-    @Query('idioma') idioma?: string,
-  ): Promise<StreamableFile> {
+    @Query('idioma') idioma: string | undefined,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
     const capa = await executar(() => this.geografia.capaCidade(id, idioma));
-    return new StreamableFile(capa.bytes, { type: capa.mime });
+    responderCapa(req, res, capa);
   }
 
   @Get('cities/:id')
@@ -63,10 +77,12 @@ export class GeografiaController {
   @Get('countries/:id/cover')
   async capaPais(
     @Param('id') id: string,
-    @Query('idioma') idioma?: string,
-  ): Promise<StreamableFile> {
+    @Query('idioma') idioma: string | undefined,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
     const capa = await executar(() => this.geografia.capaPais(id, idioma));
-    return new StreamableFile(capa.bytes, { type: capa.mime });
+    responderCapa(req, res, capa);
   }
 
   @Get('countries')

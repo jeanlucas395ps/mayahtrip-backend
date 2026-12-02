@@ -280,13 +280,13 @@ describe('Viagem (e2e, Postgres real)', () => {
 
     const vistaExperiente = await request(app.getHttpServer()).get(`/v1/trips/${criada.body.id}`).set('Authorization', `Bearer ${experiente.access}`);
     expect(vistaExperiente.status).toBe(200);
-    expect(vistaExperiente.body.view).toEqual({ itinerary: true, edit: true, expenses: true, documents: false });
+    expect(vistaExperiente.body.view).toEqual({ itinerary: true, edit: true, expenses: true, documents: true });
     const carteiraExperiente = await request(app.getHttpServer()).get('/v1/trips').set('Authorization', `Bearer ${experiente.access}`);
     expect(carteiraExperiente.body.trips.map((item: { id: string }) => item.id)).toContain(criada.body.id);
     expect(carteiraExperiente.body.counts.all).toBe(1);
 
     const vistaJunior = await request(app.getHttpServer()).get(`/v1/trips/${criada.body.id}`).set('Authorization', `Bearer ${junior.access}`);
-    expect(vistaJunior.body.view).toEqual({ itinerary: true, edit: false, expenses: false, documents: false });
+    expect(vistaJunior.body.view).toEqual({ itinerary: true, edit: false, expenses: false, documents: true });
     const foto = Buffer.from('capa-do-junior');
     const capaJunior = await request(app.getHttpServer())
       .post(`/v1/trips/${criada.body.id}/cover`)
@@ -396,7 +396,7 @@ describe('Viagem (e2e, Postgres real)', () => {
 
     const aceita = await request(app.getHttpServer()).post('/v1/invitations/accept').set('Authorization', `Bearer ${convidado.access}`).send({ token: doConvidado?.token });
     expect(aceita.status).toBe(201);
-    expect(aceita.body.view).toEqual({ itinerary: true, edit: true, expenses: true, documents: false });
+    expect(aceita.body.view).toEqual({ itinerary: true, edit: true, expenses: true, documents: true });
     expect((await request(app.getHttpServer()).post('/v1/invitations/accept').set('Authorization', `Bearer ${convidado.access}`).send({ token: doConvidado?.token })).body.message).toBe('Este convite já foi usado.');
 
     const novo = await entrar(app, enviarCodigoDeVerificacao, emailNovo);
@@ -454,7 +454,7 @@ describe('Viagem (e2e, Postgres real)', () => {
     const rebaixado = await request(app.getHttpServer()).patch(`/v1/trips/${criada.body.id}/participants/${linhaExperiente.id}/role`).set(auth).send({ role: 'junior_assistant' });
     expect(rebaixado.status).toBe(200);
     const vista = await request(app.getHttpServer()).get(`/v1/trips/${criada.body.id}`).set('Authorization', `Bearer ${experiente.access}`);
-    expect(vista.body.view).toEqual({ itinerary: true, edit: false, expenses: false, documents: false });
+    expect(vista.body.view).toEqual({ itinerary: true, edit: false, expenses: false, documents: true });
     expect((await request(app.getHttpServer()).patch(`/v1/trips/${criada.body.id}/participants/${linhaExperiente.id}/role`).set(auth).send({ role: 'experienced_traveler' })).status).toBe(200);
     expect((await request(app.getHttpServer()).delete(`/v1/trips/${criada.body.id}/participants/${linhaSupremo.id}`).set('Authorization', `Bearer ${experiente.access}`)).body.message).toBe('Você não pode remover esta pessoa.');
     expect((await request(app.getHttpServer()).delete(`/v1/trips/${criada.body.id}/participants/${linhaExperiente.id}`).set('Authorization', `Bearer ${supremo.access}`)).status).toBe(200);

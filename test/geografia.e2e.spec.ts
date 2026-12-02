@@ -45,7 +45,8 @@ describe('Geografia (e2e, Postgres real)', () => {
         expect.objectContaining({
           cityId: lugar.cidadeId,
           cityName: `Cidade ${lugar.marca}`,
-          countryName: `Pais ${lugar.marca}`,
+          // Sem ?idioma= a API assume pt-BR (tradução «País», não o name cru «Pais»).
+          countryName: `País ${lugar.marca}`,
         }),
       ]),
     });
@@ -92,8 +93,8 @@ describe('Geografia (e2e, Postgres real)', () => {
       .query({ idioma: 'es' });
     expect(ficha.status).toBe(200);
     expect(ficha.body).toMatchObject({
-      cityName: `Cidade ${lugar.marca}`,
-      regionName: `Região ${lugar.marca}`,
+      cityName: `Ciudad ${lugar.marca}`,
+      regionName: `Región ${lugar.marca}`,
       countryName: `País ${lugar.marca}`,
       continentName: `Continente ${lugar.marca}`,
       latitude: -23.5,
@@ -157,6 +158,61 @@ describe('Geografia (e2e, Postgres real)', () => {
       );
     }
   });
+
+  it('KAN-136: lisb/paris/rom preservam ordem (exacto→prefixo→demais) e total', async () => {
+    const seed = await semearBuscaKan136(dados);
+
+    const lisb = await request(app.getHttpServer())
+      .get('/v1/geography/cities')
+      .query({ q: 'lisb', idioma: 'pt-BR', page: 1, pageSize: 20 });
+    expect(lisb.status).toBe(200);
+    expect(lisb.body.items[0]?.cityName).toBe('Lisboa');
+    expect(lisb.body.items.some((i: { cityId: string }) => i.cityId === seed.lisboaId)).toBe(true);
+    expect(lisb.body.total).toBeGreaterThanOrEqual(1);
+    const idsLisb = lisb.body.items.map((i: { cityId: string }) => i.cityId);
+
+    const paris = await request(app.getHttpServer())
+      .get('/v1/geography/cities')
+      .query({ q: 'paris', idioma: 'pt-BR', page: 1, pageSize: 20 });
+    expect(paris.status).toBe(200);
+    expect(paris.body.items[0]?.cityName).toBe('Paris');
+    expect(paris.body.items.some((i: { cityId: string }) => i.cityId === seed.parisId)).toBe(true);
+    expect(paris.body.total).toBeGreaterThanOrEqual(1);
+
+    const rom = await request(app.getHttpServer())
+      .get('/v1/geography/destinations')
+      .query({ q: 'rom', idioma: 'pt-BR', page: 1, pageSize: 20 });
+    expect(rom.status).toBe(200);
+    expect(rom.body.items.some((i: { cityId: string }) => i.cityId === seed.romaId)).toBe(true);
+    expect(rom.body.total).toBeGreaterThanOrEqual(1);
+
+    // Segunda passagem: total e ordem estáveis (trava regressão da reescrita).
+    const lisb2 = await request(app.getHttpServer())
+      .get('/v1/geography/cities')
+      .query({ q: 'lisb', idioma: 'pt-BR', page: 1, pageSize: 20 });
+    expect(lisb2.body.total).toBe(lisb.body.total);
+    expect(lisb2.body.items.map((i: { cityId: string }) => i.cityId)).toEqual(idsLisb);
+  });
+
+  it('KAN-137: gzip + Cache-Control em countries; sem Accept-Encoding mesmo JSON', async () => {
+    const com = await request(app.getHttpServer())
+      .get('/v1/geography/countries')
+      .query({ idioma: 'pt-BR' })
+      .set('Accept-Encoding', 'gzip');
+    expect(com.status).toBe(200);
+    expect(com.headers['cache-control']).toMatch(/public/);
+    expect(com.headers['cache-control']).toMatch(/max-age=300/);
+    // supertest descomprime; o cabeçalho Content-Encoding confirma a negociação.
+    expect(com.headers['content-encoding']).toBe('gzip');
+
+    const sem = await request(app.getHttpServer())
+      .get('/v1/geography/countries')
+      .query({ idioma: 'pt-BR' })
+      .set('Accept-Encoding', 'identity');
+    expect(sem.status).toBe(200);
+    expect(sem.headers['content-encoding']).toBeUndefined();
+    expect(sem.body).toEqual(com.body);
+  });
 });
 
 async function semear(
@@ -183,8 +239,10 @@ async function semear(
     paisId,
     `Regiao ${marca}`,
   ]);
+  // is_relevant: busca usa %q% só em relevantes; demais só q% (prefixo).
   await dados.query(
-    `INSERT INTO geography.cities (id, country_id, region_id, name, latitude, longitude, timezone) VALUES ($1, $2, $3, $4, -23.5, -46.6, 'America/Sao_Paulo')`,
+    `INSERT INTO geography.cities (id, country_id, region_id, name, latitude, longitude, timezone, is_relevant, relevant_sort)
+     VALUES ($1, $2, $3, $4, -23.5, -46.6, 'America/Sao_Paulo', true, 1)`,
     [cidadeId, paisId, regiaoId, `Cidade ${marca}`],
   );
   const nomes: Record<string, [string, string, string, string]> = {
@@ -210,6 +268,63 @@ async function semear(
     [cidadeId, `lixo-geonames-${marca}`],
   );
   return { marca, apelido, continenteId, paisId, cidadeId };
+}
+
+/** Lisboa / Paris / Roma relevantes para travar ordem e total (KAN-136). */
+async function semearBuscaKan136(
+  dados: DataSource,
+): Promise<{ lisboaId: string; parisId: string; romaId: string }> {
+  const continenteId = randomUUID();
+  const ptId = randomUUID();
+  const frId = randomUUID();
+  const itId = randomUUID();
+  const lisboaId = randomUUID();
+  const parisId = randomUUID();
+  const romaId = randomUUID();
+  const ruidoId = randomUUID();
+
+  const codigo = `k${randomUUID().replace(/-/g, '').slice(0, 9)}`;
+  await dados.query(`INSERT INTO geography.continents (id, name, code) VALUES ($1, $2, $3)`, [
+    continenteId,
+    `Europa ${codigo}`,
+    codigo,
+  ]);
+  await dados.query(
+    `INSERT INTO geography.countries (id, continent_id, name) VALUES
+     ($1, $4, 'Portugal K136'), ($2, $4, 'France K136'), ($3, $4, 'Italy K136')`,
+    [ptId, frId, itId, continenteId],
+  );
+  await dados.query(
+    `INSERT INTO geography.cities (id, country_id, name, latitude, longitude, is_relevant, relevant_sort) VALUES
+     ($1, $4, 'Lisbon', 38.7, -9.1, true, 1),
+     ($2, $5, 'Paris', 48.8, 2.3, true, 2),
+     ($3, $6, 'Rome', 41.9, 12.5, true, 3),
+     ($7, $4, 'Lisbonette', 38.0, -9.0, true, 99)`,
+    [lisboaId, parisId, romaId, ptId, frId, itId, ruidoId],
+  );
+  for (const [id, locale, nome] of [
+    [lisboaId, 'pt-BR', 'Lisboa'],
+    [lisboaId, 'en', 'Lisbon'],
+    [parisId, 'pt-BR', 'Paris'],
+    [romaId, 'pt-BR', 'Roma'],
+    [ruidoId, 'pt-BR', 'Lisbonette'],
+  ] as const) {
+    await dados.query(
+      `INSERT INTO geography.geographic_translations (entity_type, entity_id, locale, translated_name)
+       VALUES ('city', $1, $2, $3)
+       ON CONFLICT (entity_type, entity_id, locale) DO UPDATE SET translated_name = EXCLUDED.translated_name`,
+      [id, locale, nome],
+    );
+  }
+  await dados.query(
+    `INSERT INTO geography.geographic_aliases (entity_type, entity_id, alias, locale) VALUES ('city', $1, 'Lisboa', 'pt-BR')`,
+    [lisboaId],
+  );
+  await dados.query(
+    `INSERT INTO geography.geographic_aliases (entity_type, entity_id, alias, locale) VALUES ('city', $1, 'Roma', 'pt-BR')`,
+    [romaId],
+  );
+  return { lisboaId, parisId, romaId };
 }
 
 /** New York estável (P-1) + traduções KAN-130; idempotente para reexecução e2e. */

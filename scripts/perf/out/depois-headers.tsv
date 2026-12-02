@@ -1,0 +1,6 @@
+# depois @ http://127.0.0.1:3000 (2026-12-02T16:03:37Z)
+depois	countries+gzip	status=200	size=9070	encoding=br	cache=public, max-age=300, stale-while-revalidate=600	etag=W/"d2e5-OUNeBdfErMgJ5tWta5grYCZizJw"
+depois	countries-sem-ae	status=200	size=53989	encoding=-	cache=public, max-age=300, stale-while-revalidate=600	etag=W/"d2e5-OUNeBdfErMgJ5tWta5grYCZizJw"
+depois	destinations?q=rom+gzip	status=200	size=1044	encoding=br	cache=public, max-age=300, stale-while-revalidate=600	etag=W/"16a8-KtJrMX45QLeLFQrkY+KGtBIFO0o"
+depois	catalog/places?q=museu+gzip	status=200	size=1553	encoding=br	cache=public, max-age=300, stale-while-revalidate=600	etag=W/"29b8-ljAzlP2WYW7y1x5VUGCgA3tVfXc"
+depois	cities/:id/cover	status=200	size=2207	encoding=-	cache=public, max-age=86400, stale-while-revalidate=604800	etag="d61ac1ffdab4a3fb3e1ce225b2168633a33024772eca85ef286fb22a1be5bc43"

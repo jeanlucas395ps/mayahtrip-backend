@@ -6,7 +6,12 @@ describe('prepararAplicacao', () => {
   afterEach(() => {
     process.env = { ...env };
   });
-  const app = () => ({ enableVersioning: vi.fn(), enableCors: vi.fn(), useGlobalPipes: vi.fn() });
+  const app = () => ({
+    enableVersioning: vi.fn(),
+    enableCors: vi.fn(),
+    useGlobalPipes: vi.fn(),
+    use: vi.fn(),
+  });
   const preparar = (a = app()) => {
     prepararAplicacao(a as never);
     return a;
@@ -17,6 +22,8 @@ describe('prepararAplicacao', () => {
     expect(VERSAO_URI).toBe(`v${VERSAO_API}`);
     expect(a.enableVersioning).toHaveBeenCalledWith(expect.objectContaining({ defaultVersion: '1' }));
     expect(a.useGlobalPipes).toHaveBeenCalledOnce();
+    // compression + cache público + locale
+    expect(a.use).toHaveBeenCalledTimes(3);
   });
 
   it('CORS vem de CORS_ALLOWED_ORIGINS, PANEL_ORIGIN ou do padrão local', () => {

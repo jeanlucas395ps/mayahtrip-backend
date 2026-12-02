@@ -1,13 +1,16 @@
 import { INestApplication, ValidationPipe, VersioningType } from '@nestjs/common';
+import compression from 'compression';
 import type { Request, Response, NextFunction } from 'express';
 import { runWithRequestLocale } from '../i18n/locale-context';
+import { middlewareCachePublico } from './cache-publico';
 import { exceptionFactoryComEscopo } from './identidade-exception-factory';
 import { VERSAO_API } from './versao';
 export { VERSAO_API, VERSAO_URI } from './versao';
 
+/** Limiar ≈ 1 KB: respostas menores não pagam compressão. */
+const LIMIAR_COMPRESSAO_BYTES = 1024;
+
 export function prepararAplicacao(app: INestApplication): void {
-  // Rota de produto sem versão explícita entra em /v1. Uma rota futura
-  // só sai da v1 quando declarar outra versão.
   app.enableVersioning({
     type: VersioningType.URI,
     defaultVersion: VERSAO_API,
@@ -21,9 +24,10 @@ export function prepararAplicacao(app: INestApplication): void {
     });
   }
 
-  // Armazena o locale e o path da requisição no escopo assíncrono atual.
-  const qualquer = app as unknown as { use?: (fn: (req: Request, res: Response, next: NextFunction) => void) => void };
+  const qualquer = app as unknown as { use?: (...args: unknown[]) => unknown };
   if (typeof qualquer.use === 'function') {
+    qualquer.use(compression({ threshold: LIMIAR_COMPRESSAO_BYTES }));
+    qualquer.use(middlewareCachePublico);
     qualquer.use((req: Request, _res: Response, next: NextFunction) => {
       runWithRequestLocale(req, next);
     });
@@ -40,16 +44,8 @@ export function prepararAplicacao(app: INestApplication): void {
   );
 }
 
-// reutilizado por documentacao e testes
 export { formatarMensagensPadrao, isRotaIdentidade } from './identidade-exception-factory';
 
-/**
- * Preferência: `CORS_ALLOWED_ORIGINS` (vírgula).
- * Fallback legado: `PANEL_ORIGIN`.
- * `*` libera qualquer origem só em development e test.
- * Em production, `*` impede o boot.
- * Em development/test sem config: libera origens locais comuns (painel, Flutter web).
- */
 export function origensCors(): string[] | true {
   const ambiente = process.env.NODE_ENV ?? 'development';
   const bruto = (process.env.CORS_ALLOWED_ORIGINS ?? process.env.PANEL_ORIGIN ?? '').trim();

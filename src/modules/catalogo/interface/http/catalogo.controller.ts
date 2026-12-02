@@ -1,5 +1,19 @@
-import { Controller, Get, HttpException, HttpStatus, Inject, Param, Query, Req, StreamableFile, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  HttpException,
+  HttpStatus,
+  Inject,
+  Param,
+  Query,
+  Req,
+  Res,
+  StreamableFile,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import type { Request, Response } from 'express';
+import { responderCapa } from '../../../../common/http/capa-http';
 import { AccessTokenOpcionalGuard, RequestComContaOpcional } from '../../../identidade/interface/http/guards/access-token.guard';
 import { CatalogoUseCase, LugarAusenteError, MidiaAusenteError } from '../../application/catalogo.use-case';
 
@@ -25,10 +39,12 @@ export class CatalogoController {
   @Get(':id/cover')
   async capa(
     @Param('id') id: string,
-    @Query('idioma') idioma?: string,
-  ): Promise<StreamableFile> {
+    @Query('idioma') idioma: string | undefined,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
     const capa = await executar(() => this.catalogo.capa(id, idioma));
-    return new StreamableFile(capa.bytes, { type: capa.mime });
+    responderCapa(req, res, capa);
   }
 
   @Get(':id')

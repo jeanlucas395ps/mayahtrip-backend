@@ -1,0 +1,60 @@
+                                                                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                                                                    
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=16280.06..16280.08 rows=1 width=32) (actual time=79.213..79.220 rows=1 loops=1)
+   Buffers: shared hit=6003
+   ->  Hash Left Join  (cost=1607.55..16204.54 rows=30208 width=0) (actual time=78.930..79.213 rows=1 loops=1)
+         Hash Cond: (p.id = tp.entity_id)
+         Filter: ((c.is_relevant AND (((c.name)::text ~~* '%lisb%'::text) OR ((COALESCE(tc.translated_name, ''::character varying))::text ~~* '%lisb%'::text) OR (hashed SubPlan 2))) OR ((NOT c.is_relevant) AND (((c.name)::text ~~* 'lisb%'::text) OR ((COALESCE(tc.translated_name, ''::character varying))::text ~~* 'lisb%'::text) OR (hashed SubPlan 4))) OR ((p.name)::text ~~* 'lisb%'::text) OR ((COALESCE(tp.translated_name, ''::character varying))::text ~~* 'lisb%'::text) OR (hashed SubPlan 6))
+         Rows Removed by Filter: 40011
+         Buffers: shared hit=6003
+         ->  Hash Left Join  (cost=1373.41..2613.15 rows=40062 width=63) (actual time=4.474..18.694 rows=40012 loops=1)
+               Hash Cond: (c.id = tc.entity_id)
+               Buffers: shared hit=1168
+               ->  Hash Join  (cost=9.62..1144.19 rows=40062 width=53) (actual time=0.067..10.090 rows=40012 loops=1)
+                     Hash Cond: (c.country_id = p.id)
+                     Buffers: shared hit=631
+                     ->  Seq Scan on cities c  (cost=0.00..1027.62 rows=40062 width=43) (actual time=0.003..4.643 rows=40012 loops=1)
+                           Buffers: shared hit=627
+                     ->  Hash  (cost=6.50..6.50 rows=250 width=26) (actual time=0.055..0.055 rows=250 loops=1)
+                           Buckets: 1024  Batches: 1  Memory Usage: 23kB
+                           Buffers: shared hit=4
+                           ->  Seq Scan on countries p  (cost=0.00..6.50 rows=250 width=26) (actual time=0.003..0.024 rows=250 loops=1)
+                                 Buffers: shared hit=4
+               ->  Hash  (cost=1321.80..1321.80 rows=3359 width=26) (actual time=4.386..4.387 rows=7 loops=1)
+                     Buckets: 4096  Batches: 1  Memory Usage: 33kB
+                     Buffers: shared hit=537
+                     ->  Seq Scan on geographic_translations tc  (cost=0.00..1321.80 rows=3359 width=26) (actual time=4.369..4.377 rows=7 loops=1)
+                           Filter: (((entity_type)::text = 'city'::text) AND ((locale)::text = 'pt-BR'::text))
+                           Rows Removed by Filter: 52384
+                           Buffers: shared hit=537
+         ->  Hash  (cost=233.24..233.24 rows=72 width=26) (actual time=0.192..0.194 rows=250 loops=1)
+               Buckets: 1024  Batches: 1  Memory Usage: 23kB
+               Buffers: shared hit=20
+               ->  Bitmap Heap Scan on geographic_translations tp  (cost=32.75..233.24 rows=72 width=26) (actual time=0.085..0.137 rows=250 loops=1)
+                     Recheck Cond: (((entity_type)::text = 'country'::text) AND ((locale)::text = 'pt-BR'::text))
+                     Heap Blocks: exact=11
+                     Buffers: shared hit=20
+                     ->  Bitmap Index Scan on geographic_translations_unique  (cost=0.00..32.73 rows=72 width=0) (actual time=0.078..0.078 rows=253 loops=1)
+                           Index Cond: (((entity_type)::text = 'country'::text) AND ((locale)::text = 'pt-BR'::text))
+                           Buffers: shared hit=9
+         SubPlan 2
+           ->  Seq Scan on geographic_aliases a  (cost=0.00..4015.59 rows=1 width=16) (actual time=5.693..5.695 rows=1 loops=1)
+                 Filter: ((locale IS NOT NULL) AND ((alias)::text ~~* '%lisb%'::text) AND ((entity_type)::text = 'city'::text))
+                 Rows Removed by Filter: 160319
+                 Buffers: shared hit=1605
+         SubPlan 4
+           ->  Seq Scan on geographic_aliases a_1  (cost=0.00..4015.59 rows=1 width=16) (actual time=7.021..7.024 rows=1 loops=1)
+                 Filter: ((locale IS NOT NULL) AND ((alias)::text ~~* 'lisb%'::text) AND ((entity_type)::text = 'city'::text))
+                 Rows Removed by Filter: 160319
+                 Buffers: shared hit=1605
+         SubPlan 6
+           ->  Seq Scan on geographic_aliases a_2  (cost=0.00..4015.59 rows=1 width=16) (actual time=5.802..5.802 rows=0 loops=1)
+                 Filter: ((locale IS NOT NULL) AND ((alias)::text ~~* 'lisb%'::text) AND ((entity_type)::text = 'country'::text))
+                 Rows Removed by Filter: 160320
+                 Buffers: shared hit=1605
+ Planning:
+   Buffers: shared hit=543 dirtied=1
+ Planning Time: 1.901 ms
+ Execution Time: 79.346 ms
+(56 rows)
+
