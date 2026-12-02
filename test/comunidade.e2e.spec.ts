@@ -181,6 +181,30 @@ describe('Comunidade e moderação (e2e, Postgres real)', () => {
     expect(depois).toHaveLength(1);
   });
 
+  it('KAN-119: feed público sem token e likes continuam 401', async () => {
+    const autor = await entrar(app, enviarCodigoDeVerificacao);
+    const lugarId = await lugar(dados);
+    const post = await request(app.getHttpServer())
+      .post('/v1/posts')
+      .set(auth(autor))
+      .send({ visibility: 'public', placeIds: [lugarId], content: 'Post público convidado' });
+    expect(post.status).toBe(201);
+
+    const paraVoce = await request(app.getHttpServer()).get('/v1/feed').query({ aba: 'para-voce', page: 1, pageSize: 30 });
+    expect(paraVoce.status).toBe(200);
+    expect(Array.isArray(paraVoce.body)).toBe(true);
+    expect(paraVoce.body.map((item: { id: string }) => item.id)).toContain(post.body.id);
+    expect(JSON.stringify(paraVoce.body)).not.toMatch(/email|phone|telefone/i);
+
+    const emAlta = await request(app.getHttpServer()).get('/v1/feed').query({ aba: 'em-alta', page: 1, pageSize: 4 });
+    expect(emAlta.status).toBe(200);
+    expect(Array.isArray(emAlta.body)).toBe(true);
+
+    expect((await request(app.getHttpServer()).get('/v1/feed').query({ aba: 'seguindo' })).status).toBe(401);
+    expect((await request(app.getHttpServer()).get('/v1/feed').query({ aba: 'salvos' })).status).toBe(401);
+    expect((await request(app.getHttpServer()).post(`/v1/posts/${post.body.id}/likes`)).status).toBe(401);
+  });
+
   it('bloqueia nos dois sentidos e silencia só o feed de quem silenciou', async () => {
     const ana = await entrar(app, enviarCodigoDeVerificacao);
     const bia = await entrar(app, enviarCodigoDeVerificacao);

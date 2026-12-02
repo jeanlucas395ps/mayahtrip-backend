@@ -7,6 +7,7 @@ import {
   ComunidadeRepositorio,
   DenunciaNova,
   FalhaComunidade,
+  FeedPaginacao,
   MidiaNova,
   PublicacaoLida,
   PublicacaoNova,
@@ -35,13 +36,55 @@ const VISIVEL = `
   )
 `;
 
+/** Leitura anónima (KAN-119): só posts públicos de perfis públicos. */
+const VISIVEL_PUBLICO = `
+  p.deleted_at IS NULL AND p.status = 'published'
+  AND p.visibility = 'public'
+  AND EXISTS (
+    SELECT 1 FROM identity.user_profiles perfil
+    WHERE perfil.user_id = p.user_id AND perfil.visibility = 'public'
+  )
+`;
+
+/**
+ * Score «Em alta» (D-3 / Jean 02/12): max(likes_7d, comments_7d, views_7d).
+ * Views ainda não existem no schema → 0.
+ */
+const SCORE_EM_ALTA = `
+  GREATEST(
+    (SELECT count(*)::float FROM community.post_likes c
+      WHERE c.post_id = p.id AND c.created_at >= now() - INTERVAL '7 days'),
+    (SELECT count(*)::float FROM community.comments c
+      WHERE c.post_id = p.id
+        AND c.parent_comment_id IS NULL
+        AND c.deleted_at IS NULL
+        AND c.created_at >= now() - INTERVAL '7 days'),
+    0::float
+  )
+`;
+
 @Injectable()
 export class ComunidadePgRepositorio implements ComunidadeRepositorio {
   constructor(@Inject(DataSource) private readonly dados: DataSource) {}
 
-  feed(userId: string, aba: AbaDoFeed): Promise<PublicacaoLida[]> {
+  feed(userId: string | null, aba: AbaDoFeed, paginacao: FeedPaginacao = { page: 1, pageSize: 30 }): Promise<PublicacaoLida[]> {
+    const { page, pageSize } = paginacao;
+    const offset = (page - 1) * pageSize;
+
+    if (aba === 'em-alta') {
+      return this.feedEmAlta(userId, pageSize, offset);
+    }
+
+    if (userId === null) {
+      // Convidado: só «para-voce» global (cronológico). Seguindo/salvos ficam 401 no controller.
+      return this.listarPublico(
+        `WHERE ${VISIVEL_PUBLICO} ORDER BY p.created_at DESC LIMIT $1 OFFSET $2`,
+        [pageSize, offset],
+      );
+    }
+
     if (aba === 'para-voce') {
-      return this.feedParaVoce(userId);
+      return this.feedParaVoce(userId, pageSize, offset);
     }
     const extra =
       aba === 'seguindo'
@@ -49,14 +92,32 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
         : aba === 'salvos'
           ? `AND EXISTS (SELECT 1 FROM community.saved_posts salvo WHERE salvo.user_id = $1 AND salvo.post_id = p.id)`
           : '';
-    return this.listar(`WHERE ${VISIVEL} ${extra} ORDER BY p.created_at DESC LIMIT 30`, [userId]);
+    return this.listar(`WHERE ${VISIVEL} ${extra} ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`, [userId, pageSize, offset]);
+  }
+
+  /** Ranking público semanal: max(likes, comentários, views) nos últimos 7 dias; desempate por data. */
+  private feedEmAlta(userId: string | null, limit: number, offset: number): Promise<PublicacaoLida[]> {
+    if (userId === null) {
+      return this.listarPublico(
+        `WHERE ${VISIVEL_PUBLICO}
+         ORDER BY ${SCORE_EM_ALTA} DESC, p.updated_at DESC, p.created_at DESC
+         LIMIT $1 OFFSET $2`,
+        [limit, offset],
+      );
+    }
+    return this.listar(
+      `WHERE ${VISIVEL}
+       ORDER BY ${SCORE_EM_ALTA} DESC, p.updated_at DESC, p.created_at DESC
+       LIMIT $2 OFFSET $3`,
+      [userId, limit, offset],
+    );
   }
 
   /**
    * Ranking “Para você”: viagens atuais/próximas > buscas > visitados/passadas >
    * curtidas/salvos/paradas (gostos) > engajamento/recência. Sem sinais → cronológico.
    */
-  private async feedParaVoce(userId: string): Promise<PublicacaoLida[]> {
+  private async feedParaVoce(userId: string, limit: number, offset: number): Promise<PublicacaoLida[]> {
     return this.listar(
       `WHERE ${VISIVEL}
        ORDER BY (
@@ -154,8 +215,8 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
          + CASE WHEN p.created_at >= now() - INTERVAL '7 days' THEN 1.5 ELSE 0 END
        ) DESC,
        p.created_at DESC
-       LIMIT 30`,
-      [userId],
+       LIMIT $2 OFFSET $3`,
+      [userId, limit, offset],
     );
   }
 
@@ -479,6 +540,52 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
        ${where}`,
       params,
     );
+    return this.montarPublicacoes(linhas);
+  }
+
+  /** Listagem anónima: liked/saved sempre false; sem PII além de username/displayName. */
+  private async listarPublico(where: string, params: unknown[]): Promise<PublicacaoLida[]> {
+    const linhas = await this.dados.query<{
+      id: string;
+      user_id: string;
+      username: string;
+      display_name: string;
+      content: string | null;
+      visibility: 'public' | 'private';
+      origin: 'user' | 'review';
+      liked: boolean;
+      saved: boolean;
+      likes: string;
+      comments: string;
+    }[]>(
+      `SELECT p.id, p.user_id, perfil.username, perfil.display_name, p.content, p.visibility::text AS visibility, p.origin::text AS origin,
+              false AS liked,
+              false AS saved,
+              (SELECT count(*) FROM community.post_likes curtida WHERE curtida.post_id = p.id)::text AS likes,
+              (SELECT count(*) FROM community.comments comentario WHERE comentario.post_id = p.id AND comentario.parent_comment_id IS NULL AND comentario.deleted_at IS NULL)::text AS comments
+       FROM community.posts p
+       JOIN identity.user_profiles perfil ON perfil.user_id = p.user_id
+       ${where}`,
+      params,
+    );
+    return this.montarPublicacoes(linhas);
+  }
+
+  private async montarPublicacoes(
+    linhas: {
+      id: string;
+      user_id: string;
+      username: string;
+      display_name: string;
+      content: string | null;
+      visibility: 'public' | 'private';
+      origin: 'user' | 'review';
+      liked: boolean;
+      saved: boolean;
+      likes: string;
+      comments: string;
+    }[],
+  ): Promise<PublicacaoLida[]> {
     if (linhas.length === 0) return [];
     const ids = linhas.map((linha) => linha.id);
     const lugares = await this.dados.query<{ post_id: string; id: string; name: string }[]>(

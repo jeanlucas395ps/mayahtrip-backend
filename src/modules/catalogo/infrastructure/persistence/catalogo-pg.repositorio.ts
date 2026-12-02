@@ -74,6 +74,7 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
       END
     `;
 
+    // KAN-129: lista pública só com cidade (city_id preenchido).
     const [contagem] = await this.dados.query<{ total: string }[]>(
       `SELECT COUNT(*)::int AS total
        FROM catalog.places p
@@ -81,7 +82,7 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
        LEFT JOIN geography.cities c ON c.id = p.city_id
        LEFT JOIN geography.geographic_translations tc
          ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $1
-       WHERE p.status = 'active' ${filtroTexto('$2')}`,
+       WHERE p.status = 'active' AND p.city_id IS NOT NULL ${filtroTexto('$2')}`,
       temBusca ? [idioma, comoBusca(texto)] : [idioma],
     );
 
@@ -111,6 +112,7 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
            ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $1
          LEFT JOIN catalog.place_ratings_summary rs ON rs.place_id = p.id
          WHERE p.status = 'active'
+           AND p.city_id IS NOT NULL
            ${filtroTexto(qList ?? "''")}
        )
        SELECT id, slug, name, description, latitude, longitude, website_url, phone, city_id, city_name,

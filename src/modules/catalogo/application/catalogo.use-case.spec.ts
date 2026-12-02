@@ -38,27 +38,45 @@ describe('CatalogoUseCase', () => {
 
   describe('buscar', () => {
     it('devolve o cache quando existe', async () => {
-      cache.ler.mockResolvedValueOnce(pagina([{ id: 'c' }]));
-      expect(await uc.buscar('x', 'en', 1, 10)).toEqual(pagina([{ id: 'c' }]));
+      cache.ler.mockResolvedValueOnce(pagina([{ id: 'c', cityName: 'Lisboa' }]));
+      expect(await uc.buscar('x', 'en', 1, 10)).toEqual(pagina([{ id: 'c', cityName: 'Lisboa' }]));
       expect(google.nearby).not.toHaveBeenCalled();
     });
 
-    it('sem texto usa nearby, normaliza parâmetros e converte os hits do Google', async () => {
-      google.nearby.mockResolvedValue({ items: [hit(), hit({ placeId: 'g2', photoReference: null, rating: null, userRatingsTotal: null, address: null })], total: 2, temMais: false });
+    it('KAN-129: hits Google sem cidade caem no fallback local (sem backfill)', async () => {
+      google.nearby.mockResolvedValue({
+        items: [hit(), hit({ placeId: 'g2', photoReference: null, rating: null, userRatingsTotal: null, address: null })],
+        total: 2,
+        temMais: false,
+      });
       catalogo.enfileirarUpsertOsm.mockRejectedValueOnce(new Error('outbox'));
+      catalogo.buscar.mockResolvedValue(pagina([{ id: 'local-com-cidade', cityName: 'São Paulo' }]));
       const r = await uc.buscar(undefined, 'xx', 'abc', '999', 'zz', 'yy');
       expect(google.nearby).toHaveBeenCalledWith(expect.objectContaining({ lat: -23.5505, idioma: 'pt-BR', page: 1, pageSize: 50 }));
-      expect(r.items).toHaveLength(2);
-      expect(r.items[0]).toMatchObject({ slug: 'gplace-g1', source: 'google_places', mediaCount: 1, totalReviews: 9, categorySlug: 'parque-e-natureza' });
-      expect(r.items[1]).toMatchObject({ mediaCount: 0, totalReviews: 0, averageRating: null });
+      expect(r.items).toEqual([expect.objectContaining({ id: 'local-com-cidade', cityName: 'São Paulo' })]);
       expect(cache.gravarPendente).toHaveBeenCalledTimes(2);
       expect(cache.gravar).toHaveBeenCalledOnce();
       catalogo.enfileirarUpsertOsm.mockRejectedValueOnce('texto');
       await uc.buscar(undefined, 'en', 1, 5, 10, 20);
     });
 
+    it('KAN-129: exclui itens sem cityName da lista pública', async () => {
+      cache.ler.mockResolvedValueOnce(
+        pagina([
+          { id: 'ok', cityName: 'Lisboa' },
+          { id: 'sem', cityName: null },
+          { id: 'vazio', cityName: '  ' },
+        ]),
+      );
+      const r = await uc.buscar('x', 'en', 1, 10);
+      expect(r.items).toEqual([{ id: 'ok', cityName: 'Lisboa' }]);
+      expect(r.total).toBe(1);
+    });
+
     it('com texto usa text search e registra o sinal do usuário (só na página 1)', async () => {
       google.textSearch.mockResolvedValue({ items: [hit()], total: 1, temMais: false });
+      catalogo.buscar.mockResolvedValue(pagina([{ id: 'l', cityName: 'SP' }]));
+      osmCliente.buscar.mockResolvedValue([]);
       await uc.buscar('  pizza  ', 'es', 1, 10, 1, 2, 'u1');
       expect(google.textSearch).toHaveBeenCalledWith(expect.objectContaining({ query: 'pizza', idioma: 'es', lat: 1, lng: 2 }));
       await vi.waitFor(() => expect(dados.query).toHaveBeenCalledOnce());
@@ -70,6 +88,8 @@ describe('CatalogoUseCase', () => {
 
     it('ignora falha ao gravar o sinal de busca', async () => {
       google.textSearch.mockResolvedValue({ items: [hit()], total: 1, temMais: false });
+      catalogo.buscar.mockResolvedValue(pagina([{ id: 'l', cityName: 'SP' }]));
+      osmCliente.buscar.mockResolvedValue([]);
       dados.query.mockRejectedValueOnce(new Error('db'));
       await uc.buscar('pizza', 'pt-BR', 1, 10, 1, 2, 'u1');
       dados.query.mockRejectedValueOnce('texto');
@@ -79,14 +99,14 @@ describe('CatalogoUseCase', () => {
 
     it('sem resultado do Google e sem texto cai na base local e cacheia', async () => {
       google.nearby.mockResolvedValue({ items: [], total: 0, temMais: false });
-      catalogo.buscar.mockResolvedValue(pagina([{ id: 'l' }]));
-      expect(await uc.buscar('', 'pt-BR', 1, 10)).toEqual(pagina([{ id: 'l' }]));
+      catalogo.buscar.mockResolvedValue(pagina([{ id: 'l', cityName: 'Rio' }]));
+      expect(await uc.buscar('', 'pt-BR', 1, 10)).toEqual(pagina([{ id: 'l', cityName: 'Rio' }]));
       expect(cache.gravar).toHaveBeenCalledOnce();
     });
 
-    it('com texto sem resultado do Google mescla a base local com o OSM', async () => {
+    it('com texto sem resultado do Google mescla a base local com o OSM (só com cidade)', async () => {
       google.textSearch.mockResolvedValue({ items: [], total: 0, temMais: false });
-      const local = { ...pagina([{ id: 'local-1', distanceKm: 50 }], 1), pageSize: 10 };
+      const local = { ...pagina([{ id: 'local-1', cityName: 'SP', distanceKm: 50 }], 1), pageSize: 10 };
       catalogo.buscar.mockResolvedValue(local);
       osmCliente.buscar.mockResolvedValue([
         osm({ osmId: '1' }),
@@ -100,16 +120,16 @@ describe('CatalogoUseCase', () => {
       const ids = r.items.map((i) => i.id);
       expect(ids).toContain('local-1');
       expect(ids).toContain('existente-1');
-      expect(ids).toContain(idEstavelOsm('node', '3'));
-      expect(r.total).toBe(3);
-      expect(r.items.find((i) => i.id === 'existente-1')).toMatchObject({ skeleton: true, source: 'osm' });
+      // osmId 3 sem cityName é excluído (KAN-129)
+      expect(ids).not.toContain(idEstavelOsm('node', '3'));
+      expect(r.items.find((i) => i.id === 'existente-1')).toMatchObject({ skeleton: true, source: 'osm', cityName: 'SP' });
     });
 
     it('sem hits do OSM devolve só o local; páginas seguintes vão direto à base local', async () => {
       google.textSearch.mockResolvedValue({ items: [], total: 0, temMais: false });
-      catalogo.buscar.mockResolvedValue(pagina([{ id: 'l' }]));
+      catalogo.buscar.mockResolvedValue(pagina([{ id: 'l', cityName: 'SP' }]));
       osmCliente.buscar.mockResolvedValue([]);
-      expect(await uc.buscar('bar', 'pt-BR', 1, 10)).toEqual(pagina([{ id: 'l' }]));
+      expect(await uc.buscar('bar', 'pt-BR', 1, 10)).toEqual(pagina([{ id: 'l', cityName: 'SP' }]));
       await uc.buscar('bar', 'pt-BR', 3, 10);
       expect(osmCliente.buscar).toHaveBeenCalledTimes(1);
       expect(catalogo.buscar).toHaveBeenLastCalledWith(expect.objectContaining({ page: 3 }));
@@ -214,8 +234,8 @@ describe('CatalogoUseCase', () => {
       expect(google.foto).toHaveBeenCalledWith('refX', 800);
     });
 
-    it('capa busca detalhes do Google, depois Unsplash, depois 404', async () => {
-      catalogo.lugar.mockResolvedValue({ id: ID, name: '', googlePlaceId: 'gp' });
+    it('capa busca detalhes do Google, depois Unsplash, depois fallback de categoria', async () => {
+      catalogo.lugar.mockResolvedValue({ id: ID, name: '', googlePlaceId: 'gp', categorySlug: 'restaurante' });
       google.detalhes.mockResolvedValue({ name: 'Nome', photos: [{ reference: 'r1' }] });
       google.foto.mockResolvedValueOnce(null);
       unsplash.fotoExata.mockResolvedValueOnce({ bytes: Buffer.from('u'), mime: 'image/jpeg' });
@@ -225,26 +245,37 @@ describe('CatalogoUseCase', () => {
       google.detalhes.mockResolvedValue({ name: 'Nome', photos: [], photoReference: null });
       google.foto.mockResolvedValue(null);
       unsplash.fotoExata.mockResolvedValue(null);
-      await expect(uc.capa(ID, 'pt-BR')).rejects.toBeInstanceOf(MidiaAusenteError);
+      const fallback = await uc.capa(ID, 'pt-BR');
+      expect(fallback.mime).toBe('image/png');
+      expect(fallback.bytes.length).toBeGreaterThan(100);
+    });
+
+    it('KAN-129: capa de lugar existente sem mídia nunca 404 — usa fallback de categoria', async () => {
+      catalogo.lugar.mockResolvedValue({ id: ID, name: '', categorySlug: 'parque-e-natureza' });
       google.detalhes.mockResolvedValue(null);
-      await expect(uc.capa(ID, 'pt-BR')).rejects.toBeInstanceOf(MidiaAusenteError);
+      google.foto.mockResolvedValue(null);
+      unsplash.fotoExata.mockResolvedValue(null);
+      const capa = await uc.capa(ID, 'pt-BR');
+      expect(capa.mime).toBe('image/png');
+      expect(capa.bytes.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
     });
 
     it('capa usa o pendente do cache quando o lugar não existe', async () => {
       catalogo.lugar.mockResolvedValue(null);
-      cache.lerPendente.mockResolvedValue({ provider: 'google_places', externalId: 'gp', name: 'Pend', googlePhotoReference: 'pr' });
+      cache.lerPendente.mockResolvedValue({ provider: 'google_places', externalId: 'gp', name: 'Pend', googlePhotoReference: 'pr', categorySlug: 'outros' });
       google.foto.mockResolvedValue({ bytes: Buffer.from('f'), mime: 'image/jpeg' });
       expect(await uc.capa(ID, 'pt-BR')).toMatchObject({ mime: 'image/jpeg' });
       expect(google.foto).toHaveBeenCalledWith('pr', 800);
 
-      cache.lerPendente.mockResolvedValue({ provider: 'google_places', externalId: 'gp', name: 'Pend' });
+      cache.lerPendente.mockResolvedValue({ provider: 'google_places', externalId: 'gp', name: 'Pend', categorySlug: 'outros' });
       google.detalhes.mockResolvedValue(null);
       google.foto.mockResolvedValue(null);
       unsplash.fotoExata.mockResolvedValue(null);
-      await expect(uc.capa(ID, 'pt-BR')).rejects.toBeInstanceOf(MidiaAusenteError);
+      expect(await uc.capa(ID, 'pt-BR')).toMatchObject({ mime: 'image/png' });
 
-      cache.lerPendente.mockResolvedValue({ provider: 'osm', name: 'Osm' });
-      await expect(uc.capa(ID, 'pt-BR')).rejects.toBeInstanceOf(MidiaAusenteError);
+      cache.lerPendente.mockResolvedValue({ provider: 'osm', name: 'Osm', categorySlug: 'cafe-e-doces' });
+      expect(await uc.capa(ID, 'pt-BR')).toMatchObject({ mime: 'image/png' });
+
       cache.lerPendente.mockResolvedValue(null);
       await expect(uc.capa(ID, 'pt-BR')).rejects.toBeInstanceOf(MidiaAusenteError);
     });

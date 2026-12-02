@@ -19,27 +19,50 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { ApiTags } from '@nestjs/swagger';
-import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface/http/guards/access-token.guard';
+import {
+  AccessTokenGuard,
+  AccessTokenOpcionalGuard,
+  RequestComConta,
+  RequestComContaOpcional,
+} from '../../../identidade/interface/http/guards/access-token.guard';
 import { ComunidadeUseCase } from '../../application/comunidade.use-case';
 import { AbaDoFeed, ComentarioLido, FalhaComunidade, PublicacaoLida } from '../../domain/comunidade.port';
 import { ComentarioDto, DenunciaDto, PublicacaoDto } from './dto/comunidade.dto';
 
 const LIMITE_MULTER = 50 * 1024 * 1024;
-const ABAS = new Set<AbaDoFeed>(['para-voce', 'seguindo', 'salvos']);
+/** Abas públicas sem token: para-voce e em-alta (KAN-119). */
+const ABAS = new Set<AbaDoFeed>(['para-voce', 'seguindo', 'salvos', 'em-alta']);
+const ABAS_PUBLICAS = new Set<AbaDoFeed>(['para-voce', 'em-alta']);
 
 @ApiTags('community')
 @Controller()
-@UseGuards(AccessTokenGuard)
 export class ComunidadeController {
   constructor(@Inject(ComunidadeUseCase) private readonly comunidade: ComunidadeUseCase) {}
 
+  /**
+   * KAN-119: leitura pública de «para-voce» e «em-alta» com AccessTokenOpcionalGuard.
+   * Seguindo/salvos e escritas continuam a exigir token.
+   */
   @Get('feed')
-  feed(@Req() request: RequestComConta, @Query('aba') aba = 'para-voce'): Promise<PublicacaoLida[]> {
-    if (!ABAS.has(aba as AbaDoFeed)) throw new HttpException({ message: 'Escolha Para você, Seguindo ou Salvos.' }, HttpStatus.BAD_REQUEST);
-    return this.comunidade.feed(request.contaId, aba as AbaDoFeed);
+  @UseGuards(AccessTokenOpcionalGuard)
+  feed(
+    @Req() request: RequestComContaOpcional,
+    @Query('aba') aba = 'para-voce',
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ): Promise<PublicacaoLida[]> {
+    if (!ABAS.has(aba as AbaDoFeed)) {
+      throw new HttpException({ message: 'Escolha Para você, Seguindo, Salvos ou Em alta.' }, HttpStatus.BAD_REQUEST);
+    }
+    const abaOk = aba as AbaDoFeed;
+    if (!ABAS_PUBLICAS.has(abaOk) && !request.contaId) {
+      throw new HttpException({ message: 'Não foi possível entrar.' }, HttpStatus.UNAUTHORIZED);
+    }
+    return this.comunidade.feed(request.contaId, abaOk, page, pageSize);
   }
 
   @Post('posts')
+  @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.CREATED)
   criar(@Req() request: RequestComConta, @Body(corpo(PublicacaoDto)) dto: PublicacaoDto): Promise<PublicacaoLida> {
     return responder(
@@ -53,6 +76,7 @@ export class ComunidadeController {
   }
 
   @Post('posts/:id/media')
+  @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.CREATED)
   @UseInterceptors(FileInterceptor('arquivo', { limits: { fileSize: LIMITE_MULTER } }))
   anexar(
@@ -66,37 +90,44 @@ export class ComunidadeController {
   }
 
   @Post('posts/:id/save')
+  @UseGuards(AccessTokenGuard)
   salvar(@Req() request: RequestComConta, @Param('id') id: string): Promise<PublicacaoLida> {
     return responder(this.comunidade.salvar(request.contaId, id, true));
   }
 
   @Delete('posts/:id/save')
+  @UseGuards(AccessTokenGuard)
   esquecer(@Req() request: RequestComConta, @Param('id') id: string): Promise<PublicacaoLida> {
     return responder(this.comunidade.salvar(request.contaId, id, false));
   }
 
   @Post('posts/:id/likes')
+  @UseGuards(AccessTokenGuard)
   curtir(@Req() request: RequestComConta, @Param('id') id: string): Promise<PublicacaoLida> {
     return responder(this.comunidade.curtir(request.contaId, id, true));
   }
 
   @Delete('posts/:id/likes')
+  @UseGuards(AccessTokenGuard)
   descurtir(@Req() request: RequestComConta, @Param('id') id: string): Promise<PublicacaoLida> {
     return responder(this.comunidade.curtir(request.contaId, id, false));
   }
 
   @Get('posts/:id/comments')
+  @UseGuards(AccessTokenGuard)
   comentarios(@Req() request: RequestComConta, @Param('id') id: string): Promise<ComentarioLido[]> {
     return responder(this.comunidade.comentarios(request.contaId, id));
   }
 
   @Post('posts/:id/comments')
+  @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.CREATED)
   comentar(@Req() request: RequestComConta, @Param('id') id: string, @Body(corpo(ComentarioDto)) dto: ComentarioDto): Promise<ComentarioLido[]> {
     return responder(this.comunidade.comentar(request.contaId, id, dto.content, dto.parentId ?? null));
   }
 
   @Delete('comments/:id')
+  @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   async apagarComentario(@Req() request: RequestComConta, @Param('id') id: string): Promise<void> {
     const resultado = await this.comunidade.apagarComentario(request.contaId, id);
@@ -104,6 +135,7 @@ export class ComunidadeController {
   }
 
   @Post('comments/:id/likes')
+  @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   async curtirComentario(@Req() request: RequestComConta, @Param('id') id: string): Promise<void> {
     const resultado = await this.comunidade.curtirComentario(request.contaId, id, true);
@@ -111,6 +143,7 @@ export class ComunidadeController {
   }
 
   @Delete('comments/:id/likes')
+  @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   async descurtirComentario(@Req() request: RequestComConta, @Param('id') id: string): Promise<void> {
     const resultado = await this.comunidade.curtirComentario(request.contaId, id, false);
@@ -118,6 +151,7 @@ export class ComunidadeController {
   }
 
   @Post('people/:id/follow')
+  @UseGuards(AccessTokenGuard)
   async seguir(@Req() request: RequestComConta, @Param('id') id: string): Promise<{ status: 'segue' | 'pedido' }> {
     const resultado = await this.comunidade.seguir(request.contaId, id);
     if (resultado !== 'segue' && resultado !== 'pedido') throw httpDe(resultado);
@@ -125,6 +159,7 @@ export class ComunidadeController {
   }
 
   @Delete('people/:id/follow')
+  @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   async deixar(@Req() request: RequestComConta, @Param('id') id: string): Promise<void> {
     const resultado = await this.comunidade.deixarDeSeguir(request.contaId, id);
@@ -132,6 +167,7 @@ export class ComunidadeController {
   }
 
   @Post('people/:id/follow-request/accept')
+  @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   async aceitar(@Req() request: RequestComConta, @Param('id') id: string): Promise<void> {
     const resultado = await this.comunidade.responderPedido(request.contaId, id, true);
@@ -139,6 +175,7 @@ export class ComunidadeController {
   }
 
   @Post('people/:id/follow-request/reject')
+  @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   async recusar(@Req() request: RequestComConta, @Param('id') id: string): Promise<void> {
     const resultado = await this.comunidade.responderPedido(request.contaId, id, false);
@@ -146,6 +183,7 @@ export class ComunidadeController {
   }
 
   @Post('people/:id/block')
+  @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   async bloquear(@Req() request: RequestComConta, @Param('id') id: string): Promise<void> {
     const resultado = await this.comunidade.bloquear(request.contaId, id, true);
@@ -153,6 +191,7 @@ export class ComunidadeController {
   }
 
   @Delete('people/:id/block')
+  @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   async desbloquear(@Req() request: RequestComConta, @Param('id') id: string): Promise<void> {
     const resultado = await this.comunidade.bloquear(request.contaId, id, false);
@@ -160,6 +199,7 @@ export class ComunidadeController {
   }
 
   @Post('people/:id/mute')
+  @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   async silenciar(@Req() request: RequestComConta, @Param('id') id: string): Promise<void> {
     const resultado = await this.comunidade.silenciar(request.contaId, id, true);
@@ -167,6 +207,7 @@ export class ComunidadeController {
   }
 
   @Delete('people/:id/mute')
+  @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   async reativar(@Req() request: RequestComConta, @Param('id') id: string): Promise<void> {
     const resultado = await this.comunidade.silenciar(request.contaId, id, false);
@@ -174,6 +215,7 @@ export class ComunidadeController {
   }
 
   @Post('places/:id/reviews')
+  @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.CREATED)
   @UseInterceptors(FilesInterceptor('arquivos', 10, { limits: { fileSize: LIMITE_MULTER } }))
   avaliar(
@@ -219,11 +261,13 @@ export class ComunidadeController {
   }
 
   @Get('report-categories')
+  @UseGuards(AccessTokenGuard)
   categorias(): Promise<{ id: string; name: string }[]> {
     return this.comunidade.categorias();
   }
 
   @Post('reports')
+  @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.CREATED)
   denunciar(@Req() request: RequestComConta, @Body(corpo(DenunciaDto)) dto: DenunciaDto): Promise<{ id: string }> {
     return responder(

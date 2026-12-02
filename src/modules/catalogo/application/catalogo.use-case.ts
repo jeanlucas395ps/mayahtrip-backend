@@ -26,6 +26,7 @@ import {
 } from '../domain/ports/catalogo.port';
 import { GOOGLE_PLACES, GooglePlacesCliente, ResultadoGooglePlace } from '../domain/ports/google-places.port';
 import { OSM_BUSCA, OsmBuscaCliente, ResultadoOsm } from '../domain/ports/osm.port';
+import { gerarCapaFallbackCategoria } from './capa-fallback-categoria';
 import { enriquecerUpsertGoogle } from './enriquecer-upsert-google';
 
 export type CapaResolvida = { bytes: Buffer; mime: string };
@@ -91,8 +92,8 @@ export class CatalogoUseCase {
     const chaveCache = hashBusca({
       src: 'google',
       q: busca,
-      // Versiona o nearby filtrado (restaurante/atração/histórico) vs text search livre.
-      filtro: busca.length === 0 ? 'nearby-inicial-v1' : 'text',
+      // KAN-129: v2 exclui itens sem cidade da lista pública.
+      filtro: busca.length === 0 ? 'nearby-inicial-v2-city' : 'text-v2-city',
       idioma: idiomaOk,
       page: pagina,
       pageSize: tamanho,
@@ -100,7 +101,7 @@ export class CatalogoUseCase {
       lng: coordenadas.lng,
     });
     const cached = await this.cache.ler(chaveCache);
-    if (cached) return cached;
+    if (cached) return filtrarPaginaComCidade(cached);
 
     const googlePage =
       busca.length === 0
@@ -123,16 +124,18 @@ export class CatalogoUseCase {
     if (googlePage.items.length === 0) {
       // Google sem billing/key/erro → OSM (digitação) ou base local (vazio).
       if (busca.length > 0) {
-        return this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, coordenadas);
+        return filtrarPaginaComCidade(await this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, coordenadas));
       }
-      const local = await this.catalogo.buscar({
-        texto: '',
-        idioma: idiomaOk,
-        page: pagina,
-        pageSize: tamanho,
-        lat: coordenadas.lat,
-        lng: coordenadas.lng,
-      });
+      const local = filtrarPaginaComCidade(
+        await this.catalogo.buscar({
+          texto: '',
+          idioma: idiomaOk,
+          page: pagina,
+          pageSize: tamanho,
+          lat: coordenadas.lat,
+          lng: coordenadas.lng,
+        }),
+      );
       await this.cache.gravar(chaveCache, local);
       return local;
     }
@@ -140,12 +143,31 @@ export class CatalogoUseCase {
     const items: LugarBuscado[] = [];
     for (const hit of googlePage.items) {
       const item = await this.deGoogleHit(hit, idiomaOk, coordenadas);
-      items.push(item);
+      if (temCidade(item)) items.push(item);
+    }
+
+    // Hits Google hoje vêm sem cityName → caem no fallback local/OSM (KAN-129, sem backfill).
+    if (items.length === 0) {
+      if (busca.length > 0) {
+        return filtrarPaginaComCidade(await this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, coordenadas));
+      }
+      const local = filtrarPaginaComCidade(
+        await this.catalogo.buscar({
+          texto: '',
+          idioma: idiomaOk,
+          page: pagina,
+          pageSize: tamanho,
+          lat: coordenadas.lat,
+          lng: coordenadas.lng,
+        }),
+      );
+      await this.cache.gravar(chaveCache, local);
+      return local;
     }
 
     const paginaOut: PaginaDeLugares = {
       items,
-      total: googlePage.total,
+      total: items.length,
       page: pagina,
       pageSize: tamanho,
     };
@@ -336,17 +358,24 @@ export class CatalogoUseCase {
     throw new MidiaAusenteError();
   }
 
-  /** Capa: mídia local/externa → foto Google → Unsplash → 404. */
+  /**
+   * Capa: mídia local/externa → foto Google → Unsplash → fallback por categoria (KAN-129).
+   * Lugar existente nunca devolve 404 de mídia; só id inválido / lugar ausente.
+   */
   async capa(lugarId: string, idioma: string | undefined): Promise<CapaResolvida> {
     if (!UUID.test(lugarId)) throw new MidiaAusenteError();
 
     let googlePlaceId: string | null = null;
     let photoRef: string | null = null;
     let nome = '';
+    let categorySlug: string | null = null;
+    let lugarExiste = false;
 
     try {
       const lugar = await this.lugar(lugarId, idioma);
+      lugarExiste = true;
       nome = lugar.name;
+      categorySlug = lugar.categorySlug ?? null;
       googlePlaceId = lugar.googlePlaceId ?? null;
       photoRef = lugar.googlePhotoReference ?? null;
       const coverId = lugar.coverMediaId ?? lugar.media?.[0]?.id ?? null;
@@ -370,8 +399,10 @@ export class CatalogoUseCase {
     } catch {
       const pendente = await this.cache.lerPendente(lugarId);
       if (pendente) {
+        lugarExiste = true;
         const p = pendente as unknown as PayloadUpsertOsm;
         nome = p.name;
+        categorySlug = p.categorySlug ?? null;
         if (p.provider === 'google_places') {
           googlePlaceId = p.externalId;
           photoRef = p.googlePhotoReference ?? null;
@@ -393,6 +424,10 @@ export class CatalogoUseCase {
     if (nome) {
       const unsplash = await this.unsplash.fotoExata(nome);
       if (unsplash) return unsplash;
+    }
+
+    if (lugarExiste) {
+      return gerarCapaFallbackCategoria(categorySlug);
     }
     throw new MidiaAusenteError();
   }
@@ -592,6 +627,7 @@ export class CatalogoUseCase {
     }
 
     const items = [...local.items, ...extras]
+      .filter(temCidade)
       .sort((a, b) => (a.distanceKm ?? 999999) - (b.distanceKm ?? 999999))
       .slice(0, ctx.pageSize);
 
@@ -769,6 +805,17 @@ function fichaSkeleton(payload: PayloadUpsertOsm, idioma: IdiomaCatalogo): Lugar
     ],
     communityTips: [],
   };
+}
+
+/** KAN-129: lista pública exige cidade utilizável. */
+function temCidade(item: { cityName?: string | null }): boolean {
+  return typeof item.cityName === 'string' && item.cityName.trim().length > 0;
+}
+
+function filtrarPaginaComCidade(pagina: PaginaDeLugares): PaginaDeLugares {
+  const items = pagina.items.filter(temCidade);
+  if (items.length === pagina.items.length) return pagina;
+  return { ...pagina, items, total: items.length };
 }
 
 function idiomaDe(valor: string | undefined): IdiomaCatalogo {
