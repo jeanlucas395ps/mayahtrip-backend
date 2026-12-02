@@ -1,9 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { currentLocale } from '../../../common/i18n/locale-context';
 import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
 import { REMETENTE_DE_EMAIL, RemetenteDeEmail } from '../../identidade/domain/ports/remetente-de-email.port';
 import { VisitasUseCase } from '../../identidade/application/use-cases/visitas.use-case';
-import { Idioma } from '../../identidade/domain/value-objects/idioma.vo';
+import { Idioma, LocaleOficial } from '../../identidade/domain/value-objects/idioma.vo';
 import { UNSPLASH, UnsplashCliente } from '../../midia/domain/ports/unsplash.port';
 import {
   AtualizarViagem,
@@ -68,12 +69,12 @@ export class ViagemUseCase {
     if (typeof criada === 'string') return criada;
     await this.visitas.registrarDaViagem(criada.id);
     await this.enviar(criada.convites);
-    const ficha = await this.viagens.ficha(donoId, criada.id);
+    const ficha = await this.viagens.ficha(donoId, criada.id, idiomaDaRequisicao());
     return ficha ?? 'ausente';
   }
 
   async atualizar(userId: string, viagemId: string, entrada: NovaViagemAtualizacao): Promise<ViagemLida | FalhaViagem> {
-    const atual = await this.viagens.ficha(userId, viagemId);
+    const atual = await this.viagens.ficha(userId, viagemId, idiomaDaRequisicao());
     if (!atual) return 'ausente';
     if (!atual.view.edit) return 'proibido';
 
@@ -119,7 +120,7 @@ export class ViagemUseCase {
     const resultado = await this.viagens.atualizar(userId, viagemId, patch);
     if (resultado !== 'ok') return resultado;
     await this.visitas.registrarDaViagem(viagemId);
-    return (await this.viagens.ficha(userId, viagemId)) ?? 'ausente';
+    return (await this.viagens.ficha(userId, viagemId, idiomaDaRequisicao())) ?? 'ausente';
   }
 
   async convidar(userId: string, viagemId: string, convites: { email: string; role: PapelDoConvite }[]): Promise<ViagemLida | FalhaViagem> {
@@ -128,7 +129,7 @@ export class ViagemUseCase {
     const enviados = await this.viagens.convidar(userId, viagemId, prontos);
     if (!Array.isArray(enviados)) return enviados;
     await this.enviar(enviados);
-    const ficha = await this.viagens.ficha(userId, viagemId);
+    const ficha = await this.viagens.ficha(userId, viagemId, idiomaDaRequisicao());
     return ficha ?? 'ausente';
   }
 
@@ -139,7 +140,7 @@ export class ViagemUseCase {
   async aceitarConvite(userId: string, token: string): Promise<ViagemLida | FalhaViagem> {
     const aceito = await this.viagens.aceitarConvite(userId, token);
     if (typeof aceito !== 'object') return aceito;
-    const ficha = await this.viagens.ficha(userId, aceito.tripId);
+    const ficha = await this.viagens.ficha(userId, aceito.tripId, idiomaDaRequisicao());
     return ficha ?? 'ausente';
   }
 
@@ -150,7 +151,7 @@ export class ViagemUseCase {
   async aceitarConvitePorId(userId: string, inviteId: string): Promise<ViagemLida | FalhaViagem> {
     const aceito = await this.viagens.aceitarConvitePorId(userId, inviteId);
     if (typeof aceito !== 'object') return aceito;
-    const ficha = await this.viagens.ficha(userId, aceito.tripId);
+    const ficha = await this.viagens.ficha(userId, aceito.tripId, idiomaDaRequisicao());
     return ficha ?? 'ausente';
   }
 
@@ -161,13 +162,13 @@ export class ViagemUseCase {
   async alterarPapel(userId: string, viagemId: string, participanteId: string, papel: PapelDoConvite): Promise<ViagemLida | FalhaViagem> {
     const resultado = await this.viagens.alterarPapel(userId, viagemId, participanteId, papel);
     if (resultado !== 'ok') return resultado;
-    return (await this.viagens.ficha(userId, viagemId)) ?? 'ausente';
+    return (await this.viagens.ficha(userId, viagemId, idiomaDaRequisicao())) ?? 'ausente';
   }
 
   async remover(userId: string, viagemId: string, participanteId: string): Promise<ViagemLida | FalhaViagem> {
     const resultado = await this.viagens.remover(userId, viagemId, participanteId);
     if (resultado !== 'ok') return resultado;
-    return (await this.viagens.ficha(userId, viagemId)) ?? 'ausente';
+    return (await this.viagens.ficha(userId, viagemId, idiomaDaRequisicao())) ?? 'ausente';
   }
 
   async sair(userId: string, viagemId: string): Promise<'ok' | FalhaViagem> {
@@ -177,31 +178,31 @@ export class ViagemUseCase {
   async publicar(userId: string, viagemId: string, visibility: 'private' | 'public'): Promise<ViagemLida | FalhaViagem> {
     const resultado = await this.viagens.publicar(userId, viagemId, visibility);
     if (resultado !== 'ok') return resultado;
-    return (await this.viagens.ficha(userId, viagemId)) ?? 'ausente';
+    return (await this.viagens.ficha(userId, viagemId, idiomaDaRequisicao())) ?? 'ausente';
   }
 
   async clonar(userId: string, viagemId: string): Promise<ViagemLida | FalhaViagem> {
     const id = await this.viagens.clonar(userId, viagemId);
     if (id === 'ausente' || id === 'privada') return id;
-    return (await this.viagens.ficha(userId, id)) ?? 'ausente';
+    return (await this.viagens.ficha(userId, id, idiomaDaRequisicao())) ?? 'ausente';
   }
 
   async passarPosse(userId: string, viagemId: string, participanteId: string): Promise<ViagemLida | FalhaViagem> {
     const resultado = await this.viagens.passarPosse(userId, viagemId, participanteId);
     if (resultado !== 'ok') return resultado;
-    return (await this.viagens.ficha(userId, viagemId)) ?? 'ausente';
+    return (await this.viagens.ficha(userId, viagemId, idiomaDaRequisicao())) ?? 'ausente';
   }
 
-  carteira(donoId: string, filtro: string | undefined): Promise<Carteira | 'filtro'> {
+  carteira(donoId: string, filtro: string | undefined, idioma?: string): Promise<Carteira | 'filtro'> {
     if (filtro !== undefined && filtro !== '' && filtro !== 'todas' && filtro !== 'proximas' && filtro !== 'rascunhos') {
       return Promise.resolve('filtro');
     }
     const escolhido: FiltroDaCarteira = filtro === 'proximas' || filtro === 'rascunhos' ? filtro : 'todas';
-    return this.viagens.carteira(donoId, escolhido);
+    return this.viagens.carteira(donoId, escolhido, idiomaDaRequisicao(idioma));
   }
 
-  async ficha(donoId: string, viagemId: string): Promise<ViagemLida | null> {
-    return this.viagens.ficha(donoId, viagemId);
+  async ficha(donoId: string, viagemId: string, idioma?: string): Promise<ViagemLida | null> {
+    return this.viagens.ficha(donoId, viagemId, idiomaDaRequisicao(idioma));
   }
 
   async guardarCapa(donoId: string, viagemId: string, bytes: Buffer, mime: string): Promise<ViagemLida | FalhaViagem> {
@@ -214,14 +215,14 @@ export class ViagemUseCase {
       return anterior;
     }
     if (anterior) await this.arquivos.apagar(anterior);
-    const ficha = await this.viagens.ficha(donoId, viagemId);
+    const ficha = await this.viagens.ficha(donoId, viagemId, idiomaDaRequisicao());
     return ficha ?? 'ausente';
   }
 
   async renomear(userId: string, viagemId: string, participanteId: string, nome: string): Promise<ViagemLida | FalhaViagem> {
     const resultado = await this.viagens.renomear(userId, viagemId, participanteId, nome.trim());
     if (resultado !== 'ok') return resultado;
-    const ficha = await this.viagens.ficha(userId, viagemId);
+    const ficha = await this.viagens.ficha(userId, viagemId, idiomaDaRequisicao());
     return ficha ?? 'ausente';
   }
 
@@ -233,7 +234,7 @@ export class ViagemUseCase {
       const arquivo = await this.arquivos.ler(chave);
       if (arquivo) return arquivo;
     }
-    const ficha = await this.viagens.ficha(donoId, viagemId);
+    const ficha = await this.viagens.ficha(donoId, viagemId, idiomaDaRequisicao());
     if (!ficha) return 'ausente';
     const termos = [
       ...ficha.destinations.map((d) => d.cityName ?? d.customName ?? d.name),
@@ -326,6 +327,14 @@ export class ViagemUseCase {
     if (dias > DIAS_SEM_ROTEIRO && entrada.startMode !== 'from_scratch') return 'modo';
     return { startDate: inicio, endDate: fim, durationDays: null };
   }
+}
+
+const IDIOMAS_VIAGEM = ['pt-BR', 'en', 'es'] as const;
+
+/** Alinhado a geography: ?idioma= pt-BR|en|es; sem query → Accept-Language / pt-BR. */
+function idiomaDaRequisicao(valor?: string): LocaleOficial {
+  if (valor && (IDIOMAS_VIAGEM as readonly string[]).includes(valor)) return valor as LocaleOficial;
+  return currentLocale();
 }
 
 function prepararConvites(convites: { email: string; role: PapelDoConvite }[]): ConviteNovo[] | 'email' | 'pessoa' {

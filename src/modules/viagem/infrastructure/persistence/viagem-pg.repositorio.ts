@@ -407,8 +407,8 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
     });
   }
 
-  async carteira(donoId: string, filtro: FiltroDaCarteira): Promise<Carteira> {
-    const viagens = await this.listar(donoId, filtro);
+  async carteira(donoId: string, filtro: FiltroDaCarteira, idioma = 'pt-BR'): Promise<Carteira> {
+    const viagens = await this.listar(donoId, filtro, undefined, idioma);
     const totais = await this.dados.query<{ todas: string; proximas: string; rascunhos: string }[]>(
       `SELECT
          count(*)::text AS todas,
@@ -428,8 +428,8 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
     };
   }
 
-  async ficha(donoId: string, viagemId: string): Promise<ViagemLida | null> {
-    const viagens = await this.listar(donoId, 'todas', viagemId);
+  async ficha(donoId: string, viagemId: string, idioma = 'pt-BR'): Promise<ViagemLida | null> {
+    const viagens = await this.listar(donoId, 'todas', viagemId, idioma);
     return viagens[0] ?? null;
   }
 
@@ -562,7 +562,7 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
     return linhas.length === 0 ? 'ausente' : 'duplicado';
   }
 
-  private async listar(donoId: string, filtro: FiltroDaCarteira, viagemId?: string): Promise<ViagemLida[]> {
+  private async listar(donoId: string, filtro: FiltroDaCarteira, viagemId?: string, idioma = 'pt-BR'): Promise<ViagemLida[]> {
     const filtroSql =
       filtro === 'proximas' ? `AND ${STATUS} IN ('upcoming', 'happening')` : filtro === 'rascunhos' ? `AND ${STATUS} = 'draft'` : '';
     const linhas = await this.dados.query<LinhaViagem[]>(
@@ -584,13 +584,15 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
     );
     if (linhas.length === 0) return [];
     const destinos = await this.dados.query<LinhaDestino[]>(
-      `SELECT d.id, d.trip_id, d.city_id, c.name AS city_name, d.custom_name,
+      `SELECT d.id, d.trip_id, d.city_id, COALESCE(tc.translated_name, c.name) AS city_name, d.custom_name,
               d.arrival_date::text AS arrival_date, d.departure_date::text AS departure_date, d.sort_order
        FROM travel.trip_destinations d
        LEFT JOIN geography.cities c ON c.id = d.city_id
+       LEFT JOIN geography.geographic_translations tc
+         ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $2
        WHERE d.trip_id = ANY($1::uuid[])
        ORDER BY d.sort_order, d.id`,
-      [linhas.map((linha) => linha.id)],
+      [linhas.map((linha) => linha.id), idioma],
     );
     const porViagem = new Map<string, DestinoLido[]>();
     for (const destino of destinos) {

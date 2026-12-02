@@ -50,6 +50,52 @@ describe('Viagem (e2e, Postgres real)', () => {
     await app.close();
   });
 
+  it('KAN-156: destinations[0].cityName no idioma pedido (pt-BR / en / es)', async () => {
+    const dono = await entrar(app, enviarCodigoDeVerificacao);
+    const auth = { Authorization: `Bearer ${dono.access}` };
+    const marca = randomUUID().slice(0, 8);
+    const paisId = randomUUID();
+    const cidadeId = randomUUID();
+    await dados.query(`INSERT INTO geography.countries (id, name) VALUES ($1, $2)`, [paisId, `Portugal ${marca}`]);
+    await dados.query(`INSERT INTO geography.cities (id, country_id, name) VALUES ($1, $2, 'Lisbon')`, [cidadeId, paisId]);
+    for (const [locale, nome] of [
+      ['pt-BR', 'Lisboa'],
+      ['en', 'Lisbon'],
+      ['es', 'Lisboa'],
+    ] as const) {
+      await dados.query(
+        `INSERT INTO geography.geographic_translations (entity_type, entity_id, locale, translated_name)
+         VALUES ('city', $1, $2, $3)
+         ON CONFLICT (entity_type, entity_id, locale) DO UPDATE SET translated_name = EXCLUDED.translated_name`,
+        [cidadeId, locale, nome],
+      );
+    }
+    const criada = await request(app.getHttpServer())
+      .post('/v1/trips')
+      .set(auth)
+      .send({ startMode: 'from_scratch', durationDays: 3, destinations: [{ cityId }] });
+    expect(criada.status).toBe(201);
+    const id = criada.body.id as string;
+
+    const pt = await request(app.getHttpServer()).get(`/v1/trips/${id}`).query({ idioma: 'pt-BR' }).set(auth);
+    expect(pt.status).toBe(200);
+    expect(pt.body.destinations[0].cityName).toBe('Lisboa');
+    expect(pt.body.destinations[0].name).toBe('Lisboa');
+
+    const en = await request(app.getHttpServer()).get(`/v1/trips/${id}`).query({ idioma: 'en' }).set(auth);
+    expect(en.status).toBe(200);
+    expect(en.body.destinations[0].cityName).toBe('Lisbon');
+
+    const es = await request(app.getHttpServer()).get(`/v1/trips/${id}`).query({ idioma: 'es' }).set(auth);
+    expect(es.status).toBe(200);
+    expect(es.body.destinations[0].cityName).toBe('Lisboa');
+
+    const carteira = await request(app.getHttpServer()).get('/v1/trips').query({ idioma: 'pt-BR' }).set(auth);
+    expect(carteira.status).toBe(200);
+    const cartao = (carteira.body.trips as { id: string; destinations: { cityName: string }[] }[]).find((t) => t.id === id);
+    expect(cartao?.destinations[0].cityName).toBe('Lisboa');
+  });
+
   it('grava a viagem, a carteira, a capa e o orçamento, e calcula o status pelas datas', async () => {
     const dono = await entrar(app, enviarCodigoDeVerificacao);
     const outro = await entrar(app, enviarCodigoDeVerificacao);

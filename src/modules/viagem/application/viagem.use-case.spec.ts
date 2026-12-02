@@ -203,6 +203,18 @@ describe('ViagemUseCase', () => {
       await uc.carteira('u', 'todas');
       expect(viagens.carteira.mock.calls.map((c) => c[1])).toEqual(['proximas', 'rascunhos', 'todas', 'todas', 'todas']);
     });
+
+    it('KAN-156: ficha e carteira passam idioma (pt-BR / en / es)', async () => {
+      for (const idioma of ['pt-BR', 'en', 'es'] as const) {
+        viagens.ficha.mockResolvedValueOnce(ficha({ destinations: [{ cityName: idioma === 'en' ? 'Lisbon' : 'Lisboa' }] }));
+        const lida = await uc.ficha('u', 'v', idioma);
+        expect(viagens.ficha).toHaveBeenLastCalledWith('u', 'v', idioma);
+        expect(lida?.destinations[0].cityName).toBe(idioma === 'en' ? 'Lisbon' : 'Lisboa');
+        viagens.carteira.mockResolvedValueOnce({ trips: [] });
+        await uc.carteira('u', 'todas', idioma);
+        expect(viagens.carteira).toHaveBeenLastCalledWith('u', 'todas', idioma);
+      }
+    });
   });
 
   describe('capa', () => {

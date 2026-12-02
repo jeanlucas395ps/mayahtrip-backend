@@ -165,8 +165,8 @@ export interface ViagemRepositorio {
   passarPosse(userId: string, viagemId: string, participanteId: string): Promise<'ok' | 'ausente' | 'posse' | 'entrada' | 'sumido'>;
   publicar(userId: string, viagemId: string, visibility: 'private' | 'public'): Promise<'ok' | 'ausente' | 'publicar'>;
   clonar(userId: string, viagemId: string): Promise<string | 'ausente' | 'privada'>;
-  carteira(donoId: string, filtro: FiltroDaCarteira): Promise<Carteira>;
-  ficha(donoId: string, viagemId: string): Promise<ViagemLida | null>;
+  carteira(donoId: string, filtro: FiltroDaCarteira, idioma?: string): Promise<Carteira>;
+  ficha(donoId: string, viagemId: string, idioma?: string): Promise<ViagemLida | null>;
   guardarCapa(donoId: string, viagemId: string, chave: string): Promise<string | null | 'ausente' | 'proibido'>;
   chaveDaCapa(donoId: string, viagemId: string): Promise<string | null | 'ausente'>;
   renomear(userId: string, viagemId: string, participanteId: string, nome: string): Promise<'ok' | 'ausente' | 'proibido' | 'duplicado'>;

@@ -72,14 +72,25 @@ describe('ViagemController e ConviteController (HTTP)', () => {
     it('lista com filtro; filtro recusado → 400', async () => {
       viagens.carteira.mockResolvedValueOnce({ proximas: [] });
       expect((await http().get('/v1/trips?filtro=proximas').expect(200)).body).toEqual({ proximas: [] });
-      expect(viagens.carteira).toHaveBeenCalledWith(CONTA_DE_TESTE, 'proximas');
+      expect(viagens.carteira).toHaveBeenCalledWith(CONTA_DE_TESTE, 'proximas', undefined);
       viagens.carteira.mockResolvedValueOnce('filtro');
       expect((await http().get('/v1/trips?filtro=zzz').expect(400)).body.message).toBe('Filtro inválido.');
+    });
+
+    it('KAN-156: carteira e ficha repassam ?idioma=', async () => {
+      const comLisboa = { ...FICHA, destinations: [{ cityName: 'Lisboa', name: 'Lisboa' }] };
+      viagens.carteira.mockResolvedValueOnce({ trips: [comLisboa] });
+      await http().get('/v1/trips').query({ idioma: 'pt-BR' }).expect(200);
+      expect(viagens.carteira).toHaveBeenCalledWith(CONTA_DE_TESTE, undefined, 'pt-BR');
+      viagens.ficha.mockResolvedValueOnce(comLisboa);
+      expect((await http().get(`/v1/trips/${V}`).query({ idioma: 'en' }).expect(200)).body.destinations[0].cityName).toBe('Lisboa');
+      expect(viagens.ficha).toHaveBeenCalledWith(CONTA_DE_TESTE, V, 'en');
     });
 
     it('ficha da viagem; inexistente → 404', async () => {
       viagens.ficha.mockResolvedValueOnce(FICHA);
       expect((await http().get(`/v1/trips/${V}`).expect(200)).body).toEqual(FICHA);
+      expect(viagens.ficha).toHaveBeenCalledWith(CONTA_DE_TESTE, V, undefined);
       viagens.ficha.mockResolvedValueOnce(null);
       expect((await http().get(`/v1/trips/${V}`).expect(404)).body.message).toBe('Viagem não encontrada.');
     });
