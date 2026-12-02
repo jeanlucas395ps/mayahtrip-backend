@@ -123,6 +123,10 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
   async criar(entrada: CriarViagem): Promise<{ id: string; convites: ConviteParaEnviar[] } | 'pessoa' | 'duplicado'> {
     try {
       return await this.dados.transaction(async (tx) => {
+      // KAN-157: dono + convites preenchem adultCount; provisórios só para vagas restantes.
+      const convitesCount = entrada.invites.length;
+      const adultCount = Math.max(entrada.adultCount, 1 + convitesCount);
+      const slotsSemConvite = adultCount - convitesCount;
       const criadas = await tx.query<{ id: string }[]>(
         `INSERT INTO travel.trips (
            owner_user_id, title, description, start_date, end_date, duration_days, visibility, start_mode,
@@ -137,7 +141,7 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
           entrada.endDate,
           entrada.durationDays,
           entrada.startMode,
-          entrada.adultCount,
+          adultCount,
           entrada.childCount,
           entrada.budgetAmount,
           entrada.budgetCurrency,
@@ -149,7 +153,7 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
         [entrada.ownerId],
       );
       const nomeDoDono = perfis[0]?.display_name ?? 'Viajante 1';
-      await gravarParticipantes(tx, id, entrada.ownerId, nomeDoDono, entrada.adultCount, entrada.childCount);
+      await gravarParticipantes(tx, id, entrada.ownerId, nomeDoDono, slotsSemConvite, entrada.childCount);
       const convites = await gravarConvites(tx, id, entrada.ownerId, nomeDoDono, entrada.title, entrada.invites);
       for (const [ordem, destino] of entrada.destinations.entries()) {
         await tx.query(

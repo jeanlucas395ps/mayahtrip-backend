@@ -273,6 +273,10 @@ export class ViagemUseCase {
     const titulo = entrada.title?.trim() || juntar(destinos, nomes);
     if (!titulo || titulo.length > 255) return 'nome';
 
+    // KAN-157: se há mais e-mails que adultCount, alinha adultCount a dono+convidados.
+    const adultCountPedido = entrada.adultCount ?? 1;
+    const adultCount = Math.max(adultCountPedido, 1 + convites.length);
+
     return {
       title: titulo,
       description: entrada.description?.trim() || null,
@@ -280,7 +284,7 @@ export class ViagemUseCase {
       endDate: datas.endDate,
       durationDays: datas.durationDays,
       startMode: entrada.startMode,
-      adultCount: entrada.adultCount ?? 1,
+      adultCount,
       childCount: entrada.childCount ?? 0,
       budgetAmount: valor,
       budgetCurrency: moeda,

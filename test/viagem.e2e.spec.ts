@@ -50,6 +50,63 @@ describe('Viagem (e2e, Postgres real)', () => {
     await app.close();
   });
 
+  it('KAN-157: convidado ocupa vaga de adulto (Casal+1 e 1 adulto+2 e-mails)', async () => {
+    const dono = await entrar(app, enviarCodigoDeVerificacao);
+    const auth = { Authorization: `Bearer ${dono.access}` };
+    const marca = randomUUID().slice(0, 8);
+    const paisId = randomUUID();
+    const cidadeId = randomUUID();
+    await dados.query(`INSERT INTO geography.countries (id, name) VALUES ($1, $2)`, [paisId, `Pais ${marca}`]);
+    await dados.query(`INSERT INTO geography.cities (id, country_id, name) VALUES ($1, $2, $3)`, [cidadeId, paisId, `Cidade ${marca}`]);
+    const emailCasal = `casal-${marca}@exemplo.com`;
+    const emailA = `a-${marca}@exemplo.com`;
+    const emailB = `b-${marca}@exemplo.com`;
+
+    const casal = await request(app.getHttpServer())
+      .post('/v1/trips')
+      .set(auth)
+      .send({
+        title: `Casal ${marca}`,
+        startMode: 'from_scratch',
+        durationDays: 3,
+        adultCount: 2,
+        destinations: [{ cityId }],
+        invites: [{ email: emailCasal, role: 'supreme_traveler' }],
+      });
+    expect(casal.status).toBe(201);
+    expect(casal.body.adultCount).toBe(2);
+    expect(casal.body.participants).toHaveLength(2);
+    expect(casal.body.participants.map((p: { displayName: string; role: string }) => [p.displayName, p.role])).toEqual([
+      ['Pessoa E2E', 'owner'],
+      [emailCasal.slice(0, emailCasal.indexOf('@')), 'supreme_traveler'],
+    ]);
+    expect(casal.body.participants.some((p: { displayName: string }) => /^Viajante \d+$/.test(p.displayName))).toBe(false);
+    const convitesCasal = await dados.query(`SELECT 1 FROM travel.trip_invitations WHERE trip_id = $1`, [casal.body.id]);
+    expect(convitesCasal).toHaveLength(1);
+
+    const dois = await request(app.getHttpServer())
+      .post('/v1/trips')
+      .set(auth)
+      .send({
+        title: `Trio ${marca}`,
+        startMode: 'from_scratch',
+        durationDays: 2,
+        adultCount: 1,
+        destinations: [{ cityId }],
+        invites: [
+          { email: emailA, role: 'supreme_traveler' },
+          { email: emailB, role: 'junior_assistant' },
+        ],
+      });
+    expect(dois.status).toBe(201);
+    expect(dois.body.adultCount).toBe(3);
+    expect(dois.body.participants).toHaveLength(3);
+    expect(dois.body.participants.map((p: { role: string | null }) => p.role).sort()).toEqual(
+      ['junior_assistant', 'owner', 'supreme_traveler'].sort(),
+    );
+    expect(dois.body.participants.some((p: { displayName: string }) => /^Viajante \d+$/.test(p.displayName))).toBe(false);
+  });
+
   it('KAN-156: destinations[0].cityName no idioma pedido (pt-BR / en / es)', async () => {
     const dono = await entrar(app, enviarCodigoDeVerificacao);
     const auth = { Authorization: `Bearer ${dono.access}` };

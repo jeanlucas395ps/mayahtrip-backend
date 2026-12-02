@@ -58,6 +58,43 @@ describe('ViagemUseCase', () => {
       expect(remetente.enviarConvite).toHaveBeenCalledWith(expect.objectContaining({ paraEmail: 'a@b.co', token: 't' }));
     });
 
+    it('KAN-157 AC-O1: 2 adultos + 1 e-mail mantém adultCount=2 (convidado ocupa vaga)', async () => {
+      viagens.criar.mockResolvedValue({ id: 'v1', convites: [{ email: 'c@x.co', nomeDeQuemConvida: 'A', titulo: 'T', token: 't', idioma: 'pt-BR' }] });
+      await uc.criar('dono', {
+        ...base,
+        adultCount: 2,
+        invites: [{ email: 'c@x.co', role: 'supreme_traveler' }],
+      });
+      expect(viagens.criar).toHaveBeenCalledWith(expect.objectContaining({ adultCount: 2, invites: [{ email: 'c@x.co', role: 'supreme_traveler' }] }));
+    });
+
+    it('KAN-157 AC-O2: 1 adulto + 2 e-mails alinha adultCount a 3', async () => {
+      viagens.criar.mockResolvedValue({
+        id: 'v1',
+        convites: [
+          { email: 'a@x.co', nomeDeQuemConvida: 'A', titulo: 'T', token: 't1', idioma: 'pt-BR' },
+          { email: 'b@x.co', nomeDeQuemConvida: 'A', titulo: 'T', token: 't2', idioma: 'pt-BR' },
+        ],
+      });
+      await uc.criar('dono', {
+        ...base,
+        adultCount: 1,
+        invites: [
+          { email: 'a@x.co', role: 'supreme_traveler' },
+          { email: 'b@x.co', role: 'junior_assistant' },
+        ],
+      });
+      expect(viagens.criar).toHaveBeenCalledWith(
+        expect.objectContaining({
+          adultCount: 3,
+          invites: [
+            { email: 'a@x.co', role: 'supreme_traveler' },
+            { email: 'b@x.co', role: 'junior_assistant' },
+          ],
+        }),
+      );
+    });
+
     it('usa padrões e nomes customizados; devolve ausente se a ficha sumiu', async () => {
       viagens.criar.mockResolvedValue({ id: 'v1', convites: [] });
       viagens.ficha.mockResolvedValueOnce(null);
