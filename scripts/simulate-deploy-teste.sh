@@ -91,11 +91,34 @@ if printf '%s' "\$*" | grep -q -- '--delete'; then
 fi
 EOF
 
+CURL_CODE_OVERRIDE="$SIM/curl.http_code"
 cat >"$STUBS/curl" <<EOF
 #!/usr/bin/env bash
-# Healthcheck stub: 200 só se a porta estiver a escutar (processo real no ar)
+# Healthcheck stub (HML): /docs → 404; /v1/trips → 401 se a porta estiver a escutar
 set -euo pipefail
 if printf '%s' "\$*" | grep -q '%{http_code}'; then
+  if [[ -f "$CURL_CODE_OVERRIDE" ]]; then
+    cat "$CURL_CODE_OVERRIDE"
+    exit 0
+  fi
+  url=""
+  for a in "\$@"; do
+    case "\$a" in
+      http://*|https://*) url="\$a" ;;
+    esac
+  done
+  if [[ "\$url" == */docs || "\$url" == */docs/* || "\$url" == */docs\?* ]]; then
+    echo 404
+    exit 0
+  fi
+  if [[ "\$url" == */v1/trips || "\$url" == */v1/trips/* || "\$url" == */v1/trips\?* ]]; then
+    if [[ -f "$PORT_FLAG" ]]; then
+      echo 401
+    else
+      echo 000
+    fi
+    exit 0
+  fi
   if [[ -f "$PORT_FLAG" ]]; then
     echo 200
   else
@@ -472,6 +495,40 @@ echo "OK: rollback apontou para release anterior + startOrReload (sem delete)"
 echo "legado" >"$BASE/dist-legado-marker"
 [[ -f "$BASE/dist-legado-marker" ]]
 echo "OK: ficheiros na raiz de $BASE permanecem"
+
+echo "=== 5) Health check: passa com 401; falha com 502 e 000 ==="
+touch "$PORT_FLAG"
+rm -f "$CURL_CODE_OVERRIDE"
+# Stub devolve 401 em /v1/trips com porta a escutar
+out401="$(api_release_healthcheck_docs "$PORT")"
+echo "$out401" | grep -q 'code=401' || { echo "FALHA: esperava healthcheck code=401, got: $out401" >&2; exit 1; }
+# Confirma que /docs continua 404 no stub (não é o path do health check)
+docs_code="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/docs")"
+[[ "$docs_code" == "404" ]] || { echo "FALHA: stub /docs deveria ser 404, got $docs_code" >&2; exit 1; }
+echo "OK: health check passa com 401 (/docs stub=404)"
+
+# Retries rápidos só na simulação dos negativos (sleep no-op no PATH dos stubs)
+cat >"$STUBS/sleep" <<'SLEEPEOF'
+#!/usr/bin/env bash
+exit 0
+SLEEPEOF
+chmod +x "$STUBS/sleep"
+
+echo 502 >"$CURL_CODE_OVERRIDE"
+if api_release_healthcheck_docs "$PORT" 2>/dev/null; then
+  echo "FALHA: health check com 502 deveria falhar" >&2
+  exit 1
+fi
+echo "OK: health check falha com 502"
+
+echo 000 >"$CURL_CODE_OVERRIDE"
+if api_release_healthcheck_docs "$PORT" 2>/dev/null; then
+  echo "FALHA: health check com 000 deveria falhar" >&2
+  exit 1
+fi
+echo "OK: health check falha com 000"
+
+rm -f "$STUBS/sleep" "$CURL_CODE_OVERRIDE"
 
 echo
 echo "SIMULAÇÃO KAN-133 (backend) OK"
