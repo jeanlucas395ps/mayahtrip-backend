@@ -133,6 +133,30 @@ describe('Geografia (e2e, Postgres real)', () => {
     );
     expect(lido[0]?.translated_name).toBe(`Seed City ${lugar.marca}`);
   });
+
+  it('KAN-130: cities/popular devolve Nova York / Nueva York / New York', async () => {
+    const ny = await semearNewYorkPopular(dados);
+
+    for (const [idioma, cityName] of [
+      ['pt-BR', 'Nova York'],
+      ['es', 'Nueva York'],
+      ['en', 'New York'],
+    ] as const) {
+      const res = await request(app.getHttpServer())
+        .get('/v1/geography/cities/popular')
+        .query({ idioma });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            cityId: ny.cidadeId,
+            cityName,
+            countryName: expect.any(String),
+          }),
+        ]),
+      );
+    }
+  });
 });
 
 async function semear(
@@ -186,4 +210,63 @@ async function semear(
     [cidadeId, `lixo-geonames-${marca}`],
   );
   return { marca, apelido, continenteId, paisId, cidadeId };
+}
+
+/** New York estável (P-1) + traduções KAN-130; idempotente para reexecução e2e. */
+async function semearNewYorkPopular(dados: DataSource): Promise<{ cidadeId: string }> {
+  const cidadeId = '1ca337e4-2895-5e5c-b367-684b39b27047';
+  const paisId = randomUUID();
+  await dados.query(
+    `
+    INSERT INTO geography.countries (id, name, iso2, iso3)
+    SELECT $1, 'United States', 'US', 'USA'
+    WHERE NOT EXISTS (SELECT 1 FROM geography.countries WHERE iso2 = 'US')
+    `,
+    [paisId],
+  );
+  await dados.query(
+    `
+    INSERT INTO geography.cities (id, country_id, name, latitude, longitude, is_popular, popular_sort)
+    SELECT $1, c.id, 'New York', 40.785091, -73.968285, true, 6
+    FROM geography.countries c
+    WHERE c.iso2 = 'US'
+      AND NOT EXISTS (
+        SELECT 1 FROM geography.cities ci
+        WHERE ci.country_id = c.id AND lower(ci.name) = 'new york'
+      )
+    `,
+    [cidadeId],
+  );
+  await dados.query(
+    `
+    UPDATE geography.cities c
+    SET is_popular = true, popular_sort = 6
+    FROM geography.countries p
+    WHERE c.country_id = p.id AND p.iso2 = 'US' AND lower(c.name) = 'new york'
+    `,
+  );
+  for (const [locale, nome] of [
+    ['pt-BR', 'Nova York'],
+    ['en', 'New York'],
+    ['es', 'Nueva York'],
+  ] as const) {
+    await dados.query(
+      `
+      INSERT INTO geography.geographic_translations (entity_type, entity_id, locale, translated_name)
+      SELECT 'city', c.id, $1, $2
+      FROM geography.cities c
+      JOIN geography.countries p ON p.id = c.country_id
+      WHERE p.iso2 = 'US' AND lower(c.name) = 'new york'
+      ON CONFLICT (entity_type, entity_id, locale)
+      DO UPDATE SET translated_name = EXCLUDED.translated_name
+      `,
+      [locale, nome],
+    );
+  }
+  const linhas = await dados.query<{ id: string }[]>(
+    `SELECT c.id FROM geography.cities c
+     JOIN geography.countries p ON p.id = c.country_id
+     WHERE p.iso2 = 'US' AND lower(c.name) = 'new york' LIMIT 1`,
+  );
+  return { cidadeId: linhas[0]?.id ?? cidadeId };
 }

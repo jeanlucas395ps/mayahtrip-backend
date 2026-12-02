@@ -46,6 +46,24 @@ describe('GeografiaController (HTTP)', () => {
     expect(uc.paisesPopulares).toHaveBeenCalledWith(undefined);
   });
 
+  it('KAN-130: cities/popular devolve New York localizado nos 3 idiomas', async () => {
+    const ny = '1ca337e4-2895-5e5c-b367-684b39b27047';
+    const porIdioma: Record<string, string> = {
+      'pt-BR': 'Nova York',
+      es: 'Nueva York',
+      en: 'New York',
+    };
+    for (const [idioma, cityName] of Object.entries(porIdioma)) {
+      uc.cidadesPopulares.mockResolvedValueOnce([{ cityId: ny, cityName, countryName: 'Estados Unidos' }]);
+      const res = await request(app.getHttpServer()).get(`/v1/geography/cities/popular?idioma=${idioma}`);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(
+        expect.arrayContaining([expect.objectContaining({ cityId: ny, cityName })]),
+      );
+      expect(uc.cidadesPopulares).toHaveBeenLastCalledWith(idioma);
+    }
+  });
+
   it('a ficha da cidade devolve 404 em português quando ela não existe', async () => {
     uc.cidade.mockResolvedValueOnce({ cityName: 'Lisboa' });
     expect((await request(app.getHttpServer()).get('/v1/geography/cities/abc')).body).toEqual({ cityName: 'Lisboa' });
