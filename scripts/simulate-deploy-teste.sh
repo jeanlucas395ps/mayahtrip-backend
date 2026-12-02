@@ -4,6 +4,8 @@
 # órfão ecosystem.api-v2 (incidente), 2º deploy sem mudança de vhost (sem reload),
 # rotação das 5 releases e rollback.
 set -euo pipefail
+# KAN-104: simulação corre sem root; o helper usa DEPLOY_SUDO=0.
+export DEPLOY_SUDO=0
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=lib/api-release.sh
@@ -62,6 +64,8 @@ EOF
 cat >"$STUBS/sudo" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+# KAN-104: aceita -n do helper e executa o resto.
+[[ "${1:-}" == "-n" ]] && shift
 exec "$@"
 EOF
 

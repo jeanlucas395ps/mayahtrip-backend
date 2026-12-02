@@ -4,12 +4,12 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-SSH_HOST="${DEPLOY_SSH_HOST:-root@72.62.138.110}"
+SSH_HOST="${DEPLOY_SSH_HOST:-deploy@72.62.138.110}"
 API_DIR="${DEPLOY_API_DIR:-/var/www/mayahtrip}"
 PM2_NAME="${DEPLOY_PM2_NAME:-mayahtrip-api-v2}"
 CURRENT_LINK="$API_DIR/current"
 
-ssh_teste() { ssh -o StrictHostKeyChecking=accept-new "$SSH_HOST" "$@"; }
+ssh_teste() { ssh -o StrictHostKeyChecking=yes "$SSH_HOST" "$@"; }
 info() { printf '\n==> %s\n' "$*"; }
 
 info "Rollback API em $API_DIR"

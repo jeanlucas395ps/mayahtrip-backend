@@ -2,6 +2,16 @@
 # Funções partilhadas de publicação atómica / vhost / pm2 (KAN-133).
 # Destinado a ser sourced no remoto ou na simulação local.
 
+# KAN-104: operações de root passam por sudo allowlist (-n). Nas simulações
+# locais, DEPLOY_SUDO=0 executa o comando diretamente.
+api_release_sudo() {
+  if [[ "${DEPLOY_SUDO:-1}" == "0" ]]; then
+    "$@"
+  else
+    sudo -n "$@"
+  fi
+}
+
 api_release_swap_current() {
   local base="$1" rel="$2" keep="${3:-5}"
   local tmp="$base/current.tmp"
@@ -98,11 +108,7 @@ SSL
 
 api_release_copy_vhost() {
   local src="$1" dest="$2"
-  if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-    sudo cp "$src" "$dest"
-  else
-    cp "$src" "$dest"
-  fi
+  api_release_sudo cp "$src" "$dest"
 }
 
 # Aplica HTTP e SSL: um único configtest + um único reload se algum mudou.
@@ -117,7 +123,8 @@ api_release_apply_vhosts() {
   else
     if [[ -f "$http_dest" ]]; then
       bak_http="$(mktemp)"
-      cp -a "$http_dest" "$bak_http"
+      cp "$http_dest" "$bak_http"
+      chmod 644 "$bak_http"
     fi
     api_release_copy_vhost "$http_src" "$http_dest"
     echo "vhost preparado: $http_dest"
@@ -130,7 +137,8 @@ api_release_apply_vhosts() {
     else
       if [[ -f "$ssl_dest" ]]; then
         bak_ssl="$(mktemp)"
-        cp -a "$ssl_dest" "$bak_ssl"
+        cp "$ssl_dest" "$bak_ssl"
+        chmod 644 "$bak_ssl"
       fi
       api_release_copy_vhost "$ssl_src" "$ssl_dest"
       echo "vhost preparado: $ssl_dest"
@@ -145,10 +153,10 @@ api_release_apply_vhosts() {
   fi
 
   local cfg_ok=0
-  if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-    sudo apache2ctl configtest && cfg_ok=1 || cfg_ok=0
+  if api_release_sudo apache2ctl configtest; then
+    cfg_ok=1
   else
-    apache2ctl configtest && cfg_ok=1 || cfg_ok=0
+    cfg_ok=0
   fi
 
   if [[ "$cfg_ok" -ne 1 ]]; then
@@ -158,11 +166,7 @@ api_release_apply_vhosts() {
         api_release_copy_vhost "$bak_http" "$http_dest"
         rm -f "$bak_http"
       else
-        if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-          sudo rm -f "$http_dest"
-        else
-          rm -f "$http_dest"
-        fi
+        api_release_sudo rm -f "$http_dest"
       fi
     fi
     if [[ "$ssl_changed" -eq 1 && -n "$ssl_dest" ]]; then
@@ -170,11 +174,7 @@ api_release_apply_vhosts() {
         api_release_copy_vhost "$bak_ssl" "$ssl_dest"
         rm -f "$bak_ssl"
       else
-        if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-          sudo rm -f "$ssl_dest"
-        else
-          rm -f "$ssl_dest"
-        fi
+        api_release_sudo rm -f "$ssl_dest"
       fi
     fi
     return 1
@@ -183,11 +183,7 @@ api_release_apply_vhosts() {
   [[ -n "$bak_http" ]] && rm -f "$bak_http"
   [[ -n "$bak_ssl" ]] && rm -f "$bak_ssl"
 
-  if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-    sudo systemctl reload apache2
-  else
-    systemctl reload apache2
-  fi
+  api_release_sudo systemctl reload apache2
   echo "vhosts actualizados e Apache recarregado (1×)"
   echo "reload"
 }

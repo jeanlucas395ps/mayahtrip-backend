@@ -11,6 +11,9 @@ ENV_FILE="${ENV_FILE:-$BACKEND_DIR/.env}"
 OWNER="${GITHUB_OWNER:-jeanlucas395ps}"
 ENV_NAME="${GITHUB_ENVIRONMENT:-hml}"
 SSH_KEY_FILE="${DEPLOY_SSH_KEY_FILE:-$MONOREPO/Keys/github-actions-hml-deploy}"
+DEPLOY_USER="${DEPLOY_USER:-deploy}"
+DEPLOY_HOST="${DEPLOY_HOST:-72.62.138.110}"
+KNOWN_HOSTS_FILE="${DEPLOY_KNOWN_HOSTS_FILE:-$MONOREPO/Keys/known_hosts}"
 
 REPOS=(mayahtrip-backend mayahtrip-panel mayahtrip-web mayahtrip-app)
 
@@ -32,24 +35,29 @@ if [[ ! -f "$SSH_KEY_FILE" ]]; then
 fi
 PUB="${SSH_KEY_FILE}.pub"
 
-if ssh -o BatchMode=yes -o ConnectTimeout=10 root@72.62.138.110 'true' 2>/dev/null; then
+# KAN-104: deploy diário como utilizador dedicado, nunca root por omissão.
+if ssh -o BatchMode=yes -o ConnectTimeout=10 "$DEPLOY_USER@$DEPLOY_HOST" 'true' 2>/dev/null; then
   PUBLINE="$(cat "$PUB")"
-  ssh root@72.62.138.110 "umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys
+  ssh "$DEPLOY_USER@$DEPLOY_HOST" "umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys
     grep -qxF '$PUBLINE' ~/.ssh/authorized_keys || echo '$PUBLINE' >> ~/.ssh/authorized_keys
     echo authorized_keys_ok"
 else
-  echo "AVISO: adicione esta pubkey em root@72.62.138.110:~/.ssh/authorized_keys:"
+  echo "AVISO: adicione esta pubkey em $DEPLOY_USER@$DEPLOY_HOST:~/.ssh/authorized_keys:"
   cat "$PUB"
 fi
 
-KNOWN="$(ssh-keyscan -H 72.62.138.110 2>/dev/null || true)"
+# KAN-104: sem ssh-keyscan (TOFU). Usa known_hosts já verificado pelo operador.
+if [[ -f "$KNOWN_HOSTS_FILE" ]]; then
+  KNOWN="$(<"$KNOWN_HOSTS_FILE")"
+else
+  KNOWN="$(ssh-keygen -F "$DEPLOY_HOST" -f "$HOME/.ssh/known_hosts" 2>/dev/null || true)"
+fi
+[[ -n "$KNOWN" ]] || die "Sem known_hosts para $DEPLOY_HOST — crie $KNOWN_HOSTS_FILE (ssh-keyscan removido pela KAN-104)"
 
 for repo in "${REPOS[@]}"; do
   gh secret set DEPLOY_SSH_PRIVATE_KEY --env "$ENV_NAME" --repo "$OWNER/$repo" < "$SSH_KEY_FILE"
-  if [[ -n "$KNOWN" ]]; then
-    printf '%s\n' "$KNOWN" | gh secret set DEPLOY_SSH_KNOWN_HOSTS --env "$ENV_NAME" --repo "$OWNER/$repo"
-  fi
-  gh variable set DEPLOY_SSH_HOST --env "$ENV_NAME" --repo "$OWNER/$repo" --body "root@72.62.138.110" || true
+  printf '%s\n' "$KNOWN" | gh secret set DEPLOY_SSH_KNOWN_HOSTS --env "$ENV_NAME" --repo "$OWNER/$repo"
+  gh variable set DEPLOY_SSH_HOST --env "$ENV_NAME" --repo "$OWNER/$repo" --body "$DEPLOY_USER@$DEPLOY_HOST" || true
   echo "SSH → $repo/$ENV_NAME"
 done
 

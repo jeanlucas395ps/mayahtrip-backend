@@ -10,7 +10,10 @@ set -euo pipefail
 
 BACKEND_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-SSH_HOST="${DEPLOY_SSH_HOST:-root@72.62.138.110}"
+# KAN-104: deploy diário como utilizador dedicado; root só em bootstrap explícito.
+SSH_HOST="${DEPLOY_SSH_HOST:-deploy@72.62.138.110}"
+BOOTSTRAP_HOST="${DEPLOY_BOOTSTRAP_HOST:-}"
+SSH_OPTS=(-o StrictHostKeyChecking=yes)
 # Raiz HML existente: releases/<id> + current + .env partilhado.
 # O layout plano antigo em $API_DIR (src/dist/node_modules) NÃO é apagado.
 API_DIR="${DEPLOY_API_DIR:-/var/www/mayahtrip}"
@@ -23,8 +26,9 @@ VHOST_HTTP="/etc/apache2/sites-available/${API_DOMAIN}.conf"
 VHOST_SSL="/etc/apache2/sites-available/${API_DOMAIN}-le-ssl.conf"
 CURRENT_LINK="$API_DIR/current"
 
-ssh_teste() { ssh -o StrictHostKeyChecking=accept-new "$SSH_HOST" "$@"; }
-scp_teste() { scp -o StrictHostKeyChecking=accept-new "$@"; }
+ssh_teste() { ssh "${SSH_OPTS[@]}" "$SSH_HOST" "$@"; }
+scp_teste() { scp "${SSH_OPTS[@]}" "$@"; }
+rsync_teste() { rsync -e "ssh -o StrictHostKeyChecking=yes" "$@"; }
 info() { printf '\n==> %s\n' "$*"; }
 die() { printf 'ERRO: %s\n' "$*" >&2; exit 1; }
 
@@ -59,21 +63,20 @@ precisa_cmd date
 precisa_cmd systemctl
 # node/npm/pm2: o bootstrap (passo seguinte) instala se faltarem
 
-pai="$(dirname "$API_DIR")"
-if [[ ! -d "$pai" ]]; then
-  falhas+=("pasta pai inexistente: $pai")
-elif [[ ! -w "$pai" ]]; then
-  falhas+=("sem permissão de escrita em $pai")
-fi
-if [[ -d "$API_DIR" && ! -w "$API_DIR" ]]; then
-  falhas+=("sem permissão de escrita em $API_DIR")
+if [[ -e "$API_DIR" ]]; then
+  [[ -w "$API_DIR" ]] || falhas+=("sem permissão de escrita em $API_DIR")
+else
+  pai="$(dirname "$API_DIR")"
+  if [[ ! -d "$pai" ]]; then
+    falhas+=("pasta pai inexistente: $pai")
+  elif [[ ! -w "$pai" ]]; then
+    falhas+=("sem permissão de escrita em $pai")
+  fi
 fi
 
-if ! sudo -n true 2>/dev/null; then
-  falhas+=("sudo sem password/NOPASSWD indisponível (necessário para Apache)")
-fi
+# KAN-104: sudo por allowlist; `sudo -n true` não é permitido de propósito.
 if ! sudo -n apache2ctl -M >/dev/null 2>&1; then
-  falhas+=("sudo apache2ctl indisponível")
+  falhas+=("sudo apache2ctl indisponível (allowlist KAN-104)")
 fi
 
 if (( ${#falhas[@]} > 0 )); then
@@ -86,8 +89,12 @@ mkdir -p "$API_DIR/releases"
 printf 'Preflight OK (API_DIR=%s)\n' "$API_DIR"
 PREFLIGHT
 
-info "1/7 Bootstrap do servidor (Node 26, Postgres, Redis, Kafka, Apache mods)"
-ssh_teste 'bash -s' <<'BOOT'
+# KAN-104: bootstrap (apt/DB/Kafka/Apache) é uma ação root pontual.
+# O deploy diário NUNCA instala pacotes nem altera serviços base.
+if [[ "${DEPLOY_BOOTSTRAP:-0}" == "1" ]]; then
+  [[ -n "$BOOTSTRAP_HOST" ]] || { echo "ERRO: DEPLOY_BOOTSTRAP=1 exige DEPLOY_BOOTSTRAP_HOST (ex.: root@host)." >&2; exit 1; }
+  info "1/7 Bootstrap do servidor como root ($BOOTSTRAP_HOST)"
+  ssh "${SSH_OPTS[@]}" "$BOOTSTRAP_HOST" 'bash -s' <<'BOOT'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
@@ -167,13 +174,23 @@ else
 fi
 
 a2enmod proxy proxy_http headers rewrite >/dev/null
+
+# KAN-104: o PM2 passa a arrancar no boot como deploy (pm2-root fica desativado).
+if id deploy >/dev/null 2>&1; then
+  pm2 startup systemd -u deploy --hp /home/deploy >/dev/null 2>&1 || true
+  systemctl enable pm2-deploy >/dev/null 2>&1 || true
+fi
+
 echo "Bootstrap OK (vhosts aplicados mais tarde, só se mudarem)"
 BOOT
+else
+  info "1/7 Bootstrap ignorado (use DEPLOY_BOOTSTRAP=1 para ações root pontuais)"
+fi
 
 info "2/7 Publicando release atómica $RELEASE_DIR"
 # NUNCA rsync --delete no diretório vivo / current. Copia para pasta nova.
 ssh_teste "mkdir -p $(printf %q "$RELEASE_DIR")"
-rsync -az \
+rsync_teste -az \
   --exclude '.git' \
   --exclude 'node_modules' \
   --exclude 'dist' \
@@ -285,7 +302,7 @@ api_release_swap_current "\$API_DIR" "\$RELEASE_DIR" "\$KEEP_RELEASES"
 # Nome DEVE conter ".config." — senão o pm2 trata o ficheiro como script.
 ECO="\$API_DIR/ecosystem.api-v2.config.cjs"
 api_release_pm2_reload "\$PM2_NAME" "\$CURRENT_LINK" "\$ECO"
-pm2 startup systemd -u root --hp /root >/dev/null 2>&1 || true
+# KAN-104: o deploy normal não mexe no arranque do sistema (pm2-deploy já enabled).
 # Obrigatório: se a API não responder, aborta e indica rollback
 api_release_healthcheck_docs "\$API_PORT"
 api_release_pm2_assert_online "\$PM2_NAME"
@@ -331,8 +348,12 @@ REMOTE_VHOST
 info "6/7 Checagem Kafka no servidor"
 ssh_teste "bash -s" <<EOF
 set -euo pipefail
-ss -tlnp | grep -q ':9092' && echo 'kafka_port=ok' || echo 'kafka_port=missing'
-docker exec mayahtrip-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:9092 --list 2>/dev/null || true
+ss -tln | grep -q ':9092' && echo 'kafka_port=ok' || echo 'kafka_port=missing'
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  docker exec mayahtrip-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:9092 --list 2>/dev/null || true
+else
+  echo 'kafka_check=skipped (deploy sem acesso ao docker; verificação fica no bootstrap root)'
+fi
 grep -E '^KAFKA_' "$API_DIR/.env" || true
 EOF
 
