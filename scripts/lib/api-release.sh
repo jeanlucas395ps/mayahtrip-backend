@@ -354,14 +354,17 @@ if (!app || !app.pm2_env || app.pm2_env.status !== "online") {
 }
 
 # Healthcheck local após reload. Retenta ~30s. Em falha: mensagem de rollback e exit 1.
+# Aceita HTTP 200–499 (API viva, ex.: 401 em /v1/trips). 000 ou >=500 = falha.
+# Path: DEPLOY_HEALTH_PATH (default /v1/trips) — /docs só existe em development/test.
 api_release_healthcheck_docs() {
   local port="${1:-3000}"
-  local url="http://127.0.0.1:${port}/docs"
+  local path="${DEPLOY_HEALTH_PATH:-/v1/trips}"
+  local url="http://127.0.0.1:${port}${path}"
   local i code=000
   for i in $(seq 1 30); do
     code="$(curl -sS -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || echo 000)"
-    if [[ "$code" =~ ^[23][0-9][0-9]$ ]]; then
-      echo "healthcheck_docs=ok code=$code attempt=$i"
+    if [[ "$code" =~ ^[2-4][0-9][0-9]$ ]]; then
+      echo "healthcheck=ok code=$code path=$path attempt=$i"
       return 0
     fi
     sleep 1
