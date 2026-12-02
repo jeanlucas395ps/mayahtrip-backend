@@ -2,6 +2,11 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter } from 'node:events';
 import { DataSource } from 'typeorm';
 import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
+import {
+  DestinoViagem,
+  normalizarRitmo,
+  redistribuirParadasSugeridas,
+} from '../domain/distribuicao-roteiro';
 
 export type EventoGeracao =
   | { type: 'titles'; jobId: string; stops: { id: string; title: string; dayNumber: number }[] }
@@ -107,9 +112,12 @@ export class GeracaoProgressivaService {
         const lugar = await this.enriquecerTitulo(viagemId, parada.title ?? '');
         await this.dados.query(
           `UPDATE itinerary.itinerary_stops
-           SET place_id = COALESCE($2, place_id), enrichment_status = 'ready'
+           SET place_id = COALESCE($2, place_id),
+               enrichment_status = 'ready',
+               start_time = COALESCE(start_time, $3::time),
+               duration_minutes = COALESCE(duration_minutes, 90)
            WHERE id = $1`,
-          [parada.id, lugar],
+          [parada.id, lugar, '09:00'],
         );
         this.emitir(jobId, {
           type: 'stop_ready',
@@ -195,12 +203,25 @@ export class GeracaoProgressivaService {
     }
   }
 
-  private async sugerirTitulosComOpenAi(viagemId: string): Promise<{ dayNumber: number; title: string }[]> {
+  private async sugerirTitulosComOpenAi(
+    viagemId: string,
+  ): Promise<{ dayNumber: number; title: string; cityName?: string | null }[]> {
     const key = (process.env.OPENAI_API_KEY ?? '').trim();
     if (!key) return [];
-    const viagens = await this.dados.query<{ title: string; destinos: string }[]>(
+    const viagens = await this.dados.query<{ title: string; destinos: string; dias: string; pace: string | null }[]>(
       `SELECT t.title,
-              COALESCE(string_agg(COALESCE(c.name, d.custom_name), ', ' ORDER BY d.sort_order), '') AS destinos
+              COALESCE(string_agg(COALESCE(c.name, d.custom_name), ', ' ORDER BY d.sort_order), '') AS destinos,
+              COALESCE(
+                CASE WHEN t.start_date IS NOT NULL THEN (t.end_date - t.start_date + 1) ELSE t.duration_days END,
+                1
+              )::text AS dias,
+              (
+                SELECT j.input_data->>'pace'
+                FROM itinerary.itinerary_generation_jobs j
+                WHERE j.trip_id = t.id
+                ORDER BY j.created_at DESC
+                LIMIT 1
+              ) AS pace
        FROM travel.trips t
        LEFT JOIN travel.trip_destinations d ON d.trip_id = t.id
        LEFT JOIN geography.cities c ON c.id = d.city_id
@@ -209,6 +230,9 @@ export class GeracaoProgressivaService {
       [viagemId],
     );
     if (!viagens[0]) return [];
+    const dias = Math.max(1, Number(viagens[0].dias) || 1);
+    const ritmo = normalizarRitmo(viagens[0].pace);
+    const teto = ritmo === 'tranquilo' ? 3 : 6;
     try {
       const res = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
@@ -216,16 +240,18 @@ export class GeracaoProgressivaService {
         body: JSON.stringify({
           model: process.env.MAYA_ITINERARY_MODEL || 'gpt-4o-mini',
           temperature: 0.4,
-          max_tokens: 1200,
+          max_tokens: 1600,
           messages: [
             {
               role: 'system',
               content:
-                'Você monta roteiros de viagem. Responda só JSON: {"stops":[{"dayNumber":1,"title":"Nome do lugar"}]}. Máx 12 paradas. Títulos curtos de POIs reais.',
+                'Você monta roteiros de viagem. Responda só JSON: {"stops":[{"dayNumber":1,"title":"Nome do lugar","cityName":"Cidade"}]}. ' +
+                `Distribua pelos ${dias} dias (cada dia 1..${dias} com paradas). Ritmo ${ritmo}: no máximo ${teto} paradas por dia. ` +
+                'Não misture cidades diferentes no mesmo dia. Títulos curtos de POIs reais.',
             },
             {
               role: 'user',
-              content: `Viagem "${viagens[0].title}" em ${viagens[0].destinos || 'destino'}. Sugira paradas.`,
+              content: `Viagem "${viagens[0].title}" em ${viagens[0].destinos || 'destino'} (${dias} dias). Sugira paradas.`,
             },
           ],
         }),
@@ -236,30 +262,82 @@ export class GeracaoProgressivaService {
       const texto = json.choices?.[0]?.message?.content ?? '';
       const match = texto.match(/\{[\s\S]*\}/);
       if (!match) return [];
-      const parsed = JSON.parse(match[0]) as { stops?: { dayNumber?: number; title?: string }[] };
+      const parsed = JSON.parse(match[0]) as {
+        stops?: { dayNumber?: number; title?: string; cityName?: string }[];
+      };
       return (parsed.stops ?? [])
-        .filter((s) => s.title && Number(s.dayNumber) >= 1)
-        .slice(0, 12)
-        .map((s) => ({ dayNumber: Number(s.dayNumber), title: String(s.title).slice(0, 120) }));
+        .filter((s) => !!s.title)
+        .slice(0, dias * teto)
+        .map((s) => ({
+          dayNumber: Number(s.dayNumber) || 1,
+          title: String(s.title).slice(0, 120),
+          cityName: s.cityName ? String(s.cityName).slice(0, 80) : null,
+        }));
     } catch {
       return [];
     }
   }
 
-  private async inserirSkeletons(itineraryId: string, stops: { dayNumber: number; title: string }[]): Promise<void> {
+  private async inserirSkeletons(
+    itineraryId: string,
+    stops: { dayNumber: number; title: string; cityName?: string | null }[],
+  ): Promise<void> {
     const dias = await this.dados.query<{ id: string; day_number: number }[]>(
       `SELECT id, day_number FROM itinerary.itinerary_days WHERE itinerary_id = $1 ORDER BY day_number`,
       [itineraryId],
     );
+    if (dias.length === 0) return;
+
+    const meta = await this.dados.query<{ pace: string | null; trip_id: string }[]>(
+      `SELECT i.trip_id::text AS trip_id,
+              (
+                SELECT j.input_data->>'pace'
+                FROM itinerary.itinerary_generation_jobs j
+                WHERE j.trip_id = i.trip_id
+                ORDER BY j.created_at DESC
+                LIMIT 1
+              ) AS pace
+       FROM itinerary.trip_itineraries i
+       WHERE i.id = $1`,
+      [itineraryId],
+    );
+    const tripId = meta[0]?.trip_id;
+    const ritmo = normalizarRitmo(meta[0]?.pace);
+    let destinos: DestinoViagem[] = [];
+    if (tripId) {
+      const linhas = await this.dados.query<{ id: string; city_id: string | null; city_name: string | null }[]>(
+        `SELECT d.id, d.city_id, c.name AS city_name
+         FROM travel.trip_destinations d
+         LEFT JOIN geography.cities c ON c.id = d.city_id
+         WHERE d.trip_id = $1
+         ORDER BY d.sort_order, d.id`,
+        [tripId],
+      );
+      destinos = linhas.map((d) => ({ id: d.id, cityId: d.city_id, cityName: d.city_name }));
+    }
+
+    const plano = redistribuirParadasSugeridas({
+      dias: dias.length,
+      ritmo,
+      destinos,
+      stops,
+    });
     const porDia = new Map(dias.map((d) => [Number(d.day_number), d.id]));
-    let ordem = 0;
-    for (const stop of stops) {
-      const dayId = porDia.get(stop.dayNumber) ?? dias[0]?.id;
+
+    for (const stop of plano) {
+      const dayId = porDia.get(stop.dayNumber);
       if (!dayId) continue;
+      if (stop.destinationId) {
+        await this.dados.query(`UPDATE itinerary.itinerary_days SET trip_destination_id = COALESCE(trip_destination_id, $2) WHERE id = $1`, [
+          dayId,
+          stop.destinationId,
+        ]);
+      }
       await this.dados.query(
-        `INSERT INTO itinerary.itinerary_stops (itinerary_day_id, title, sort_order, enrichment_status)
-         VALUES ($1, $2, $3, 'skeleton')`,
-        [dayId, stop.title, ordem++],
+        `INSERT INTO itinerary.itinerary_stops
+           (itinerary_day_id, title, sort_order, start_time, duration_minutes, enrichment_status)
+         VALUES ($1, $2, $3, $4::time, $5, 'skeleton')`,
+        [dayId, stop.title, stop.sortOrder, stop.startTime, stop.durationMinutes],
       );
     }
   }

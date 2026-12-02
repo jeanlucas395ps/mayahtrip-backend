@@ -3,6 +3,11 @@ import { DataSource } from 'typeorm';
 import { visaoDe } from '../../../viagem/domain/visao';
 import { Papel } from '../../../viagem/domain/ports/viagem.port';
 import {
+  CandidatoParada,
+  normalizarRitmo,
+  planejarParadasDoCatalogo,
+} from '../../domain/distribuicao-roteiro';
+import {
   DeslocamentoLido,
   DeslocamentoNovo,
   DiaLido,
@@ -192,7 +197,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
   async gerar(userId: string, viagemId: string, pedido: PedidoDeGeracao, chave?: string | null): Promise<GeracaoLida | FalhaRoteiro> {
     const edicao = await this.podeEditar(viagemId, userId);
     if (edicao !== 'ok') return edicao;
-    const progressivo = !!(process.env.OPENAI_API_KEY ?? '').trim();
+    const temOpenAi = !!(process.env.OPENAI_API_KEY ?? '').trim();
     try {
       return await this.dados.transaction(async (tx) => {
         if (chave) {
@@ -211,21 +216,11 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
         if (viagens.length === 0) return 'ausente';
         if (Number(viagens[0].dias) > 14) return 'longa';
         const entrada = { interests: pedido.interests ?? [], pace: pedido.pace ?? null };
-        const statusJob = progressivo ? 'processing' : 'completed';
-        const jobs = await tx.query<{ id: string }[]>(
-          `INSERT INTO itinerary.itinerary_generation_jobs (trip_id, requested_by_user_id, status, input_data, started_at, finished_at)
-           VALUES ($1, $2, $4::itinerary.generation_status, $3::jsonb, clock_timestamp(),
-                   CASE WHEN $4 = 'completed' THEN clock_timestamp() ELSE NULL END)
-           RETURNING id`,
-          [viagemId, userId, JSON.stringify(entrada), statusJob],
-        );
         const roteiroId = await garantirDias(tx, viagemId, userId, Number(viagens[0].dias), viagens[0].start_date);
-        let preenchimento: { filledBy: 'catalog' | 'none' | 'openai'; stops: number } = {
-          filledBy: 'none',
-          stops: 0,
-        };
-        if (!progressivo) {
-          preenchimento = await preencherParadasDoCatalogo(tx, viagemId, roteiroId, entrada.interests);
+        // Catálogo primeiro (ADR 0023): ritmo + 1 cidade/dia. OpenAI só se catálogo vazio.
+        let preenchimento: { filledBy: 'catalog' | 'none' | 'openai'; stops: number } =
+          await preencherParadasDoCatalogo(tx, viagemId, roteiroId, entrada.interests, entrada.pace);
+        if (preenchimento.stops > 0) {
           await tx.query(
             `UPDATE itinerary.itinerary_stops s
              SET enrichment_status = 'ready'
@@ -233,9 +228,17 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
              WHERE d.id = s.itinerary_day_id AND d.itinerary_id = $1`,
             [roteiroId],
           );
-        } else {
-          preenchimento = { filledBy: 'openai', stops: 0 };
         }
+        const precisaOpenAi = temOpenAi && preenchimento.stops === 0;
+        if (precisaOpenAi) preenchimento = { filledBy: 'openai', stops: 0 };
+        const statusJob = precisaOpenAi ? 'processing' : 'completed';
+        const jobs = await tx.query<{ id: string }[]>(
+          `INSERT INTO itinerary.itinerary_generation_jobs (trip_id, requested_by_user_id, status, input_data, started_at, finished_at)
+           VALUES ($1, $2, $4::itinerary.generation_status, $3::jsonb, clock_timestamp(),
+                   CASE WHEN $4 = 'completed' THEN clock_timestamp() ELSE NULL END)
+           RETURNING id`,
+          [viagemId, userId, JSON.stringify(entrada), statusJob],
+        );
         await tx.query(
           `INSERT INTO itinerary.itinerary_generation_results (job_id, itinerary_id, result_data)
            VALUES ($1, $2, $3::jsonb)`,
@@ -248,7 +251,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
         );
         const resposta: GeracaoLida = {
           jobId: jobs[0].id,
-          status: progressivo ? 'running' : 'completed',
+          status: precisaOpenAi ? 'running' : 'completed',
           itineraryId: roteiroId,
         };
         if (chave) {
@@ -366,12 +369,13 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
   }
 }
 
-/** Preenche dias vazios com lugares do catálogo da cidade destino (até 4/dia). */
+/** Preenche dias vazios com lugares do catálogo, distribuídos por ritmo e cidade (KAN-153). */
 async function preencherParadasDoCatalogo(
   tx: { query: DataSource['query'] },
   viagemId: string,
   roteiroId: string,
   interests: string[],
+  pace?: string | null,
 ): Promise<{ filledBy: 'catalog' | 'none'; stops: number }> {
   const dias = await tx.query<{ id: string; day_number: number }[]>(
     `SELECT id, day_number FROM itinerary.itinerary_days WHERE itinerary_id = $1 ORDER BY day_number, sort_order, id`,
@@ -389,29 +393,33 @@ async function preencherParadasDoCatalogo(
     return { filledBy: 'none', stops: 0 };
   }
 
-  const horarios = ['09:00', '12:30', '15:30', '18:00'];
-  const porDia = Math.min(4, Math.max(2, interests.length > 0 ? 3 : 3));
-  let total = 0;
-  const usados = new Set<string>();
+  const existentes = await tx.query<{ total: string }[]>(
+    `SELECT count(*)::text AS total
+     FROM itinerary.itinerary_stops s
+     JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
+     WHERE d.itinerary_id = $1`,
+    [roteiroId],
+  );
+  if (Number(existentes[0]?.total ?? 0) > 0) {
+    return { filledBy: 'none', stops: 0 };
+  }
 
-  for (let i = 0; i < dias.length; i += 1) {
-    const dia = dias[i];
-    const destino = destinos[Math.min(i, destinos.length - 1)] ?? destinos[0];
-    if (!destino.city_id) continue;
+  const ritmo = normalizarRitmo(pace);
+  const destinosDominio = destinos.map((d) => ({
+    id: d.id,
+    cityId: d.city_id,
+    cityName: d.city_name,
+  }));
+  const cityIds = [...new Set(destinos.map((d) => d.city_id).filter((id): id is string => !!id))];
+  const candidatosPorCidade = new Map<string, CandidatoParada[]>();
 
-    const existentes = await tx.query<{ total: string }[]>(
-      `SELECT count(*)::text AS total FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1`,
-      [dia.id],
-    );
-    if (Number(existentes[0]?.total ?? 0) > 0) continue;
-
-    await tx.query(`UPDATE itinerary.itinerary_days SET trip_destination_id = $2 WHERE id = $1`, [
-      dia.id,
-      destino.id,
-    ]);
-
-    const candidatos = await tx.query<{ id: string; name: string }[]>(
-      `SELECT p.id, p.name
+  for (const cityId of cityIds) {
+    const candidatos = await tx.query<{ id: string; name: string; neighborhood: string | null }[]>(
+      `SELECT p.id, p.name, (
+         SELECT a.neighborhood FROM catalog.place_addresses a
+         WHERE a.place_id = p.id AND a.neighborhood IS NOT NULL
+         ORDER BY a.id LIMIT 1
+       ) AS neighborhood
        FROM catalog.places p
        WHERE p.city_id = $1 AND p.status = 'active'
        ORDER BY
@@ -419,28 +427,51 @@ async function preencherParadasDoCatalogo(
            SELECT '%' || lower(x) || '%' FROM unnest($2::text[]) AS x
          ) THEN 0 ELSE 1 END,
          p.name
-       LIMIT 40`,
-      [destino.city_id, interests],
+       LIMIT 80`,
+      [cityId, interests],
     );
-
-    let ordem = 0;
-    for (const lugar of candidatos) {
-      if (usados.has(lugar.id)) continue;
-      usados.add(lugar.id);
-      const hora = horarios[Math.min(ordem, horarios.length - 1)];
-      await tx.query(
-        `INSERT INTO itinerary.itinerary_stops
-           (itinerary_day_id, place_id, title, sort_order, start_time, duration_minutes)
-         VALUES ($1, $2, $3, $4, $5::time, 90)`,
-        [dia.id, lugar.id, lugar.name, ordem, hora],
-      );
-      ordem += 1;
-      total += 1;
-      if (ordem >= porDia) break;
-    }
+    candidatosPorCidade.set(
+      cityId,
+      candidatos.map((c) => ({
+        placeId: c.id,
+        title: c.name,
+        cityId,
+        neighborhood: c.neighborhood,
+      })),
+    );
   }
 
-  return { filledBy: total > 0 ? 'catalog' : 'none', stops: total };
+  const plano = planejarParadasDoCatalogo({
+    dias: dias.length,
+    ritmo,
+    destinos: destinosDominio,
+    candidatosPorCidade,
+  });
+  if (plano.length === 0) return { filledBy: 'none', stops: 0 };
+
+  const diaPorNumero = new Map(dias.map((d) => [Number(d.day_number), d.id]));
+  const destinoPorDia = new Map<number, string | null>();
+  for (const parada of plano) {
+    if (!destinoPorDia.has(parada.dayNumber)) destinoPorDia.set(parada.dayNumber, parada.destinationId);
+  }
+  for (const [dayNumber, destinationId] of destinoPorDia) {
+    const dayId = diaPorNumero.get(dayNumber);
+    if (!dayId || !destinationId) continue;
+    await tx.query(`UPDATE itinerary.itinerary_days SET trip_destination_id = $2 WHERE id = $1`, [dayId, destinationId]);
+  }
+
+  for (const parada of plano) {
+    const dayId = diaPorNumero.get(parada.dayNumber);
+    if (!dayId) continue;
+    await tx.query(
+      `INSERT INTO itinerary.itinerary_stops
+         (itinerary_day_id, place_id, title, sort_order, start_time, duration_minutes, enrichment_status)
+       VALUES ($1, $2, $3, $4, $5::time, $6, 'ready')`,
+      [dayId, parada.placeId, parada.title, parada.sortOrder, parada.startTime, parada.durationMinutes],
+    );
+  }
+
+  return { filledBy: 'catalog', stops: plano.length };
 }
 
 async function garantirDias(

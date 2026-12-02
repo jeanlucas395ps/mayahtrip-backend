@@ -114,8 +114,10 @@ describe('GeracaoProgressivaService', () => {
       let paradasLidas = 0;
       sql(
         [PARADAS, () => (paradasLidas++ === 0 ? [] : [base()])],
-        ['FROM travel.trips t\n       LEFT JOIN', [{ title: 'Lisboa', destinos: '' }]],
+        ['FROM travel.trips t', [{ title: 'Lisboa', destinos: 'Lisboa', dias: '2', pace: 'equilibrado' }]],
         ['FROM itinerary.itinerary_days WHERE', [{ id: 'd1', day_number: 1 }, { id: 'd2', day_number: '2' }]],
+        ['FROM itinerary.trip_itineraries', [{ trip_id: 'v', pace: 'equilibrado' }]],
+        ['FROM travel.trip_destinations', [{ id: 'dest-1', city_id: 'c1', city_name: 'Lisboa' }]],
       );
       fetchMock.mockResolvedValue({
         ok: true,
@@ -125,8 +127,16 @@ describe('GeracaoProgressivaService', () => {
       });
       const s = servico();
       await s.rodar('j', 'v', 'it');
-      const inserts = query.mock.calls.filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'));
-      expect(inserts.map((c) => c[1])).toEqual([['d2', 'Torre', 0], ['d1', 'Sem dia', 1]]);
+      const inserts = query.mock.calls
+        .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
+        .map((c) => c[1] as unknown[]);
+      // Redistribui dayNumber inválidos pelos 2 dias; sempre grava sortOrder + horário + duração (KAN-153).
+      expect(inserts).toHaveLength(3);
+      expect(inserts).toContainEqual(['d2', 'Torre', 0, '09:00', 90]);
+      const noDia1 = inserts.filter((p) => p[0] === 'd1');
+      expect(noDia1).toHaveLength(2);
+      expect(noDia1.map((p) => p[1]).sort()).toEqual(['Inválido', 'Sem dia']);
+      expect(noDia1.every((p) => typeof p[2] === 'number' && /^\d{2}:\d{2}$/.test(String(p[3])) && p[4] === 90)).toBe(true);
     });
 
     it('ignora respostas ruins da OpenAI', async () => {
