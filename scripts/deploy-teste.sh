@@ -279,12 +279,14 @@ npx tsx scripts/run-migrations.ts
 
 api_release_swap_current "\$API_DIR" "\$RELEASE_DIR" "\$KEEP_RELEASES"
 
-# Ecosystem persistente junto da raiz (cwd aponta para current)
-ECO="\$API_DIR/ecosystem.api-v2.cjs"
+# Ecosystem persistente junto da raiz (cwd aponta para current).
+# Nome DEVE conter ".config." — senão o pm2 trata o ficheiro como script.
+ECO="\$API_DIR/ecosystem.api-v2.config.cjs"
 api_release_pm2_reload "\$PM2_NAME" "\$CURRENT_LINK" "\$ECO"
 pm2 startup systemd -u root --hp /root >/dev/null 2>&1 || true
 # Obrigatório: se a API não responder, aborta e indica rollback
 api_release_healthcheck_docs "\$API_PORT"
+api_release_pm2_assert_online "\$PM2_NAME"
 curl -sS -o /dev/null -w "local_metrics=%{http_code}\n" "http://127.0.0.1:\$API_PORT/metrics" || true
 pm2 status "\$PM2_NAME"
 REMOTE_BUILD
