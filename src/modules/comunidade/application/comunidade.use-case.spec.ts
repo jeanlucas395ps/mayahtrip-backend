@@ -6,7 +6,7 @@ const foto = (extra: Record<string, unknown> = {}) => ({ bytes: Buffer.from('x')
 
 describe('ComunidadeUseCase', () => {
   const repo = {
-    feed: vi.fn(), criar: vi.fn(), anexar: vi.fn(), salvar: vi.fn(), curtir: vi.fn(), nomeDe: vi.fn(), comentarios: vi.fn(),
+    feed: vi.fn(), criar: vi.fn(), anexar: vi.fn(), salvar: vi.fn(), curtir: vi.fn(), registrarView: vi.fn(), nomeDe: vi.fn(), comentarios: vi.fn(),
     comentar: vi.fn(), autorDoComentario: vi.fn(), autorDaPublicacao: vi.fn(), apagarComentario: vi.fn(), curtirComentario: vi.fn(),
     seguir: vi.fn(), deixarDeSeguir: vi.fn(), responderPedido: vi.fn(), bloquear: vi.fn(), silenciar: vi.fn(), avaliar: vi.fn(),
     categorias: vi.fn(), denunciar: vi.fn(),
@@ -97,6 +97,29 @@ describe('ComunidadeUseCase', () => {
     repo.curtir.mockResolvedValue('ausente');
     expect(await uc.curtir('u', 'p', true)).toBe('ausente');
     expect(avisos.publicar).not.toHaveBeenCalled();
+  });
+
+  describe('KAN-147 registrarView', () => {
+    const device = '550e8400-e29b-41d4-a716-446655440000';
+
+    it('sem token e sem X-Device-Id válido devolve viewer', async () => {
+      expect(await uc.registrarView(null, 'p', null)).toBe('viewer');
+      expect(await uc.registrarView(null, 'p', 'nao-uuid')).toBe('viewer');
+      expect(repo.registrarView).not.toHaveBeenCalled();
+    });
+
+    it('com userId usa chave u:; com device usa d:', async () => {
+      repo.registrarView.mockResolvedValue({ publicacao: { id: 'p', viewCount: 1 }, counted: true });
+      await uc.registrarView('user-1', 'p', null);
+      expect(repo.registrarView).toHaveBeenCalledWith('user-1', 'p', 'u:user-1');
+      await uc.registrarView(null, 'p', device);
+      expect(repo.registrarView).toHaveBeenLastCalledWith(null, 'p', `d:${device}`);
+    });
+
+    it('propaga ausente do repositório', async () => {
+      repo.registrarView.mockResolvedValue('ausente');
+      expect(await uc.registrarView('u', 'missing', null)).toBe('ausente');
+    });
   });
 
   it('comentar avisa o autor da publicação ou do comentário-pai', async () => {

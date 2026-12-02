@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { escolherJanelaEmAlta, viewDentroDe24h } from '../../domain/em-alta';
 import {
   AbaDoFeed,
   AvaliacaoNova,
@@ -7,10 +8,13 @@ import {
   ComunidadeRepositorio,
   DenunciaNova,
   FalhaComunidade,
+  FeedEmAltaResposta,
   FeedPaginacao,
+  FeedResposta,
   MidiaNova,
   PublicacaoLida,
   PublicacaoNova,
+  ViewRegistrada,
 } from '../../domain/comunidade.port';
 
 const VISIVEL = `
@@ -47,27 +51,39 @@ const VISIVEL_PUBLICO = `
 `;
 
 /**
- * Score «Em alta» (D-3 / Jean 02/12): max(likes_7d, comments_7d, views_7d).
- * Views ainda não existem no schema → 0.
+ * Score «Em alta» (KAN-147 / D-2): likes_7d + comments_7d + views_7d (soma simples).
+ * `inicio`/`fim` em timestamptz; fim exclusivo na janela anterior.
  */
-const SCORE_EM_ALTA = `
-  GREATEST(
+function scoreEmAltaSql(inicio: string, fim?: string): string {
+  const ate = fim ? `AND c.created_at < ${fim}` : '';
+  const ateV = fim ? `AND v.created_at < ${fim}` : '';
+  return `(
     (SELECT count(*)::float FROM community.post_likes c
-      WHERE c.post_id = p.id AND c.created_at >= now() - INTERVAL '7 days'),
+      WHERE c.post_id = p.id AND c.created_at >= ${inicio} ${ate})
+    +
     (SELECT count(*)::float FROM community.comments c
       WHERE c.post_id = p.id
         AND c.parent_comment_id IS NULL
         AND c.deleted_at IS NULL
-        AND c.created_at >= now() - INTERVAL '7 days'),
-    0::float
-  )
-`;
+        AND c.created_at >= ${inicio} ${ate})
+    +
+    (SELECT count(*)::float FROM community.post_views v
+      WHERE v.post_id = p.id AND v.created_at >= ${inicio} ${ateV})
+  )`;
+}
+
+/** Janelas em timestamptz (relógio do servidor; ambiente api-v2 em UTC). */
+const INICIO_ATUAL = `now() - INTERVAL '7 days'`;
+const INICIO_ANTERIOR = `now() - INTERVAL '14 days'`;
+const FIM_ANTERIOR = `now() - INTERVAL '7 days'`;
+const SCORE_ATUAL = scoreEmAltaSql(INICIO_ATUAL);
+const SCORE_ANTERIOR = scoreEmAltaSql(INICIO_ANTERIOR, FIM_ANTERIOR);
 
 @Injectable()
 export class ComunidadePgRepositorio implements ComunidadeRepositorio {
   constructor(@Inject(DataSource) private readonly dados: DataSource) {}
 
-  feed(userId: string | null, aba: AbaDoFeed, paginacao: FeedPaginacao = { page: 1, pageSize: 30 }): Promise<PublicacaoLida[]> {
+  async feed(userId: string | null, aba: AbaDoFeed, paginacao: FeedPaginacao = { page: 1, pageSize: 30 }): Promise<FeedResposta> {
     const { page, pageSize } = paginacao;
     const offset = (page - 1) * pageSize;
 
@@ -95,22 +111,50 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
     return this.listar(`WHERE ${VISIVEL} ${extra} ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`, [userId, pageSize, offset]);
   }
 
-  /** Ranking público semanal: max(likes, comentários, views) nos últimos 7 dias; desempate por data. */
-  private feedEmAlta(userId: string | null, limit: number, offset: number): Promise<PublicacaoLida[]> {
+  /**
+   * Ranking semanal KAN-147: soma likes+comentários+views; score > 0; desempate por data.
+   * Fallback: se a janela actual (7d UTC) estiver vazia, usa os 7 dias anteriores.
+   * Convidado = plataforma (VISIVEL_PUBLICO); logado mantém VISIVEL (sem alterar «perto de mim»).
+   */
+  private async feedEmAlta(userId: string | null, limit: number, offset: number): Promise<FeedEmAltaResposta> {
+    const atualTem = await this.temElegiveisEmAlta(userId, SCORE_ATUAL);
+    const janela = escolherJanelaEmAlta(atualTem);
+    const score = janela === 'atual' ? SCORE_ATUAL : SCORE_ANTERIOR;
+    const items =
+      userId === null
+        ? await this.listarPublico(
+            `WHERE ${VISIVEL_PUBLICO} AND ${score} > 0
+             ORDER BY ${score} DESC, p.updated_at DESC, p.created_at DESC
+             LIMIT $1 OFFSET $2`,
+            [limit, offset],
+          )
+        : await this.listar(
+            `WHERE ${VISIVEL} AND ${score} > 0
+             ORDER BY ${score} DESC, p.updated_at DESC, p.created_at DESC
+             LIMIT $2 OFFSET $3`,
+            [userId, limit, offset],
+          );
+    return { items, janela: items.length === 0 && !atualTem ? 'anterior' : janela };
+  }
+
+  private async temElegiveisEmAlta(userId: string | null, score: string): Promise<boolean> {
     if (userId === null) {
-      return this.listarPublico(
-        `WHERE ${VISIVEL_PUBLICO}
-         ORDER BY ${SCORE_EM_ALTA} DESC, p.updated_at DESC, p.created_at DESC
-         LIMIT $1 OFFSET $2`,
-        [limit, offset],
+      const linhas = await this.dados.query<{ ok: number }[]>(
+        `SELECT 1 AS ok FROM community.posts p
+         JOIN identity.user_profiles perfil ON perfil.user_id = p.user_id
+         WHERE ${VISIVEL_PUBLICO} AND ${score} > 0
+         LIMIT 1`,
       );
+      return linhas.length > 0;
     }
-    return this.listar(
-      `WHERE ${VISIVEL}
-       ORDER BY ${SCORE_EM_ALTA} DESC, p.updated_at DESC, p.created_at DESC
-       LIMIT $2 OFFSET $3`,
-      [userId, limit, offset],
+    const linhas = await this.dados.query<{ ok: number }[]>(
+      `SELECT 1 AS ok FROM community.posts p
+       JOIN identity.user_profiles perfil ON perfil.user_id = p.user_id
+       WHERE ${VISIVEL} AND ${score} > 0
+       LIMIT 1`,
+      [userId],
     );
+    return linhas.length > 0;
   }
 
   /**
@@ -277,6 +321,31 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
     }
     const lista = await this.listar(`WHERE p.id = $2 AND ${VISIVEL}`, [userId, postId]);
     return lista[0];
+  }
+
+  async registrarView(userId: string | null, postId: string, viewerKey: string): Promise<ViewRegistrada | FalhaComunidade> {
+    const visivel = userId ? await this.ve(userId, postId) : await this.vePublico(postId);
+    if (!visivel) return 'ausente';
+
+    const recentes = await this.dados.query<{ created_at: Date }[]>(
+      `SELECT created_at FROM community.post_views
+       WHERE post_id = $1 AND viewer_key = $2
+       ORDER BY created_at DESC LIMIT 1`,
+      [postId, viewerKey],
+    );
+    const ultima = recentes[0]?.created_at ?? null;
+    let counted = false;
+    if (!viewDentroDe24h(ultima)) {
+      await this.dados.query(`INSERT INTO community.post_views (post_id, viewer_key) VALUES ($1, $2)`, [postId, viewerKey]);
+      counted = true;
+    }
+
+    const lista = userId
+      ? await this.listar(`WHERE p.id = $2 AND ${VISIVEL}`, [userId, postId])
+      : await this.listarPublico(`WHERE p.id = $1 AND ${VISIVEL_PUBLICO}`, [postId]);
+    const publicacao = lista[0];
+    if (!publicacao) return 'ausente';
+    return { publicacao, counted };
   }
 
   async comentarios(userId: string, postId: string): Promise<ComentarioLido[] | FalhaComunidade> {
@@ -529,12 +598,14 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
       saved: boolean;
       likes: string;
       comments: string;
+      views: string;
     }[]>(
       `SELECT p.id, p.user_id, perfil.username, perfil.display_name, p.content, p.visibility::text AS visibility, p.origin::text AS origin,
               EXISTS (SELECT 1 FROM community.post_likes curtida WHERE curtida.post_id = p.id AND curtida.user_id = $1) AS liked,
               EXISTS (SELECT 1 FROM community.saved_posts salvo WHERE salvo.post_id = p.id AND salvo.user_id = $1) AS saved,
               (SELECT count(*) FROM community.post_likes curtida WHERE curtida.post_id = p.id)::text AS likes,
-              (SELECT count(*) FROM community.comments comentario WHERE comentario.post_id = p.id AND comentario.parent_comment_id IS NULL AND comentario.deleted_at IS NULL)::text AS comments
+              (SELECT count(*) FROM community.comments comentario WHERE comentario.post_id = p.id AND comentario.parent_comment_id IS NULL AND comentario.deleted_at IS NULL)::text AS comments,
+              (SELECT count(*) FROM community.post_views visualizacao WHERE visualizacao.post_id = p.id)::text AS views
        FROM community.posts p
        JOIN identity.user_profiles perfil ON perfil.user_id = p.user_id
        ${where}`,
@@ -557,12 +628,14 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
       saved: boolean;
       likes: string;
       comments: string;
+      views: string;
     }[]>(
       `SELECT p.id, p.user_id, perfil.username, perfil.display_name, p.content, p.visibility::text AS visibility, p.origin::text AS origin,
               false AS liked,
               false AS saved,
               (SELECT count(*) FROM community.post_likes curtida WHERE curtida.post_id = p.id)::text AS likes,
-              (SELECT count(*) FROM community.comments comentario WHERE comentario.post_id = p.id AND comentario.parent_comment_id IS NULL AND comentario.deleted_at IS NULL)::text AS comments
+              (SELECT count(*) FROM community.comments comentario WHERE comentario.post_id = p.id AND comentario.parent_comment_id IS NULL AND comentario.deleted_at IS NULL)::text AS comments,
+              (SELECT count(*) FROM community.post_views visualizacao WHERE visualizacao.post_id = p.id)::text AS views
        FROM community.posts p
        JOIN identity.user_profiles perfil ON perfil.user_id = p.user_id
        ${where}`,
@@ -584,6 +657,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
       saved: boolean;
       likes: string;
       comments: string;
+      views: string;
     }[],
   ): Promise<PublicacaoLida[]> {
     if (linhas.length === 0) return [];
@@ -619,6 +693,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
       saved: linha.saved,
       likeCount: Number(linha.likes),
       commentCount: Number(linha.comments),
+      viewCount: Number(linha.views),
       places: lugares.filter((lugar) => lugar.post_id === linha.id).map((lugar) => ({ id: lugar.id, name: lugar.name })),
       mentions: mencoes.filter((mencao) => mencao.post_id === linha.id).map((mencao) => ({ userId: mencao.user_id, username: mencao.username })),
       cover: capas.filter((capa) => capa.post_id === linha.id).map((capa) => ({ id: capa.id, width: capa.width, height: capa.height }))[0] ?? null,
@@ -698,6 +773,16 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
 
   private async ve(userId: string, postId: string): Promise<boolean> {
     const linhas = await this.dados.query(`SELECT 1 FROM community.posts p WHERE p.id = $2 AND ${VISIVEL}`, [userId, postId]);
+    return linhas.length > 0;
+  }
+
+  private async vePublico(postId: string): Promise<boolean> {
+    const linhas = await this.dados.query(
+      `SELECT 1 FROM community.posts p
+       JOIN identity.user_profiles perfil ON perfil.user_id = p.user_id
+       WHERE p.id = $1 AND ${VISIVEL_PUBLICO}`,
+      [postId],
+    );
     return linhas.length > 0;
   }
 

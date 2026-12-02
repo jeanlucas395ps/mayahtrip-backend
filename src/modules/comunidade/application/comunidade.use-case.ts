@@ -4,6 +4,7 @@ import sharp from 'sharp';
 import { CatalogoUseCase } from '../../catalogo/application/catalogo.use-case';
 import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
 import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
+import { chaveDoVisualizador } from '../domain/em-alta';
 import {
   AbaDoFeed,
   AvaliacaoNova,
@@ -13,8 +14,10 @@ import {
   DenunciaNova,
   FalhaComunidade,
   FeedPaginacao,
+  FeedResposta,
   PublicacaoLida,
   PublicacaoNova,
+  ViewRegistrada,
 } from '../domain/comunidade.port';
 
 /** Default alinhado ao LIMIT histórico do feed; máx. igual ao catálogo. */
@@ -48,7 +51,7 @@ export class ComunidadeUseCase {
     private readonly catalogo: CatalogoUseCase,
   ) {}
 
-  feed(userId: string | null, aba: AbaDoFeed, page?: string | number, pageSize?: string | number): Promise<PublicacaoLida[]> {
+  feed(userId: string | null, aba: AbaDoFeed, page?: string | number, pageSize?: string | number): Promise<FeedResposta> {
     return this.comunidade.feed(userId, aba, paginacaoDe(page, pageSize));
   }
 
@@ -90,6 +93,20 @@ export class ComunidadeUseCase {
       await this.avisos.publicar(curtida.authorId, 'post.liked', { nome: await this.comunidade.nomeDe(userId) }, { postId });
     }
     return curtida;
+  }
+
+  /**
+   * KAN-147: POST público de view. Com token usa userId; sem token exige deviceId UUID v4.
+   * Sem identificador → 'viewer' (400 no controller). Idempotência 24 h no repositório.
+   */
+  registrarView(
+    userId: string | null,
+    postId: string,
+    deviceId: string | null,
+  ): Promise<ViewRegistrada | FalhaComunidade | 'viewer'> {
+    const viewerKey = chaveDoVisualizador(userId, deviceId);
+    if (!viewerKey) return Promise.resolve('viewer');
+    return this.comunidade.registrarView(userId, postId, viewerKey);
   }
 
   comentarios(userId: string, postId: string): Promise<ComentarioLido[] | FalhaComunidade> {

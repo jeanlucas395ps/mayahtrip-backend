@@ -99,7 +99,8 @@ describe('Comunidade e moderação (e2e, Postgres real)', () => {
     const ids = feed.body.map((item: { id: string }) => item.id);
     expect(ids).toContain(criado.body.id);
     expect(ids).not.toContain(privado.body.id);
-    expect((await request(app.getHttpServer()).post(`/v1/posts/${criado.body.id}/media`).set(auth(autor)).field('width', '1921').field('height', '1').attach('arquivo', PNG, { filename: 'grande.png', contentType: 'image/png' })).status).toBe(400);
+    // Dimensão acima do teto é limitada a 1920 (não 400) — alinhado ao use case.
+    expect((await request(app.getHttpServer()).post(`/v1/posts/${criado.body.id}/media`).set(auth(autor)).field('width', '1921').field('height', '1').attach('arquivo', PNG, { filename: 'grande.png', contentType: 'image/png' })).status).toBe(201);
   });
 
   it('avalia o mesmo lugar duas vezes e nasce um post público', async () => {
@@ -110,9 +111,10 @@ describe('Comunidade e moderação (e2e, Postgres real)', () => {
     expect(primeira.status).toBe(201);
     expect(segunda.status).toBe(201);
     expect(primeira.body.origin).toBe('review');
-    expect(segunda.body.content).toBe('Sem legenda.');
+    // Sem reviewText: post.content fica string vazia (sem placeholder «Sem legenda.»).
+    expect(segunda.body.content).toBe('');
     expect(JSON.stringify(primeira.body)).not.toContain('comunidade/');
-    const linhas = await dados.query<{ rating: number; review_text: string; is_cover: boolean }[]>(
+    const linhas = await dados.query<{ rating: number; review_text: string | null; is_cover: boolean }[]>(
       `SELECT avaliacao.rating, avaliacao.review_text, midia.is_cover
        FROM community.place_reviews avaliacao
        JOIN community.place_review_media midia ON midia.review_id = avaliacao.id
@@ -122,7 +124,7 @@ describe('Comunidade e moderação (e2e, Postgres real)', () => {
     );
     expect(linhas).toHaveLength(2);
     expect(linhas[0]).toMatchObject({ rating: 5, review_text: 'Vista boa', is_cover: true });
-    expect(linhas[1].review_text).toBe('Sem legenda.');
+    expect(linhas[1].review_text).toBeNull();
     const posts = await dados.query<{ visibility: string; origin: string }[]>(
       `SELECT visibility::text AS visibility, origin::text AS origin FROM community.posts WHERE id = ANY($1::uuid[])`,
       [[primeira.body.id, segunda.body.id]],
@@ -198,11 +200,97 @@ describe('Comunidade e moderação (e2e, Postgres real)', () => {
 
     const emAlta = await request(app.getHttpServer()).get('/v1/feed').query({ aba: 'em-alta', page: 1, pageSize: 4 });
     expect(emAlta.status).toBe(200);
-    expect(Array.isArray(emAlta.body)).toBe(true);
+    expect(emAlta.body).toEqual(expect.objectContaining({ items: expect.any(Array), janela: expect.stringMatching(/^(atual|anterior)$/) }));
 
     expect((await request(app.getHttpServer()).get('/v1/feed').query({ aba: 'seguindo' })).status).toBe(401);
     expect((await request(app.getHttpServer()).get('/v1/feed').query({ aba: 'salvos' })).status).toBe(401);
     expect((await request(app.getHttpServer()).post(`/v1/posts/${post.body.id}/likes`)).status).toBe(401);
+  });
+
+  it('KAN-147: views idempotentes e Em alta com likes+comentários+views e fallback', async () => {
+    const autor = await entrar(app, enviarCodigoDeVerificacao);
+    const leitor = await entrar(app, enviarCodigoDeVerificacao);
+    const lugarId = await lugar(dados);
+    const device = '550e8400-e29b-41d4-a716-446655440000';
+
+    const postA = await request(app.getHttpServer())
+      .post('/v1/posts')
+      .set(auth(autor))
+      .send({ visibility: 'public', placeIds: [lugarId], content: 'Em alta A' });
+    const postB = await request(app.getHttpServer())
+      .post('/v1/posts')
+      .set(auth(autor))
+      .send({ visibility: 'public', placeIds: [lugarId], content: 'Em alta B' });
+    expect(postA.status).toBe(201);
+    expect(postB.status).toBe(201);
+
+    // View com token
+    const viewAuth = await request(app.getHttpServer()).post(`/v1/posts/${postA.body.id}/views`).set(auth(leitor));
+    expect(viewAuth.status).toBe(200);
+    expect(viewAuth.body.counted).toBe(true);
+    expect(viewAuth.body.publicacao.viewCount).toBe(1);
+
+    // Refresh não incrementa
+    const refresh = await request(app.getHttpServer()).post(`/v1/posts/${postA.body.id}/views`).set(auth(leitor));
+    expect(refresh.status).toBe(200);
+    expect(refresh.body.counted).toBe(false);
+    expect(refresh.body.publicacao.viewCount).toBe(1);
+
+    // View anónima com X-Device-Id
+    const viewGuest = await request(app.getHttpServer())
+      .post(`/v1/posts/${postA.body.id}/views`)
+      .set('X-Device-Id', device);
+    expect(viewGuest.status).toBe(200);
+    expect(viewGuest.body.counted).toBe(true);
+    expect(viewGuest.body.publicacao.viewCount).toBe(2);
+
+    const refreshGuest = await request(app.getHttpServer())
+      .post(`/v1/posts/${postA.body.id}/views`)
+      .set('X-Device-Id', device);
+    expect(refreshGuest.body.counted).toBe(false);
+    expect(refreshGuest.body.publicacao.viewCount).toBe(2);
+
+    expect((await request(app.getHttpServer()).post(`/v1/posts/${postA.body.id}/views`)).status).toBe(400);
+    expect((await request(app.getHttpServer()).post(`/v1/posts/${randomUUID()}/views`).set('X-Device-Id', device)).status).toBe(404);
+
+    // Três métricas no ranking: B tem mais likes; A tem views — score = likes+comments+views
+    expect((await request(app.getHttpServer()).post(`/v1/posts/${postB.body.id}/likes`).set(auth(leitor))).status).toBe(201);
+    expect((await request(app.getHttpServer()).post(`/v1/posts/${postB.body.id}/likes`).set(auth(autor))).status).toBe(201);
+    expect((await request(app.getHttpServer()).post(`/v1/posts/${postA.body.id}/comments`).set(auth(leitor)).send({ content: 'Top' })).status).toBe(201);
+    // A: 0 likes + 1 comment + 2 views = 3; B: 2 likes + 0 + 0 = 2 → A primeiro
+    const ranking = await request(app.getHttpServer()).get('/v1/feed').query({ aba: 'em-alta', page: 1, pageSize: 10 });
+    expect(ranking.status).toBe(200);
+    expect(ranking.body.janela).toBe('atual');
+    const ids = (ranking.body.items as { id: string; viewCount: number }[]).map((i) => i.id);
+    expect(ids.indexOf(postA.body.id)).toBeLessThan(ids.indexOf(postB.body.id));
+    expect(ranking.body.items.find((i: { id: string }) => i.id === postA.body.id).viewCount).toBe(2);
+
+    // Fallback semana anterior: limpa engajamento dos últimos 7d (DB partilhada) e planta na janela 8–14d
+    await dados.query(`DELETE FROM community.comment_likes WHERE comment_id IN (
+      SELECT id FROM community.comments WHERE created_at >= now() - INTERVAL '7 days')`);
+    await dados.query(`DELETE FROM community.post_likes WHERE created_at >= now() - INTERVAL '7 days'`);
+    await dados.query(`DELETE FROM community.comments WHERE created_at >= now() - INTERVAL '7 days'`);
+    await dados.query(`DELETE FROM community.post_views WHERE created_at >= now() - INTERVAL '7 days'`);
+    await dados.query(
+      `INSERT INTO community.post_likes (post_id, user_id, created_at) VALUES ($1, $2, now() - INTERVAL '10 days')
+       ON CONFLICT DO NOTHING`,
+      [postB.body.id, leitor.userId],
+    );
+    const fallback = await request(app.getHttpServer()).get('/v1/feed').query({ aba: 'em-alta', page: 1, pageSize: 10 });
+    expect(fallback.status).toBe(200);
+    expect(fallback.body.janela).toBe('anterior');
+    expect(fallback.body.items.map((i: { id: string }) => i.id)).toContain(postB.body.id);
+
+    // Lista vazia quando actual e anterior sem score
+    await dados.query(`DELETE FROM community.comment_likes WHERE comment_id IN (
+      SELECT id FROM community.comments WHERE created_at >= now() - INTERVAL '14 days')`);
+    await dados.query(`DELETE FROM community.post_likes WHERE created_at >= now() - INTERVAL '14 days'`);
+    await dados.query(`DELETE FROM community.comments WHERE created_at >= now() - INTERVAL '14 days'`);
+    await dados.query(`DELETE FROM community.post_views WHERE created_at >= now() - INTERVAL '14 days'`);
+    const vazio = await request(app.getHttpServer()).get('/v1/feed').query({ aba: 'em-alta', page: 1, pageSize: 10 });
+    expect(vazio.status).toBe(200);
+    expect(vazio.body.items).toEqual([]);
+    expect(['atual', 'anterior']).toContain(vazio.body.janela);
   });
 
   it('bloqueia nos dois sentidos e silencia só o feed de quem silenciou', async () => {
@@ -343,7 +431,7 @@ function avaliar(app: INestApplication, access: string, placeId: string, rating:
     .field('reviewText', reviewText)
     .field('width', '1')
     .field('height', '1')
-    .attach('arquivo', PNG, { filename: 'avaliacao.png', contentType: 'image/png' });
+    .attach('arquivos', PNG, { filename: 'avaliacao.png', contentType: 'image/png' });
 }
 
 function auth(pessoa: { access: string }): { Authorization: string } {
