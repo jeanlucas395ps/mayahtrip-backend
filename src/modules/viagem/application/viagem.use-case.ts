@@ -63,7 +63,7 @@ export class ViagemUseCase {
   ) {}
 
   async criar(donoId: string, entrada: NovaViagem): Promise<ViagemLida | FalhaViagem> {
-    const pronta = await this.normalizar(entrada);
+    const pronta = await this.normalizar(entrada, donoId);
     if (typeof pronta === 'string') return pronta;
     const criada = await this.viagens.criar({ ...pronta, ownerId: donoId });
     if (typeof criada === 'string') return criada;
@@ -249,7 +249,7 @@ export class ViagemUseCase {
     return 'capa';
   }
 
-  private async normalizar(entrada: NovaViagem): Promise<Omit<CriarViagem, 'ownerId'> | FalhaViagem> {
+  private async normalizar(entrada: NovaViagem, donoId: string): Promise<Omit<CriarViagem, 'ownerId'> | FalhaViagem> {
     const destinos = entrada.destinations.map((item) => ({
       cityId: item.cityId ?? null,
       customName: item.customName?.trim() || null,
@@ -263,7 +263,11 @@ export class ViagemUseCase {
     if (typeof datas === 'string') return datas;
 
     const valor = entrada.budgetAmount ?? null;
-    const moeda = entrada.budgetCurrency?.trim().toUpperCase() || null;
+    const enviada = entrada.budgetCurrency?.trim().toUpperCase() || null;
+    // KAN-155: orçamento padrão do wizard na moeda do utilizador (sem FX).
+    // Preferência do perfil prevalece; senão usa a moeda enviada no contrato.
+    const preferida = valor !== null ? await this.viagens.moedaDoUsuario(donoId) : null;
+    const moeda = valor === null ? enviada : preferida || enviada;
     if ((valor === null) !== (moeda === null)) return 'orcamento';
     if (moeda && !(await this.viagens.moedaAtiva(moeda))) return 'moeda';
 

@@ -18,6 +18,7 @@ describe('ViagemUseCase', () => {
     teto: vi.fn(),
     hoje: vi.fn(),
     moedaAtiva: vi.fn(),
+    moedaDoUsuario: vi.fn(),
     atualizar: vi.fn(),
     convidar: vi.fn(),
     abrirConvite: vi.fn(),
@@ -40,6 +41,7 @@ describe('ViagemUseCase', () => {
     viagens.teto.mockResolvedValue(null);
     viagens.hoje.mockResolvedValue('2026-01-01');
     viagens.moedaAtiva.mockResolvedValue(true);
+    viagens.moedaDoUsuario.mockResolvedValue('BRL');
     viagens.ficha.mockResolvedValue(ficha());
     uc = new ViagemUseCase(viagens as never, visitas as never, arquivos as never, remetente as never, unsplash as never);
   });
@@ -56,6 +58,20 @@ describe('ViagemUseCase', () => {
       );
       expect(visitas.registrarDaViagem).toHaveBeenCalledWith('v1');
       expect(remetente.enviarConvite).toHaveBeenCalledWith(expect.objectContaining({ paraEmail: 'a@b.co', token: 't' }));
+    });
+
+    it('KAN-155: preferência EUR → budgetCurrency EUR mesmo se o cliente enviar BRL', async () => {
+      viagens.moedaDoUsuario.mockResolvedValueOnce('EUR');
+      viagens.criar.mockResolvedValue({ id: 'v1', convites: [] });
+      await uc.criar('dono', { ...base, budgetAmount: 4000, budgetCurrency: 'BRL' });
+      expect(viagens.criar).toHaveBeenCalledWith(expect.objectContaining({ budgetAmount: 4000, budgetCurrency: 'EUR' }));
+    });
+
+    it('KAN-155: preferência BRL → budgetCurrency BRL', async () => {
+      viagens.moedaDoUsuario.mockResolvedValueOnce('BRL');
+      viagens.criar.mockResolvedValue({ id: 'v1', convites: [] });
+      await uc.criar('dono', { ...base, budgetAmount: 4000, budgetCurrency: 'EUR' });
+      expect(viagens.criar).toHaveBeenCalledWith(expect.objectContaining({ budgetAmount: 4000, budgetCurrency: 'BRL' }));
     });
 
     it('KAN-157 AC-O1: 2 adultos + 1 e-mail mantém adultCount=2 (convidado ocupa vaga)', async () => {
@@ -119,7 +135,6 @@ describe('ViagemUseCase', () => {
       ['sem roteiro sugerido em viagem longa', { startDate: '2026-02-01', endDate: '2026-02-20' }, 'modo'],
       ['duração flexível longa', { startDate: null, endDate: null, durationDays: 31 }, 'dias'],
       ['duração flexível sem modo', { startDate: null, endDate: null, durationDays: 20 }, 'modo'],
-      ['orçamento sem moeda', { budgetAmount: 10 }, 'orcamento'],
       ['moeda sem valor', { budgetCurrency: 'BRL' }, 'orcamento'],
       ['e-mail inválido', { invites: [{ email: 'x', role: 'junior_assistant' }] }, 'email'],
       ['papel inválido', { invites: [{ email: 'a@b.co', role: 'dono' }] }, 'email'],
@@ -132,11 +147,20 @@ describe('ViagemUseCase', () => {
     it('recusa cidade inexistente e moeda inativa; aceita duração flexível', async () => {
       viagens.nomesDasCidades.mockResolvedValueOnce(null);
       expect(await uc.criar('d', base)).toBe('cidade');
+      viagens.moedaDoUsuario.mockResolvedValueOnce(null);
       viagens.moedaAtiva.mockResolvedValueOnce(false);
       expect(await uc.criar('d', { ...base, budgetAmount: 1, budgetCurrency: 'xxx' })).toBe('moeda');
       viagens.criar.mockResolvedValue({ id: 'v1', convites: [] });
       await uc.criar('d', { startMode: 'from_scratch', durationDays: 20, destinations: [{ cityId: 'c1' }] });
       expect(viagens.criar).toHaveBeenCalledWith(expect.objectContaining({ durationDays: 20, startDate: null }));
+    });
+
+    it('KAN-155: orçamento sem moeda usa preferência; sem preferência nem moeda → orcamento', async () => {
+      viagens.criar.mockResolvedValue({ id: 'v1', convites: [] });
+      await uc.criar('d', { ...base, budgetAmount: 10 });
+      expect(viagens.criar).toHaveBeenCalledWith(expect.objectContaining({ budgetAmount: 10, budgetCurrency: 'BRL' }));
+      viagens.moedaDoUsuario.mockResolvedValueOnce(null);
+      expect(await uc.criar('d', { ...base, budgetAmount: 10 })).toBe('orcamento');
     });
 
     it('recusa título vazio quando nenhum nome de cidade resolve', async () => {

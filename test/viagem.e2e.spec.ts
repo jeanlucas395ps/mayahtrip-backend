@@ -50,6 +50,53 @@ describe('Viagem (e2e, Postgres real)', () => {
     await app.close();
   });
 
+  it('KAN-155: budgetCurrency segue a preferência do utilizador (EUR / BRL)', async () => {
+    const marca = randomUUID().slice(0, 8);
+    const paisId = randomUUID();
+    const cidadeId = randomUUID();
+    await dados.query(`INSERT INTO geography.countries (id, name) VALUES ($1, $2)`, [paisId, `Pais ${marca}`]);
+    await dados.query(`INSERT INTO geography.cities (id, country_id, name) VALUES ($1, $2, $3)`, [cidadeId, paisId, `Cidade ${marca}`]);
+
+    const eur = await entrar(app, enviarCodigoDeVerificacao);
+    await dados.query(
+      `UPDATE identity.user_preferences SET display_currency = 'EUR', follow_device_currency = false WHERE user_id = $1`,
+      [eur.userId],
+    );
+    const viagemEur = await request(app.getHttpServer())
+      .post('/v1/trips')
+      .set({ Authorization: `Bearer ${eur.access}` })
+      .send({
+        title: `EUR ${marca}`,
+        startMode: 'from_scratch',
+        durationDays: 3,
+        budgetAmount: 4000,
+        budgetCurrency: 'BRL',
+        destinations: [{ cityId }],
+      });
+    expect(viagemEur.status).toBe(201);
+    expect(viagemEur.body.budgetCurrency).toBe('EUR');
+    expect(viagemEur.body.budgetAmount).toBe(4000);
+
+    const brl = await entrar(app, enviarCodigoDeVerificacao);
+    await dados.query(
+      `UPDATE identity.user_preferences SET display_currency = 'BRL', follow_device_currency = false WHERE user_id = $1`,
+      [brl.userId],
+    );
+    const viagemBrl = await request(app.getHttpServer())
+      .post('/v1/trips')
+      .set({ Authorization: `Bearer ${brl.access}` })
+      .send({
+        title: `BRL ${marca}`,
+        startMode: 'from_scratch',
+        durationDays: 3,
+        budgetAmount: 4000,
+        budgetCurrency: 'EUR',
+        destinations: [{ cityId }],
+      });
+    expect(viagemBrl.status).toBe(201);
+    expect(viagemBrl.body.budgetCurrency).toBe('BRL');
+  });
+
   it('KAN-157: convidado ocupa vaga de adulto (Casal+1 e 1 adulto+2 e-mails)', async () => {
     const dono = await entrar(app, enviarCodigoDeVerificacao);
     const auth = { Authorization: `Bearer ${dono.access}` };

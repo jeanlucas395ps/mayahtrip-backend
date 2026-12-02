@@ -3,7 +3,7 @@ import { ViagemUseCase } from './viagem.use-case';
 
 describe('ViagemUseCase — convites e participantes', () => {
   const viagens = Object.fromEntries(
-    ['ficha', 'nomesDasCidades', 'teto', 'hoje', 'moedaAtiva', 'aceitarConvite', 'recusarConvite', 'aceitarConvitePorId', 'recusarConvitePorId', 'alterarPapel', 'remover', 'sair', 'publicar', 'chaveDaCapa'].map((n) => [n, vi.fn()]),
+    ['ficha', 'nomesDasCidades', 'teto', 'hoje', 'moedaAtiva', 'moedaDoUsuario', 'aceitarConvite', 'recusarConvite', 'aceitarConvitePorId', 'recusarConvitePorId', 'alterarPapel', 'remover', 'sair', 'publicar', 'chaveDaCapa'].map((n) => [n, vi.fn()]),
   ) as Record<string, ReturnType<typeof vi.fn>>;
   const arquivos = { ler: vi.fn() };
   const unsplash = { fotoExata: vi.fn() };
@@ -23,7 +23,7 @@ describe('ViagemUseCase — convites e participantes', () => {
       viagens[metodo].mockResolvedValue({ tripId: 'v9' });
       expect(await uc[metodo]('u1', referencia)).toMatchObject({ id: 'v1' });
       expect(viagens[metodo]).toHaveBeenCalledWith('u1', referencia);
-      expect(viagens.ficha).toHaveBeenCalledWith('u1', 'v9');
+      expect(viagens.ficha).toHaveBeenCalledWith('u1', 'v9', 'pt-BR');
     });
 
     it('devolve a falha do repositório sem buscar a ficha', async () => {

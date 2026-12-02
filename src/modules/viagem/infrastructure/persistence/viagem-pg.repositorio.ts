@@ -120,6 +120,15 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
     return linhas.length > 0;
   }
 
+  async moedaDoUsuario(userId: string): Promise<string | null> {
+    const linhas = await this.dados.query<{ display_currency: string }[]>(
+      `SELECT display_currency FROM identity.user_preferences WHERE user_id = $1`,
+      [userId],
+    );
+    const codigo = linhas[0]?.display_currency?.trim().toUpperCase();
+    return codigo || null;
+  }
+
   async criar(entrada: CriarViagem): Promise<{ id: string; convites: ConviteParaEnviar[] } | 'pessoa' | 'duplicado'> {
     try {
       return await this.dados.transaction(async (tx) => {

@@ -150,6 +150,8 @@ export interface ViagemRepositorio {
   teto(chave: string): Promise<number | null>;
   nomesDasCidades(ids: string[]): Promise<Map<string, string> | null>;
   moedaAtiva(codigo: string): Promise<boolean>;
+  /** Moeda de exibição do perfil (`display_currency`); null se ausente. */
+  moedaDoUsuario(userId: string): Promise<string | null>;
   criar(entrada: CriarViagem): Promise<{ id: string; convites: ConviteParaEnviar[] } | 'pessoa' | 'duplicado'>;
   atualizar(userId: string, viagemId: string, entrada: AtualizarViagem): Promise<'ok' | 'ausente' | 'proibido'>;
   convidar(userId: string, viagemId: string, convites: ConviteNovo[]): Promise<ConviteParaEnviar[] | 'ausente' | 'semConvite' | 'pessoa' | 'duplicado'>;
