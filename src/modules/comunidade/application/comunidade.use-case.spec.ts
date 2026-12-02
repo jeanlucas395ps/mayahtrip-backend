@@ -24,7 +24,12 @@ describe('ComunidadeUseCase', () => {
   });
 
   it('delega operações simples ao repositório', async () => {
-    await uc.feed('u', 'foryou' as never);
+    await uc.feed('u', 'para-voce');
+    expect(repo.feed).toHaveBeenCalledWith('u', 'para-voce', { page: 1, pageSize: 30 });
+    await uc.feed(null, 'em-alta', '2', '4');
+    expect(repo.feed).toHaveBeenLastCalledWith(null, 'em-alta', { page: 2, pageSize: 4 });
+    await uc.feed(null, 'para-voce', 1, 999);
+    expect(repo.feed).toHaveBeenLastCalledWith(null, 'para-voce', { page: 1, pageSize: 50 });
     await uc.salvar('u', 'p', true);
     await uc.comentarios('u', 'p');
     await uc.apagarComentario('u', 'c');
@@ -36,7 +41,8 @@ describe('ComunidadeUseCase', () => {
     await uc.silenciar('u', 'a', false);
     await uc.categorias();
     await uc.denunciar('u', {} as never);
-    for (const m of [repo.feed, repo.salvar, repo.comentarios, repo.apagarComentario, repo.curtirComentario, repo.seguir, repo.deixarDeSeguir, repo.responderPedido, repo.bloquear, repo.silenciar, repo.categorias, repo.denunciar]) expect(m).toHaveBeenCalledOnce();
+    expect(repo.feed).toHaveBeenCalledTimes(3);
+    for (const m of [repo.salvar, repo.comentarios, repo.apagarComentario, repo.curtirComentario, repo.seguir, repo.deixarDeSeguir, repo.responderPedido, repo.bloquear, repo.silenciar, repo.categorias, repo.denunciar]) expect(m).toHaveBeenCalledOnce();
   });
 
   it('criar avisa só os mencionados que não são o autor', async () => {

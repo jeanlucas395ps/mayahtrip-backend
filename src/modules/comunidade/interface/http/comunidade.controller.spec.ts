@@ -2,13 +2,14 @@ import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CONTA_DE_TESTE, montarApp } from '../../../../testing/app-http';
-import { AccessTokenGuard } from '../../../identidade/interface/http/guards/access-token.guard';
+import { AccessTokenGuard, AccessTokenOpcionalGuard } from '../../../identidade/interface/http/guards/access-token.guard';
 import { ComunidadeUseCase } from '../../application/comunidade.use-case';
 import { ComunidadeController } from './comunidade.controller';
 
 const U1 = '0b8f0f2e-6d1c-4b1a-9a43-6a1a3a5d6c01';
 const U2 = '0b8f0f2e-6d1c-4b1a-9a43-6a1a3a5d6c02';
 const PNG = Buffer.from('png-bytes');
+const GUARDS = [AccessTokenGuard, AccessTokenOpcionalGuard];
 
 describe('ComunidadeController (HTTP)', () => {
   const uc = {
@@ -21,25 +22,55 @@ describe('ComunidadeController (HTTP)', () => {
 
   beforeEach(async () => {
     for (const mock of Object.values(uc)) mock.mockReset();
-    app = await montarApp({ controllers: [ComunidadeController], providers: [{ provide: ComunidadeUseCase, useValue: uc }], guards: [AccessTokenGuard] });
+    app = await montarApp({
+      controllers: [ComunidadeController],
+      providers: [{ provide: ComunidadeUseCase, useValue: uc }],
+      guards: GUARDS,
+    });
   });
   afterEach(() => app.close());
 
   describe('feed', () => {
-    it('usa a aba "para-voce" por padrão e aceita seguindo e salvos', async () => {
+    it('usa a aba "para-voce" por padrão e aceita seguindo, salvos e em-alta', async () => {
       uc.feed.mockResolvedValue([{ id: 'p1' }]);
       expect((await http().get('/v1/feed')).body).toEqual([{ id: 'p1' }]);
-      expect(uc.feed).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'para-voce');
+      expect(uc.feed).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'para-voce', undefined, undefined);
       await http().get('/v1/feed?aba=seguindo');
-      expect(uc.feed).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'seguindo');
+      expect(uc.feed).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'seguindo', undefined, undefined);
       await http().get('/v1/feed?aba=salvos');
-      expect(uc.feed).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'salvos');
+      expect(uc.feed).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'salvos', undefined, undefined);
+      await http().get('/v1/feed?aba=em-alta&page=1&pageSize=4');
+      expect(uc.feed).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'em-alta', '1', '4');
+    });
+
+    it('KAN-119: sem token devolve para-voce e em-alta; seguindo/salvos exigem auth', async () => {
+      await app.close();
+      app = await montarApp({
+        controllers: [ComunidadeController],
+        providers: [{ provide: ComunidadeUseCase, useValue: uc }],
+        guards: GUARDS,
+        identidade: { contaId: null },
+      });
+      uc.feed.mockResolvedValue([{ id: 'p-publico', username: 'ana', displayName: 'Ana', liked: false, saved: false }]);
+      const paraVoce = await http().get('/v1/feed?aba=para-voce');
+      expect(paraVoce.status).toBe(200);
+      expect(paraVoce.body).toEqual([expect.objectContaining({ id: 'p-publico' })]);
+      expect(JSON.stringify(paraVoce.body)).not.toMatch(/email|phone|telefone/i);
+      expect(uc.feed).toHaveBeenLastCalledWith(null, 'para-voce', undefined, undefined);
+
+      const emAlta = await http().get('/v1/feed?aba=em-alta&page=1&pageSize=4');
+      expect(emAlta.status).toBe(200);
+      expect(uc.feed).toHaveBeenLastCalledWith(null, 'em-alta', '1', '4');
+
+      expect((await http().get('/v1/feed?aba=seguindo')).status).toBe(401);
+      expect((await http().get('/v1/feed?aba=salvos')).status).toBe(401);
+      // Escritas (likes/salvar/seguir/comentar) ficam sob AccessTokenGuard no método — ver e2e.
     });
 
     it('aba desconhecida é 400', async () => {
       const res = await http().get('/v1/feed?aba=populares');
       expect(res.status).toBe(400);
-      expect(res.body.message).toBe('Escolha Para você, Seguindo ou Salvos.');
+      expect(res.body.message).toBe('Escolha Para você, Seguindo, Salvos ou Em alta.');
       expect(uc.feed).not.toHaveBeenCalled();
     });
   });

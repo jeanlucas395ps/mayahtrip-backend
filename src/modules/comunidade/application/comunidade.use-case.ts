@@ -12,9 +12,14 @@ import {
   ComunidadeRepositorio,
   DenunciaNova,
   FalhaComunidade,
+  FeedPaginacao,
   PublicacaoLida,
   PublicacaoNova,
 } from '../domain/comunidade.port';
+
+/** Default alinhado ao LIMIT histórico do feed; máx. igual ao catálogo. */
+export const FEED_PAGE_SIZE = 30;
+export const FEED_PAGE_SIZE_MAX = 50;
 
 const FOTOS = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 const VIDEOS = new Set(['video/mp4', 'video/quicktime', 'video/webm']);
@@ -43,8 +48,8 @@ export class ComunidadeUseCase {
     private readonly catalogo: CatalogoUseCase,
   ) {}
 
-  feed(userId: string, aba: AbaDoFeed): Promise<PublicacaoLida[]> {
-    return this.comunidade.feed(userId, aba);
+  feed(userId: string | null, aba: AbaDoFeed, page?: string | number, pageSize?: string | number): Promise<PublicacaoLida[]> {
+    return this.comunidade.feed(userId, aba, paginacaoDe(page, pageSize));
   }
 
   async criar(userId: string, entrada: PublicacaoNova): Promise<PublicacaoLida | FalhaComunidade> {
@@ -255,4 +260,12 @@ function midiaValida(arquivo: MidiaRecebida): 'ok' | 'midia' {
     return 'ok';
   }
   return 'midia';
+}
+
+function paginacaoDe(page: string | number | undefined, pageSize: string | number | undefined): FeedPaginacao {
+  const p = Number(page ?? 1);
+  const pagina = Number.isFinite(p) && p >= 1 ? Math.floor(p) : 1;
+  const s = Number(pageSize ?? FEED_PAGE_SIZE);
+  const tamanho = !Number.isFinite(s) || s < 1 ? FEED_PAGE_SIZE : Math.min(Math.floor(s), FEED_PAGE_SIZE_MAX);
+  return { page: pagina, pageSize: tamanho };
 }

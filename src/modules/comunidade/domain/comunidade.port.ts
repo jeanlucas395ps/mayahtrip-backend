@@ -1,8 +1,9 @@
 export const COMUNIDADE = Symbol('COMUNIDADE');
 
-export type AbaDoFeed = 'para-voce' | 'seguindo' | 'salvos';
+export type AbaDoFeed = 'para-voce' | 'seguindo' | 'salvos' | 'em-alta';
 export type Visibilidade = 'public' | 'private';
 
+/** Resposta pública/autenticada do feed (array paginado via page/pageSize). Sem e-mail/telefone. */
 export interface PublicacaoLida {
   id: string;
   authorId: string;
@@ -18,6 +19,11 @@ export interface PublicacaoLida {
   places: { id: string; name: string }[];
   mentions: { userId: string; username: string }[];
   cover: { id: string; width: number; height: number } | null;
+}
+
+export interface FeedPaginacao {
+  page: number;
+  pageSize: number;
 }
 
 export interface ComentarioLido {
@@ -81,7 +87,7 @@ export type FalhaComunidade =
   | 'alvo';
 
 export interface ComunidadeRepositorio {
-  feed(userId: string, aba: AbaDoFeed): Promise<PublicacaoLida[]>;
+  feed(userId: string | null, aba: AbaDoFeed, paginacao?: FeedPaginacao): Promise<PublicacaoLida[]>;
   criar(userId: string, entrada: PublicacaoNova): Promise<PublicacaoLida | FalhaComunidade>;
   anexar(userId: string, postId: string, midia: MidiaNova): Promise<PublicacaoLida | FalhaComunidade>;
   salvar(userId: string, postId: string, salvo: boolean): Promise<PublicacaoLida | FalhaComunidade>;
