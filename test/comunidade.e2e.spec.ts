@@ -49,6 +49,28 @@ describe('Comunidade e moderação (e2e, Postgres real)', () => {
     await app.close();
   });
 
+  it('KAN-152: placeId UUID v5 de lugar do seed liga o post; UUID válido inexistente → 404', async () => {
+    const autor = await entrar(app, enviarCodigoDeVerificacao);
+    const placeV5 = await lugarV5(dados, 'Cervejaria do Valente');
+    const criado = await request(app.getHttpServer())
+      .post('/v1/posts')
+      .set(auth(autor))
+      .send({ content: 'Noite na Cervejaria do Valente', visibility: 'public', placeIds: [placeV5] });
+    expect(criado.status).toBe(201);
+    expect(criado.body.places).toEqual([expect.objectContaining({ id: placeV5, name: 'Cervejaria do Valente' })]);
+    const ligacao = await dados.query(`SELECT 1 FROM community.post_places WHERE post_id = $1 AND place_id = $2`, [criado.body.id, placeV5]);
+    expect(ligacao).toHaveLength(1);
+
+    const inexistente = 'aaaaaaaa-bbbb-5ccc-8ddd-eeeeeeeeeeee';
+    const falha = await request(app.getHttpServer())
+      .post('/v1/posts')
+      .set(auth(autor))
+      .send({ visibility: 'public', placeIds: [inexistente] });
+    expect(falha.status).toBe(404);
+    expect(falha.body.message).toBe('Lugar não encontrado.');
+    expect(falha.status).not.toBe(500);
+  });
+
   it('publica, marca lugar, guarda a capa, menciona e salva', async () => {
     const autor = await entrar(app, enviarCodigoDeVerificacao);
     const citado = await entrar(app, enviarCodigoDeVerificacao);
@@ -420,6 +442,28 @@ async function lugar(dados: DataSource): Promise<string> {
   await dados.query(`INSERT INTO geography.countries (id, name) VALUES ($1, $2)`, [pais, `Pais ${marca}`]);
   await dados.query(`INSERT INTO geography.cities (id, country_id, name) VALUES ($1, $2, $3)`, [cidade, pais, `Cidade ${marca}`]);
   await dados.query(`INSERT INTO catalog.places (id, city_id, slug, name) VALUES ($1, $2, $3, $4)`, [id, cidade, `lugar-${marca}`, `Lugar ${marca}`]);
+  return id;
+}
+
+/** Insere lugar com UUID v5 determinístico (ids do seed do catálogo). */
+async function lugarV5(dados: DataSource, nome: string): Promise<string> {
+  const { createHash } = await import('node:crypto');
+  const h = createHash('sha1').update(`mayahtrip:google_places:${nome}`).digest();
+  h[6] = (h[6] & 0x0f) | 0x50;
+  h[8] = (h[8] & 0x3f) | 0x80;
+  const hex = h.subarray(0, 16).toString('hex');
+  const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  const marca = id.slice(0, 8);
+  const pais = randomUUID();
+  const cidade = randomUUID();
+  await dados.query(`INSERT INTO geography.countries (id, name) VALUES ($1, $2)`, [pais, `Pais ${marca}`]);
+  await dados.query(`INSERT INTO geography.cities (id, country_id, name) VALUES ($1, $2, $3)`, [cidade, pais, `Cidade ${marca}`]);
+  await dados.query(`INSERT INTO catalog.places (id, city_id, slug, name, status) VALUES ($1, $2, $3, $4, 'active')`, [
+    id,
+    cidade,
+    `lugar-${marca}`,
+    nome,
+  ]);
   return id;
 }
 

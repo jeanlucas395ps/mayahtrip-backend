@@ -120,9 +120,22 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
     return linhas.length > 0;
   }
 
+  async moedaDoUsuario(userId: string): Promise<string | null> {
+    const linhas = await this.dados.query<{ display_currency: string }[]>(
+      `SELECT display_currency FROM identity.user_preferences WHERE user_id = $1`,
+      [userId],
+    );
+    const codigo = linhas[0]?.display_currency?.trim().toUpperCase();
+    return codigo || null;
+  }
+
   async criar(entrada: CriarViagem): Promise<{ id: string; convites: ConviteParaEnviar[] } | 'pessoa' | 'duplicado'> {
     try {
       return await this.dados.transaction(async (tx) => {
+      // KAN-157: dono + convites preenchem adultCount; provisórios só para vagas restantes.
+      const convitesCount = entrada.invites.length;
+      const adultCount = Math.max(entrada.adultCount, 1 + convitesCount);
+      const slotsSemConvite = adultCount - convitesCount;
       const criadas = await tx.query<{ id: string }[]>(
         `INSERT INTO travel.trips (
            owner_user_id, title, description, start_date, end_date, duration_days, visibility, start_mode,
@@ -137,7 +150,7 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
           entrada.endDate,
           entrada.durationDays,
           entrada.startMode,
-          entrada.adultCount,
+          adultCount,
           entrada.childCount,
           entrada.budgetAmount,
           entrada.budgetCurrency,
@@ -149,7 +162,7 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
         [entrada.ownerId],
       );
       const nomeDoDono = perfis[0]?.display_name ?? 'Viajante 1';
-      await gravarParticipantes(tx, id, entrada.ownerId, nomeDoDono, entrada.adultCount, entrada.childCount);
+      await gravarParticipantes(tx, id, entrada.ownerId, nomeDoDono, slotsSemConvite, entrada.childCount);
       const convites = await gravarConvites(tx, id, entrada.ownerId, nomeDoDono, entrada.title, entrada.invites);
       for (const [ordem, destino] of entrada.destinations.entries()) {
         await tx.query(
@@ -407,8 +420,8 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
     });
   }
 
-  async carteira(donoId: string, filtro: FiltroDaCarteira): Promise<Carteira> {
-    const viagens = await this.listar(donoId, filtro);
+  async carteira(donoId: string, filtro: FiltroDaCarteira, idioma = 'pt-BR'): Promise<Carteira> {
+    const viagens = await this.listar(donoId, filtro, undefined, idioma);
     const totais = await this.dados.query<{ todas: string; proximas: string; rascunhos: string }[]>(
       `SELECT
          count(*)::text AS todas,
@@ -428,8 +441,8 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
     };
   }
 
-  async ficha(donoId: string, viagemId: string): Promise<ViagemLida | null> {
-    const viagens = await this.listar(donoId, 'todas', viagemId);
+  async ficha(donoId: string, viagemId: string, idioma = 'pt-BR'): Promise<ViagemLida | null> {
+    const viagens = await this.listar(donoId, 'todas', viagemId, idioma);
     return viagens[0] ?? null;
   }
 
@@ -562,7 +575,7 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
     return linhas.length === 0 ? 'ausente' : 'duplicado';
   }
 
-  private async listar(donoId: string, filtro: FiltroDaCarteira, viagemId?: string): Promise<ViagemLida[]> {
+  private async listar(donoId: string, filtro: FiltroDaCarteira, viagemId?: string, idioma = 'pt-BR'): Promise<ViagemLida[]> {
     const filtroSql =
       filtro === 'proximas' ? `AND ${STATUS} IN ('upcoming', 'happening')` : filtro === 'rascunhos' ? `AND ${STATUS} = 'draft'` : '';
     const linhas = await this.dados.query<LinhaViagem[]>(
@@ -584,13 +597,15 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
     );
     if (linhas.length === 0) return [];
     const destinos = await this.dados.query<LinhaDestino[]>(
-      `SELECT d.id, d.trip_id, d.city_id, c.name AS city_name, d.custom_name,
+      `SELECT d.id, d.trip_id, d.city_id, COALESCE(tc.translated_name, c.name) AS city_name, d.custom_name,
               d.arrival_date::text AS arrival_date, d.departure_date::text AS departure_date, d.sort_order
        FROM travel.trip_destinations d
        LEFT JOIN geography.cities c ON c.id = d.city_id
+       LEFT JOIN geography.geographic_translations tc
+         ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $2
        WHERE d.trip_id = ANY($1::uuid[])
        ORDER BY d.sort_order, d.id`,
-      [linhas.map((linha) => linha.id)],
+      [linhas.map((linha) => linha.id), idioma],
     );
     const porViagem = new Map<string, DestinoLido[]>();
     for (const destino of destinos) {

@@ -150,6 +150,8 @@ export interface ViagemRepositorio {
   teto(chave: string): Promise<number | null>;
   nomesDasCidades(ids: string[]): Promise<Map<string, string> | null>;
   moedaAtiva(codigo: string): Promise<boolean>;
+  /** Moeda de exibição do perfil (`display_currency`); null se ausente. */
+  moedaDoUsuario(userId: string): Promise<string | null>;
   criar(entrada: CriarViagem): Promise<{ id: string; convites: ConviteParaEnviar[] } | 'pessoa' | 'duplicado'>;
   atualizar(userId: string, viagemId: string, entrada: AtualizarViagem): Promise<'ok' | 'ausente' | 'proibido'>;
   convidar(userId: string, viagemId: string, convites: ConviteNovo[]): Promise<ConviteParaEnviar[] | 'ausente' | 'semConvite' | 'pessoa' | 'duplicado'>;
@@ -165,8 +167,8 @@ export interface ViagemRepositorio {
   passarPosse(userId: string, viagemId: string, participanteId: string): Promise<'ok' | 'ausente' | 'posse' | 'entrada' | 'sumido'>;
   publicar(userId: string, viagemId: string, visibility: 'private' | 'public'): Promise<'ok' | 'ausente' | 'publicar'>;
   clonar(userId: string, viagemId: string): Promise<string | 'ausente' | 'privada'>;
-  carteira(donoId: string, filtro: FiltroDaCarteira): Promise<Carteira>;
-  ficha(donoId: string, viagemId: string): Promise<ViagemLida | null>;
+  carteira(donoId: string, filtro: FiltroDaCarteira, idioma?: string): Promise<Carteira>;
+  ficha(donoId: string, viagemId: string, idioma?: string): Promise<ViagemLida | null>;
   guardarCapa(donoId: string, viagemId: string, chave: string): Promise<string | null | 'ausente' | 'proibido'>;
   chaveDaCapa(donoId: string, viagemId: string): Promise<string | null | 'ausente'>;
   renomear(userId: string, viagemId: string, participanteId: string, nome: string): Promise<'ok' | 'ausente' | 'proibido' | 'duplicado'>;

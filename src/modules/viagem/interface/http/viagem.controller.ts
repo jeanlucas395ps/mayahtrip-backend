@@ -43,8 +43,12 @@ export class ViagemController {
   constructor(@Inject(ViagemUseCase) private readonly viagens: ViagemUseCase) {}
 
   @Get()
-  async carteira(@Req() request: RequestComConta, @Query('filtro') filtro?: string): Promise<Carteira> {
-    const carteira = await this.viagens.carteira(request.contaId, filtro);
+  async carteira(
+    @Req() request: RequestComConta,
+    @Query('filtro') filtro?: string,
+    @Query('idioma') idioma?: string,
+  ): Promise<Carteira> {
+    const carteira = await this.viagens.carteira(request.contaId, filtro, idioma);
     if (carteira === 'filtro') throw new HttpException({ message: 'Filtro inválido.' }, HttpStatus.BAD_REQUEST);
     return carteira;
   }
@@ -140,8 +144,12 @@ export class ViagemController {
   }
 
   @Get(':id')
-  async ficha(@Req() request: RequestComConta, @Param('id') id: string): Promise<ViagemLida> {
-    const ficha = await this.viagens.ficha(request.contaId, id);
+  async ficha(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Query('idioma') idioma?: string,
+  ): Promise<ViagemLida> {
+    const ficha = await this.viagens.ficha(request.contaId, id, idioma);
     if (!ficha) throw new HttpException({ message: 'Viagem não encontrada.' }, HttpStatus.NOT_FOUND);
     return ficha;
   }
