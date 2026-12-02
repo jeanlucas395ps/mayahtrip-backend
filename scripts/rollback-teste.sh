@@ -21,7 +21,7 @@ ssh_teste env \
 set -euo pipefail
 $(cat "$SCRIPT_DIR/lib/api-release.sh")
 api_release_rollback "\$API_DIR"
-ECO="\$API_DIR/ecosystem.api-v2.cjs"
+ECO="\$API_DIR/ecosystem.api-v2.config.cjs"
 api_release_pm2_reload "\$PM2_NAME" "\$CURRENT_LINK" "\$ECO"
 REMOTE
 
