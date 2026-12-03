@@ -63,7 +63,7 @@ export interface DeslocamentoNovo {
   durationSeconds?: number;
 }
 
-export type FalhaRoteiro = 'ausente' | 'semEdicao' | 'dia' | 'parada' | 'destino' | 'longa' | 'roteiro';
+export type FalhaRoteiro = 'ausente' | 'semEdicao' | 'dia' | 'parada' | 'destino' | 'longa' | 'roteiro' | 'agenteAusente';
 
 export interface PedidoDeGeracao {
   interests?: string[];

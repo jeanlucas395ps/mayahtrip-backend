@@ -251,6 +251,12 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
         let preenchimento: { filledBy: 'catalog' | 'none' | 'openai'; stops: number };
         const precisaOpenAi = ePro && temOpenAi;
         if (precisaOpenAi) {
+          const agente = await tx.query(
+            `SELECT 1 FROM maya.maya_model_configs
+             WHERE is_active AND configuration->>'conversationType' = 'itinerary_day'
+             LIMIT 1`,
+          );
+          if (agente.length === 0) return 'agenteAusente';
           await limparParadasDoRoteiro(tx, roteiroId);
           await tx.query(
             `UPDATE itinerary.itinerary_days SET generation_error = NULL WHERE itinerary_id = $1`,
