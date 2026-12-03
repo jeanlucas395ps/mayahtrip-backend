@@ -69,6 +69,8 @@ export interface MidiaNova {
 
 export interface MidiaAvaliacao extends MidiaNova {
   mediaType: 'photo' | 'video';
+  /** Obrigatório para vídeo (CHECK duration_seconds BETWEEN 1 AND 60). */
+  durationSeconds?: number | null;
 }
 
 export interface AvaliacaoNova {
@@ -95,6 +97,7 @@ export type FalhaComunidade =
   | 'pessoa'
   | 'midia'
   | 'nota'
+  | 'legenda'
   | 'vazio'
   | 'nivel'
   | 'pedido'

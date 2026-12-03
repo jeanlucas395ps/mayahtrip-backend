@@ -261,6 +261,8 @@ export class ComunidadeController {
       width?: string;
       height?: string;
       mimes?: string;
+      durations?: string;
+      duration?: string;
       stopId?: string;
       markStopDone?: string;
     },
@@ -278,8 +280,12 @@ export class ComunidadeController {
       .split(',')
       .map((v) => v.trim())
       .filter(Boolean);
+    const durations = (corpoBruto.durations ?? corpoBruto.duration ?? '')
+      .split(',')
+      .map((v) => v.trim())
+      .filter(Boolean);
     const midias = (arquivos ?? []).map((arquivo, i) =>
-      fotoDe(arquivo, widths[i] ?? widths[0], heights[i] ?? heights[0], mimes[i]),
+      fotoDe(arquivo, widths[i] ?? widths[0], heights[i] ?? heights[0], mimes[i], durations[i] ?? durations[0]),
     );
     const markStopDone = corpoBruto.markStopDone === 'true' || corpoBruto.markStopDone === '1';
     return responder(
@@ -318,12 +324,15 @@ function fotoDe(
   width: string | undefined,
   height: string | undefined,
   mimeCampo?: string,
+  durationCampo?: string,
 ) {
+  const durationRaw = durationCampo != null && durationCampo !== '' ? Number(durationCampo) : null;
   return {
     bytes: arquivo?.buffer ?? Buffer.alloc(0),
     mime: mimeDeArquivo(arquivo, mimeCampo),
     width: Number(width),
     height: Number(height),
+    durationSeconds: durationRaw != null && Number.isFinite(durationRaw) ? durationRaw : null,
   };
 }
 
@@ -361,6 +370,7 @@ function ehFalha(valor: unknown): valor is FalhaComunidade {
     valor === 'pessoa' ||
     valor === 'midia' ||
     valor === 'nota' ||
+    valor === 'legenda' ||
     valor === 'vazio' ||
     valor === 'nivel' ||
     valor === 'pedido' ||
@@ -378,6 +388,9 @@ function httpDe(falha: FalhaComunidade): HttpException {
       { message: 'Envie 1 a 10 fotos (JPG/PNG/WebP) ou vídeos (MP4/MOV/WebM), até 50 MB cada.' },
       HttpStatus.BAD_REQUEST,
     );
+  }
+  if (falha === 'legenda') {
+    return new HttpException({ message: 'A legenda tem no máximo 500 caracteres.' }, HttpStatus.BAD_REQUEST);
   }
   if (falha === 'nota') return new HttpException({ message: 'A nota vai de 1 a 5.' }, HttpStatus.BAD_REQUEST);
   if (falha === 'vazio') return new HttpException({ message: 'Escreva o comentário.' }, HttpStatus.BAD_REQUEST);

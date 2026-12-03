@@ -3,6 +3,7 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { argon2id, hash } from 'argon2';
 import request from 'supertest';
+import sharp from 'sharp';
 import { DataSource } from 'typeorm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AppModule } from '../src/app.module';
@@ -152,6 +153,49 @@ describe('Comunidade e moderação (e2e, Postgres real)', () => {
       [[primeira.body.id, segunda.body.id]],
     );
     expect(posts.every((post) => post.visibility === 'public' && post.origin === 'review')).toBe(true);
+  });
+
+  it('KAN-185: review multipart com place UUID v5 + JPG (com e sem width/height) → 201; inválido → 400', async () => {
+    const autor = await entrar(app, enviarCodigoDeVerificacao);
+    const placeV5 = await lugarV5(dados, 'Parada Seed KAN-185');
+    const jpeg = await sharp({ create: { width: 32, height: 24, channels: 3, background: '#336699' } })
+      .jpeg()
+      .toBuffer();
+
+    const comDims = await request(app.getHttpServer())
+      .post(`/v1/places/${placeV5}/reviews`)
+      .set(auth(autor))
+      .field('rating', '5')
+      .field('reviewText', 'JPG com dims')
+      .field('width', '32')
+      .field('height', '24')
+      .attach('arquivos', jpeg, { filename: 'parada.jpg', contentType: 'image/jpeg' });
+    expect(comDims.status).toBe(201);
+    expect(comDims.body.origin).toBe('review');
+
+    const semDims = await request(app.getHttpServer())
+      .post(`/v1/places/${placeV5}/reviews`)
+      .set(auth(autor))
+      .field('rating', '4')
+      .field('reviewText', 'JPG sem dims')
+      .attach('arquivos', jpeg, { filename: 'parada.jpg', contentType: 'image/jpeg' });
+    expect(semDims.status).toBe(201);
+
+    const invalido = await request(app.getHttpServer())
+      .post(`/v1/places/${placeV5}/reviews`)
+      .set(auth(autor))
+      .field('rating', '5')
+      .attach('arquivos', Buffer.from('nao-e-imagem'), { filename: 'x.txt', contentType: 'text/plain' });
+    expect(invalido.status).toBe(400);
+    expect(invalido.status).not.toBe(500);
+    expect(invalido.body.message).toContain('Envie 1 a 10 fotos');
+    expect(invalido.body.stack).toBeUndefined();
+
+    const semArquivo = await request(app.getHttpServer())
+      .post(`/v1/places/${placeV5}/reviews`)
+      .set(auth(autor))
+      .field('rating', '5');
+    expect(semArquivo.status).toBe(400);
   });
 
   it('comenta em um nível e curte publicação e comentário', async () => {

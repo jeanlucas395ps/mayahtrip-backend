@@ -509,46 +509,56 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
   async avaliar(userId: string, placeId: string, entrada: AvaliacaoNova): Promise<PublicacaoLida | FalhaComunidade> {
     const lugar = await this.lugares([placeId]);
     if (lugar !== 'ok') return lugar;
-    if (entrada.rating < 1 || entrada.rating > 5) return 'nota';
+    if (!Number.isInteger(entrada.rating) || entrada.rating < 1 || entrada.rating > 5) return 'nota';
     if (!entrada.midias?.length || entrada.midias.length > 10) return 'midia';
     const texto = entrada.reviewText?.trim() || null;
-    const criadas = await this.dados.query<{ id: string }[]>(
-      `INSERT INTO community.posts (user_id, content, visibility, origin, status, published_at)
-       VALUES ($1, $2, 'public', 'review', 'published', clock_timestamp())
-       RETURNING id`,
-      [userId, texto ?? ''],
-    );
-    const postId = criadas[0].id;
-    await this.ligarLugares(postId, [placeId]);
-    const avaliacoes = await this.dados.query<{ id: string }[]>(
-      `INSERT INTO community.place_reviews (place_id, user_id, post_id, rating, review_text, status)
-       VALUES ($1, $2, $3, $4, $5, 'published')
-       RETURNING id`,
-      [placeId, userId, postId, entrada.rating, texto],
-    );
-    for (let i = 0; i < entrada.midias.length; i++) {
-      const midia = entrada.midias[i];
-      await this.dados.query(
-        `INSERT INTO community.post_media (post_id, media_type, storage_key, width, height, byte_size, is_cover)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [postId, midia.mediaType, midia.storageKey, midia.width, midia.height, midia.byteSize, i === 0],
+    if (texto && texto.length > 500) return 'legenda';
+    try {
+      const criadas = await this.dados.query<{ id: string }[]>(
+        `INSERT INTO community.posts (user_id, content, visibility, origin, status, published_at)
+         VALUES ($1, $2, 'public', 'review', 'published', clock_timestamp())
+         RETURNING id`,
+        [userId, texto ?? ''],
       );
-      await this.dados.query(
-        `INSERT INTO community.place_review_media (review_id, media_type, storage_key, width, height, byte_size, is_cover)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [avaliacoes[0].id, midia.mediaType, midia.storageKey, midia.width, midia.height, midia.byteSize, i === 0],
+      const postId = criadas[0].id;
+      await this.ligarLugares(postId, [placeId]);
+      const avaliacoes = await this.dados.query<{ id: string }[]>(
+        `INSERT INTO community.place_reviews (place_id, user_id, post_id, rating, review_text, status)
+         VALUES ($1, $2, $3, $4, $5, 'published')
+         RETURNING id`,
+        [placeId, userId, postId, entrada.rating, texto],
       );
+      for (let i = 0; i < entrada.midias.length; i++) {
+        const midia = entrada.midias[i];
+        const duracao = midia.mediaType === 'video' ? midia.durationSeconds ?? null : null;
+        await this.dados.query(
+          `INSERT INTO community.post_media (post_id, media_type, storage_key, width, height, byte_size, duration_seconds, is_cover)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [postId, midia.mediaType, midia.storageKey, midia.width, midia.height, midia.byteSize, duracao, i === 0],
+        );
+        await this.dados.query(
+          `INSERT INTO community.place_review_media (review_id, media_type, storage_key, width, height, byte_size, duration_seconds, is_cover)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [avaliacoes[0].id, midia.mediaType, midia.storageKey, midia.width, midia.height, midia.byteSize, duracao, i === 0],
+        );
+      }
+      if (entrada.markStopDone && entrada.stopId) {
+        await this.dados.query(
+          `UPDATE itinerary.itinerary_stops
+           SET completed_at = COALESCE(completed_at, clock_timestamp()), completed_by_user_id = COALESCE(completed_by_user_id, $2)
+           WHERE id = $1 AND completed_at IS NULL`,
+          [entrada.stopId, userId],
+        );
+      }
+      const lista = await this.listar(`WHERE p.id = $2 AND p.user_id = $1`, [userId, postId]);
+      return lista[0];
+    } catch (erro) {
+      const codigo = codigoDe(erro);
+      if (codigo === '23514') return 'midia';
+      if (codigo === '22001') return 'legenda';
+      if (codigo === '22P02') return 'midia'; // uuid/enum inválido
+      throw erro;
     }
-    if (entrada.markStopDone && entrada.stopId) {
-      await this.dados.query(
-        `UPDATE itinerary.itinerary_stops
-         SET completed_at = COALESCE(completed_at, clock_timestamp()), completed_by_user_id = COALESCE(completed_by_user_id, $2)
-         WHERE id = $1 AND completed_at IS NULL`,
-        [entrada.stopId, userId],
-      );
-    }
-    const lista = await this.listar(`WHERE p.id = $2 AND p.user_id = $1`, [userId, postId]);
-    return lista[0];
   }
 
   async nomeDe(userId: string): Promise<string> {

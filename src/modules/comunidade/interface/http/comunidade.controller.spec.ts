@@ -148,7 +148,13 @@ describe('ComunidadeController (HTTP)', () => {
         .field('height', '600')
         .attach('arquivo', PNG, { filename: 'a.png', contentType: 'image/png' });
       expect(res.status).toBe(201);
-      expect(uc.anexar).toHaveBeenCalledWith(CONTA_DE_TESTE, 'p1', { bytes: PNG, mime: 'image/png', width: 800, height: 600 });
+      expect(uc.anexar).toHaveBeenCalledWith(CONTA_DE_TESTE, 'p1', {
+        bytes: PNG,
+        mime: 'image/png',
+        width: 800,
+        height: 600,
+        durationSeconds: null,
+      });
     });
 
     it('sem arquivo o use case recebe bytes vazios (e decide recusar com "midia")', async () => {
@@ -341,6 +347,7 @@ describe('ComunidadeController (HTTP)', () => {
         .field('widths', '100, 200')
         .field('heights', '50')
         .field('mimes', 'image/jpg, video/mp4')
+        .field('durations', '0, 12')
         .field('stopId', ' s1 ')
         .field('markStopDone', 'true')
         .attach('arquivos', PNG, { filename: 'a.jpg', contentType: 'image/png' })
@@ -353,9 +360,9 @@ describe('ComunidadeController (HTTP)', () => {
         5,
         'Maravilhoso',
         [
-          { bytes: PNG, mime: 'image/jpeg', width: 100, height: 50 },
-          { bytes: PNG, mime: 'video/mp4', width: 200, height: 50 },
-          { bytes: PNG, mime: 'image/png', width: 100, height: 50 },
+          { bytes: PNG, mime: 'image/jpeg', width: 100, height: 50, durationSeconds: 0 },
+          { bytes: PNG, mime: 'video/mp4', width: 200, height: 50, durationSeconds: 12 },
+          { bytes: PNG, mime: 'image/png', width: 100, height: 50, durationSeconds: 0 },
         ],
         { stopId: 's1', markStopDone: true },
       );
@@ -364,7 +371,14 @@ describe('ComunidadeController (HTTP)', () => {
     it('aceita width/height singulares, markStopDone "1" e avaliação sem fotos nem texto', async () => {
       uc.avaliar.mockResolvedValue({ id: 'p1' });
       await enviar().field('rating', '4').field('width', '10').field('height', '20').field('markStopDone', '1').attach('arquivos', PNG, { filename: 'x.webp', contentType: 'application/octet-stream' });
-      expect(uc.avaliar).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'pl1', 4, null, [{ bytes: PNG, mime: 'image/webp', width: 10, height: 20 }], { stopId: null, markStopDone: true });
+      expect(uc.avaliar).toHaveBeenLastCalledWith(
+        CONTA_DE_TESTE,
+        'pl1',
+        4,
+        null,
+        [{ bytes: PNG, mime: 'image/webp', width: 10, height: 20, durationSeconds: null }],
+        { stopId: null, markStopDone: true },
+      );
       await enviar().field('rating', '3');
       expect(uc.avaliar).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'pl1', 3, null, [], { stopId: null, markStopDone: false });
     });
@@ -374,6 +388,18 @@ describe('ComunidadeController (HTTP)', () => {
       const res = await enviar().field('rating', 'ótimo');
       expect(Number.isNaN(uc.avaliar.mock.calls[0][2])).toBe(true);
       expect([res.status, res.body.message]).toEqual([400, 'A nota vai de 1 a 5.']);
+    });
+
+    it('KAN-185: arquivo inválido e legenda longa → 400, nunca 500', async () => {
+      uc.avaliar.mockResolvedValueOnce('midia');
+      const midia = await enviar().field('rating', '5').attach('arquivos', Buffer.from('x'), { filename: 'a.txt', contentType: 'text/plain' });
+      expect(midia.status).toBe(400);
+      expect(midia.status).not.toBe(500);
+      expect(midia.body.message).toContain('Envie 1 a 10 fotos');
+      expect(midia.body.stack).toBeUndefined();
+      uc.avaliar.mockResolvedValueOnce('legenda');
+      const legenda = await enviar().field('rating', '5').field('reviewText', 'x'.repeat(501)).attach('arquivos', PNG, { filename: 'a.jpg', contentType: 'image/jpeg' });
+      expect([legenda.status, legenda.body.message]).toEqual([400, 'A legenda tem no máximo 500 caracteres.']);
     });
   });
 
