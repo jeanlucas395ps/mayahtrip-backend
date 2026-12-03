@@ -32,6 +32,6 @@ import { CatalogoController } from './interface/http/catalogo.controller';
     { provide: CACHE_BUSCA_CATALOGO, useClass: RedisBuscaCatalogo },
     PlaceUpsertConsumerService,
   ],
-  exports: [GOOGLE_PLACES, CatalogoUseCase],
+  exports: [GOOGLE_PLACES, CATALOGO, CatalogoUseCase],
 })
 export class CatalogoModule {}

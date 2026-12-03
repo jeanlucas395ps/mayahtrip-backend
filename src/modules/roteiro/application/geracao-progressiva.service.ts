@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter } from 'node:events';
 import { DataSource } from 'typeorm';
 import { OpenAiCliente } from '../../maya/infrastructure/openai/openai.cliente';
+import { ResolucaoLugarService } from './resolucao-lugar.service';
 import { ChaveAusenteError } from '../../maya/domain/openai.erros';
 import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
 import {
@@ -46,6 +47,7 @@ export class GeracaoProgressivaService {
     @Inject(DataSource) private readonly dados: DataSource,
     @Optional() @Inject(NotificacaoUseCase) private readonly avisos?: NotificacaoUseCase,
     @Optional() @Inject(OpenAiCliente) private readonly openai?: OpenAiCliente,
+    @Optional() private readonly resolucao?: ResolucaoLugarService,
   ) {
     this.bus.setMaxListeners(50);
   }
@@ -489,13 +491,34 @@ export class GeracaoProgressivaService {
         titulosAnteriores.push(...titulos);
       }
 
-      this.emitir(jobId, { type: 'titles', jobId, stops: paradasEmitidas });
-      for (const parada of paradasEmitidas) {
+      if (this.resolucao) {
+        try {
+          await this.resolucao.resolverDoRoteiro(itineraryId);
+        } catch (erro) {
+          this.log.warn(`Resolução de lugares ${jobId}: ${erro instanceof Error ? erro.message : String(erro)}`);
+        }
+      }
+      const resolvidas = this.resolucao
+        ? await this.dados.query<{ id: string; title: string | null; place_id: string | null; day_number: number }[]>(
+            `SELECT s.id, s.title, s.place_id, d.day_number
+             FROM itinerary.itinerary_stops s
+             JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
+             WHERE d.itinerary_id = $1
+             ORDER BY d.day_number, s.sort_order, s.id`,
+            [itineraryId],
+          )
+        : [];
+      const paraEmitir =
+        resolvidas.length > 0
+          ? resolvidas.map((s) => ({ id: s.id, title: s.title ?? 'Parada', dayNumber: Number(s.day_number), placeId: s.place_id }))
+          : paradasEmitidas.map((s) => ({ ...s, placeId: null as string | null }));
+      this.emitir(jobId, { type: 'titles', jobId, stops: paraEmitir.map(({ placeId: _p, ...resto }) => resto) });
+      for (const parada of paraEmitir) {
         this.emitir(jobId, {
           type: 'stop_ready',
           jobId,
           stopId: parada.id,
-          placeId: null,
+          placeId: parada.placeId,
           title: parada.title,
         });
       }
