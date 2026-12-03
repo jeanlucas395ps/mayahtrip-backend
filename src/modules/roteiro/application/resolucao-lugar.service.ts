@@ -1,0 +1,349 @@
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { ConfigType } from '@nestjs/config';
+import { DataSource } from 'typeorm';
+import { GOOGLE_PLACES_CACHE_TTL_PADRAO_SEGUNDOS, googlePlacesConfig } from '../../../config/google-places.config';
+import { enriquecerUpsertGoogle } from '../../catalogo/application/enriquecer-upsert-google';
+import { idEstavelGoogle, slugDeTypesGoogle } from '../../catalogo/domain/categoria-lugar';
+import { CATALOGO, CatalogoRepositorio, PayloadUpsertOsm } from '../../catalogo/domain/ports/catalogo.port';
+import { GOOGLE_PLACES, GooglePlacesCliente, ResultadoGooglePlace } from '../../catalogo/domain/ports/google-places.port';
+import { CACHE_ROTEIRO_LUGAR, CacheRoteiroLugar } from '../domain/cache-roteiro-lugar.port';
+import { normalizarChaveLugar } from '../domain/distribuicao-roteiro';
+import {
+  CONCORRENCIA_RESOLUCAO,
+  DISTANCIA_BD_MAX_M,
+  RAIO_NEARBY_M,
+  TIMEOUT_BUSCA_MS,
+  TTL_CACHE_NEGATIVO_SEGUNDOS,
+  chaveCacheRoteiroLugar,
+  comTimeout,
+  distanciaMetros,
+  ehCacheNegativo,
+  lugarERelevante,
+  mapearComLimite,
+  parseCacheLugar,
+  resultadoSoLocalidade,
+} from '../domain/resolucao-lugar';
+
+export type FonteResolucao = 'redis' | 'catalog' | 'google' | 'not_found';
+
+export type ResultadoResolucao = {
+  stopId: string;
+  placeId: string | null;
+  fonte: FonteResolucao;
+  buscasGoogle: number;
+};
+
+type ParadaAlvo = {
+  id: string;
+  title: string | null;
+  city: string | null;
+  style: string | null;
+  location_name: string | null;
+  location_address: string | null;
+  location_lat: string | number | null;
+  location_lng: string | number | null;
+  place_id: string | null;
+  enrichment_status: string | null;
+};
+
+type CidadeRef = { id: string; name: string; lat: number | null; lng: number | null };
+
+/**
+ * KAN-192: resolve place_id na ordem Redis → catalog.places → Google Places (API New).
+ */
+@Injectable()
+export class ResolucaoLugarService {
+  private readonly log = new Logger(ResolucaoLugarService.name);
+
+  constructor(
+    @Inject(DataSource) private readonly dados: DataSource,
+    @Optional() @Inject(GOOGLE_PLACES) private readonly google?: GooglePlacesCliente,
+    @Optional() @Inject(CATALOGO) private readonly catalogo?: CatalogoRepositorio,
+    @Optional() @Inject(CACHE_ROTEIRO_LUGAR) private readonly cache?: CacheRoteiroLugar,
+    @Optional() @Inject(googlePlacesConfig.KEY) private readonly placesCfg?: ConfigType<typeof googlePlacesConfig>,
+  ) {}
+
+  get ttlPositivoSegundos(): number {
+    const ttl = Number(this.placesCfg?.cacheTtlSegundos);
+    return Number.isFinite(ttl) && ttl > 0 ? Math.floor(ttl) : GOOGLE_PLACES_CACHE_TTL_PADRAO_SEGUNDOS;
+  }
+
+  get idioma(): string {
+    return (this.placesCfg?.language || 'pt-BR').trim() || 'pt-BR';
+  }
+
+  async resolverDoRoteiro(itineraryId: string): Promise<ResultadoResolucao[]> {
+    const paradas = await this.dados.query<ParadaAlvo[]>(
+      `SELECT s.id, s.title, s.city, s.style,
+              s.location_name, s.location_address, s.location_lat, s.location_lng,
+              s.place_id, s.enrichment_status
+       FROM itinerary.itinerary_stops s
+       JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
+       WHERE d.itinerary_id = $1
+         AND (s.place_id IS NULL OR s.enrichment_status IN ('skeleton', 'not_found'))
+       ORDER BY d.day_number, s.sort_order, s.id`,
+      [itineraryId],
+    );
+    return mapearComLimite(paradas, CONCORRENCIA_RESOLUCAO, (parada) => this.resolverParada(parada));
+  }
+
+  async resolverParada(parada: ParadaAlvo): Promise<ResultadoResolucao> {
+    const nome = (parada.location_name || parada.title || '').trim();
+    if (!nome) return this.marcarNaoEncontrada(parada, 0, 'sem nome');
+
+    const lat = numero(parada.location_lat);
+    const lng = numero(parada.location_lng);
+    const cidade = await this.resolverCidade(parada.city);
+    const chave = chaveCacheRoteiroLugar({
+      nome,
+      cityId: cidade?.id ?? null,
+      lat,
+      lng,
+      idioma: this.idioma,
+    });
+
+    const doCache = parseCacheLugar(await this.lerCache(chave));
+    if (doCache) {
+      if (ehCacheNegativo(doCache)) {
+        this.loggar(parada.id, 'not_found', 0, true);
+        await this.atualizarParada(parada.id, null, 'not_found');
+        return { stopId: parada.id, placeId: null, fonte: 'not_found', buscasGoogle: 0 };
+      }
+      this.loggar(parada.id, 'redis', 0, true);
+      await this.atualizarParada(parada.id, doCache.placeId, 'ready');
+      return { stopId: parada.id, placeId: doCache.placeId, fonte: 'redis', buscasGoogle: 0 };
+    }
+
+    const doBd = await this.buscarNoCatalogo(nome, cidade?.id ?? null, lat, lng);
+    if (doBd) {
+      await this.gravarCache(chave, { placeId: doBd.placeId, googlePlaceId: doBd.googlePlaceId }, this.ttlPositivoSegundos);
+      this.loggar(parada.id, 'catalog', 0, false);
+      await this.atualizarParada(parada.id, doBd.placeId, 'ready');
+      return { stopId: parada.id, placeId: doBd.placeId, fonte: 'catalog', buscasGoogle: 0 };
+    }
+
+    const google = await this.buscarNoGoogle(nome, lat, lng, cidade);
+    if (google.lugar && this.catalogo) {
+      try {
+        const placeId = await this.persistirDoGoogle(google.lugar, cidade?.id ?? null);
+        await this.gravarCache(chave, { placeId, googlePlaceId: google.lugar.placeId }, this.ttlPositivoSegundos);
+        this.loggar(parada.id, 'google', google.buscas, false);
+        await this.atualizarParada(parada.id, placeId, 'ready');
+        return { stopId: parada.id, placeId, fonte: 'google', buscasGoogle: google.buscas };
+      } catch (erro) {
+        this.log.warn(`Upsert lugar ${parada.id}: ${erro instanceof Error ? erro.message : String(erro)}`);
+      }
+    }
+
+    await this.gravarCache(chave, { notFound: true }, TTL_CACHE_NEGATIVO_SEGUNDOS);
+    this.loggar(parada.id, 'not_found', google.buscas, false);
+    await this.atualizarParada(parada.id, null, 'not_found');
+    return { stopId: parada.id, placeId: null, fonte: 'not_found', buscasGoogle: google.buscas };
+  }
+
+  private async buscarNoCatalogo(
+    nome: string,
+    cityId: string | null,
+    lat: number | null,
+    lng: number | null,
+  ): Promise<{ placeId: string; googlePlaceId: string | null } | null> {
+    const chaveNome = normalizarChaveLugar(nome);
+    if (!chaveNome) return null;
+    const linhas = await this.listarCandidatosCatalogo(nome, cityId);
+    const equivalentes = linhas.filter((l) => normalizarChaveLugar(l.name) === chaveNome);
+    const comDistancia = equivalentes.filter((l) => {
+      if (lat == null || lng == null) return true;
+      const plat = numero(l.latitude);
+      const plng = numero(l.longitude);
+      if (plat == null || plng == null) return true;
+      return distanciaMetros(lat, lng, plat, plng) <= DISTANCIA_BD_MAX_M;
+    });
+    const escolhido = (lat != null && lng != null
+      ? [...comDistancia].sort((a, b) => {
+          const da = distanciaOpcional(lat, lng, a.latitude, a.longitude);
+          const db = distanciaOpcional(lat, lng, b.latitude, b.longitude);
+          return da - db;
+        })
+      : comDistancia)[0];
+    if (!escolhido) return null;
+    return { placeId: escolhido.id, googlePlaceId: escolhido.google_place_id };
+  }
+
+  private async listarCandidatosCatalogo(
+    nome: string,
+    cityId: string | null,
+  ): Promise<{ id: string; name: string; latitude: string | number | null; longitude: string | number | null; google_place_id: string | null }[]> {
+    const sqlBase = `
+      SELECT p.id, p.name, p.latitude, p.longitude, r.external_id AS google_place_id
+      FROM catalog.places p
+      LEFT JOIN catalog.place_external_references r
+        ON r.place_id = p.id AND r.provider = 'google_places'
+      WHERE p.status = 'active'`;
+    if (cityId) {
+      try {
+        const porUnaccent = await this.dados.query<{ id: string; name: string; latitude: string | number | null; longitude: string | number | null; google_place_id: string | null }[]>(
+          `${sqlBase} AND p.city_id = $1 AND lower(unaccent(p.name)) = lower(unaccent($2)) LIMIT 20`,
+          [cityId, nome.slice(0, 255)],
+        );
+        if (porUnaccent.length > 0) return porUnaccent;
+      } catch {
+        /* unaccent pode não existir */
+      }
+      return this.dados.query(
+        `${sqlBase} AND p.city_id = $1 ORDER BY p.name LIMIT 80`,
+        [cityId],
+      );
+    }
+    return this.dados.query(`${sqlBase} ORDER BY p.name LIMIT 80`, []);
+  }
+
+  private async buscarNoGoogle(
+    nome: string,
+    lat: number | null,
+    lng: number | null,
+    cidade: CidadeRef | null,
+  ): Promise<{ lugar: ResultadoGooglePlace | null; buscas: number }> {
+    if (!this.google) return { lugar: null, buscas: 0 };
+    const biasLat = lat ?? cidade?.lat ?? null;
+    const biasLng = lng ?? cidade?.lng ?? null;
+    if (biasLat == null || biasLng == null) return { lugar: null, buscas: 0 };
+
+    let buscas = 0;
+    buscas += 1;
+    const texto = await comTimeout(
+      this.google.textSearch({
+        query: nome,
+        lat: biasLat,
+        lng: biasLng,
+        idioma: this.idioma,
+        page: 1,
+        pageSize: 5,
+      }),
+      TIMEOUT_BUSCA_MS,
+    );
+    let items = texto?.items ?? [];
+    if (items.length === 0) {
+      buscas += 1;
+      const perto = await comTimeout(
+        this.google.nearby({
+          lat: biasLat,
+          lng: biasLng,
+          idioma: this.idioma,
+          page: 1,
+          pageSize: 5,
+          radiusM: RAIO_NEARBY_M,
+        }),
+        TIMEOUT_BUSCA_MS,
+      );
+      items = perto?.items ?? [];
+    }
+    const candidatos = items.filter((item) => !resultadoSoLocalidade(item.types));
+    const relevante = candidatos.find((item) => lugarERelevante(nome, item.name)) ?? null;
+    return { lugar: relevante, buscas };
+  }
+
+  private async persistirDoGoogle(hit: ResultadoGooglePlace, cityId: string | null): Promise<string> {
+    const base: PayloadUpsertOsm = {
+      placeId: idEstavelGoogle(hit.placeId),
+      provider: 'google_places',
+      externalId: hit.placeId,
+      osmType: 'google',
+      osmId: hit.placeId,
+      name: hit.name,
+      lat: hit.lat,
+      lng: hit.lng,
+      categorySlug: slugDeTypesGoogle(hit.types),
+      cityName: null,
+      countryCode: null,
+      neighborhood: null,
+      line1: hit.address ?? null,
+      displayName: hit.address ?? hit.name,
+      idioma: this.idioma === 'en' || this.idioma === 'es' ? this.idioma : 'pt-BR',
+      googlePhotoReference: hit.photoReference ?? null,
+      rating: hit.rating ?? null,
+      userRatingsTotal: hit.userRatingsTotal ?? null,
+      types: hit.types,
+    };
+    const enriquecido = this.google ? await enriquecerUpsertGoogle(this.google, base) : base;
+    const placeId = await this.catalogo!.upsertDeOsm(enriquecido);
+    if (cityId) {
+      await this.dados.query(`UPDATE catalog.places SET city_id = COALESCE(city_id, $2) WHERE id = $1`, [
+        placeId,
+        cityId,
+      ]);
+    }
+    try {
+      await this.catalogo!.enfileirarUpsertOsm(enriquecido, 'catalog.place_upsert');
+    } catch {
+      /* outbox/Kafka opcional */
+    }
+    return placeId;
+  }
+
+  private async resolverCidade(nome: string | null): Promise<CidadeRef | null> {
+    const chave = normalizarChaveLugar(nome ?? '');
+    if (!chave) return null;
+    const linhas = await this.dados.query<{ id: string; name: string; latitude: string | number | null; longitude: string | number | null }[]>(
+      `SELECT id, name, latitude, longitude FROM geography.cities ORDER BY name LIMIT 500`,
+      [],
+    );
+    const hit = linhas.find((c) => normalizarChaveLugar(c.name) === chave);
+    if (!hit) return null;
+    return { id: hit.id, name: hit.name, lat: numero(hit.latitude), lng: numero(hit.longitude) };
+  }
+
+  private async atualizarParada(id: string, placeId: string | null, status: 'ready' | 'not_found'): Promise<void> {
+    await this.dados.query(
+      `UPDATE itinerary.itinerary_stops
+          SET place_id = $2, enrichment_status = $3
+        WHERE id = $1`,
+      [id, placeId, status],
+    );
+  }
+
+  private async marcarNaoEncontrada(parada: ParadaAlvo, buscas: number, _motivo: string): Promise<ResultadoResolucao> {
+    this.loggar(parada.id, 'not_found', buscas, false);
+    await this.atualizarParada(parada.id, null, 'not_found');
+    return { stopId: parada.id, placeId: null, fonte: 'not_found', buscasGoogle: buscas };
+  }
+
+  private async lerCache(chave: string): Promise<string | null> {
+    if (!this.cache) return null;
+    return this.cache.get(chave);
+  }
+
+  private async gravarCache(chave: string, valor: object, ttl: number): Promise<void> {
+    if (!this.cache) return;
+    await this.cache.set(chave, JSON.stringify(valor), ttl);
+  }
+
+  private loggar(stopId: string, fonte: FonteResolucao, buscasGoogle: number, cacheHit: boolean): void {
+    this.log.log(
+      JSON.stringify({
+        stopId,
+        fonte,
+        buscasGoogle,
+        cacheHit,
+        ttlCache: fonte === 'not_found' && !cacheHit ? TTL_CACHE_NEGATIVO_SEGUNDOS : this.ttlPositivoSegundos,
+      }),
+    );
+  }
+}
+
+function numero(valor: string | number | null | undefined): number | null {
+  if (valor == null || valor === '') return null;
+  const n = Number(valor);
+  return Number.isFinite(n) ? n : null;
+}
+
+function distanciaOpcional(
+  lat: number,
+  lng: number,
+  plat: string | number | null,
+  plng: string | number | null,
+): number {
+  const a = numero(plat);
+  const b = numero(plng);
+  if (a == null || b == null) return Number.POSITIVE_INFINITY;
+  return distanciaMetros(lat, lng, a, b);
+}

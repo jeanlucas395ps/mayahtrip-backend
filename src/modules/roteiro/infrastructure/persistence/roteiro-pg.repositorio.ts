@@ -633,7 +633,7 @@ function paradaDe(linha: ParadaLinha): ParadaLida {
     startTime: linha.start_time ? linha.start_time.slice(0, 5) : null,
     durationMinutes: linha.duration_minutes,
     done: linha.completed_at !== null,
-    enrichmentStatus: linha.enrichment_status === 'skeleton' ? 'skeleton' : 'ready',
+    enrichmentStatus: linha.enrichment_status === 'skeleton' || linha.enrichment_status === 'not_found' ? linha.enrichment_status : 'ready',
     city: linha.city ?? null,
     style,
     description: linha.description ?? null,

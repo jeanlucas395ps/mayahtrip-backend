@@ -8,7 +8,7 @@ export interface ParadaLida {
   startTime: string | null;
   durationMinutes: number | null;
   done: boolean;
-  enrichmentStatus?: 'skeleton' | 'ready';
+  enrichmentStatus?: 'skeleton' | 'ready' | 'not_found';
   city?: string | null;
   style?: string | null;
   description?: string | null;
