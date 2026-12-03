@@ -119,6 +119,22 @@ describe('ViagemController e ConviteController (HTTP)', () => {
       expect(viagens.atualizar).toHaveBeenCalledWith(CONTA_DE_TESTE, V, expect.objectContaining({ title: 'Nova', durationDays: 3 }));
       await http().patch(`/v1/trips/${V}`).send({ durationDays: 0 }).expect(400);
     });
+
+    it('KAN-176: PATCH com destinations (cityId e customName) e rejeita item inválido', async () => {
+      await http()
+        .patch(`/v1/trips/${V}`)
+        .send({ destinations: [{ cityId: CIDADE }, { customName: 'Lisbon' }] })
+        .expect(200);
+      expect(viagens.atualizar).toHaveBeenCalledWith(
+        CONTA_DE_TESTE,
+        V,
+        expect.objectContaining({
+          destinations: [{ cityId: CIDADE }, { customName: 'Lisbon' }],
+        }),
+      );
+      await http().patch(`/v1/trips/${V}`).send({ destinations: [{ cityId: 'nao-uuid' }] }).expect(400);
+      await http().patch(`/v1/trips/${V}`).send({ title: 'Só título', startDate: '2026-06-01', endDate: '2026-06-05' }).expect(200);
+    });
   });
 
   describe('convites da viagem', () => {

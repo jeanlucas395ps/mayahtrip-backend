@@ -44,10 +44,12 @@ export class ConviteDto {
 }
 
 export class DestinoDto {
+  /** UUID da cidade (v4 ou v5 do seed/geografia). Contrato PATCH: cityId e/ou customName. */
   @IsOptional()
-  @IsUUID()
+  @IsUUID('all')
   cityId?: string | null;
 
+  /** Destino livre quando não há cityId de catálogo. */
   @IsOptional()
   @IsString()
   @MaxLength(150)

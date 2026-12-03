@@ -218,10 +218,11 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
       }
 
       if (entrada.destinations) {
+        // KAN-176: a tabela real é itinerary.trip_itineraries (typo itineraries → 500).
         await tx.query(
           `UPDATE itinerary.itinerary_days d
            SET trip_destination_id = NULL
-           FROM itinerary.itineraries i
+           FROM itinerary.trip_itineraries i
            WHERE d.itinerary_id = i.id AND i.trip_id = $1`,
           [viagemId],
         );
