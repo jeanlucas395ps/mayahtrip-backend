@@ -123,11 +123,13 @@ describe('Viagem (e2e, Postgres real)', () => {
     expect(casal.status).toBe(201);
     expect(casal.body.adultCount).toBe(2);
     expect(casal.body.participants).toHaveLength(2);
+    // KAN-158: convidado pendente usa Viajante N, nunca a local-part do e-mail.
     expect(casal.body.participants.map((p: { displayName: string; role: string }) => [p.displayName, p.role])).toEqual([
       ['Pessoa E2E', 'owner'],
-      [emailCasal.slice(0, emailCasal.indexOf('@')), 'supreme_traveler'],
+      ['Viajante 1', 'supreme_traveler'],
     ]);
-    expect(casal.body.participants.some((p: { displayName: string }) => /^Viajante \d+$/.test(p.displayName))).toBe(false);
+    const localCasal = emailCasal.slice(0, emailCasal.indexOf('@'));
+    expect(casal.body.participants.some((p: { displayName: string }) => p.displayName === localCasal)).toBe(false);
     const convitesCasal = await dados.query(`SELECT 1 FROM travel.trip_invitations WHERE trip_id = $1`, [casal.body.id]);
     expect(convitesCasal).toHaveLength(1);
 
@@ -151,7 +153,10 @@ describe('Viagem (e2e, Postgres real)', () => {
     expect(dois.body.participants.map((p: { role: string | null }) => p.role).sort()).toEqual(
       ['junior_assistant', 'owner', 'supreme_traveler'].sort(),
     );
-    expect(dois.body.participants.some((p: { displayName: string }) => /^Viajante \d+$/.test(p.displayName))).toBe(false);
+    // KAN-158: convites pendentes usam Viajante N (não a local-part).
+    const locais = [emailA, emailB].map((e) => e.slice(0, e.indexOf('@')));
+    expect(dois.body.participants.every((p: { displayName: string }) => !locais.includes(p.displayName))).toBe(true);
+    expect(dois.body.participants.filter((p: { displayName: string }) => /^Viajante \d+$/.test(p.displayName))).toHaveLength(2);
   });
 
   it('KAN-156: destinations[0].cityName no idioma pedido (pt-BR / en / es)', async () => {
@@ -492,11 +497,16 @@ describe('Viagem (e2e, Postgres real)', () => {
       [emailNovo, 'es'],
     ]);
     expect(JSON.stringify(criada.body)).not.toContain(envios[0].token);
+    const localConvidado = convidado.email.slice(0, convidado.email.indexOf('@'));
+    const localNovo = `novo-${marca}`;
+    expect(criada.body.participants.map((item: { displayName: string }) => item.displayName)).not.toEqual(
+      expect.arrayContaining([localConvidado, localNovo]),
+    );
     expect(criada.body.participants.map((item: { displayName: string; role: string | null; joined: boolean }) => [item.displayName, item.role, item.joined])).toEqual(
       expect.arrayContaining([
         ['Pessoa E2E', 'owner', true],
-        [convidado.email.slice(0, convidado.email.indexOf('@')), 'experienced_traveler', false],
-        [`novo-${marca}`, 'junior_assistant', false],
+        ['Viajante 1', 'experienced_traveler', false],
+        ['Viajante 2', 'junior_assistant', false],
       ]),
     );
 
@@ -547,6 +557,11 @@ describe('Viagem (e2e, Postgres real)', () => {
     const aceita = await request(app.getHttpServer()).post('/v1/invitations/accept').set('Authorization', `Bearer ${convidado.access}`).send({ token: doConvidado?.token });
     expect(aceita.status).toBe(201);
     expect(aceita.body.view).toEqual({ itinerary: true, edit: true, expenses: true, documents: true });
+    // KAN-158: após accept, displayName = nome do perfil (sufixo se colidir com o dono).
+    const aceito = aceita.body.participants.find((p: { userId: string | null }) => p.userId === convidado.userId);
+    expect(aceito?.displayName).toMatch(/^Pessoa E2E( \d+)?$/);
+    expect(aceito?.displayName).not.toBe(localConvidado);
+    expect(aceito?.joined).toBe(true);
     expect((await request(app.getHttpServer()).post('/v1/invitations/accept').set('Authorization', `Bearer ${convidado.access}`).send({ token: doConvidado?.token })).body.message).toBe('Este convite já foi usado.');
 
     const novo = await entrar(app, enviarCodigoDeVerificacao, emailNovo);

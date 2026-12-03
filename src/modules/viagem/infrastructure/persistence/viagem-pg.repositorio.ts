@@ -290,11 +290,29 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
        WHERE id = $1`,
       [convite.id, userId],
     );
+    // KAN-158: após aceite, displayName = nome do perfil (nunca local-part).
+    const perfis = await tx.query<{ display_name: string }[]>(
+      `SELECT display_name FROM identity.user_profiles WHERE user_id = $1`,
+      [userId],
+    );
+    const base = (perfis[0]?.display_name || '').trim() || 'Viajante';
+    const usados = await tx.query<{ display_name: string }[]>(
+      `SELECT display_name FROM travel.trip_participants
+       WHERE trip_id = $1 AND removed_at IS NULL AND id <> $2`,
+      [convite.trip_id, convite.participant_id],
+    );
+    const set = new Set(usados.map((u) => u.display_name.trim().toLowerCase()));
+    let nomePerfil = base;
+    if (set.has(nomePerfil.toLowerCase())) {
+      let n = 2;
+      while (set.has(`${base} ${n}`.toLowerCase())) n += 1;
+      nomePerfil = `${base} ${n}`;
+    }
     await tx.query(
       `UPDATE travel.trip_participants
-       SET user_id = $2, joined_at = clock_timestamp()
+       SET user_id = $2, joined_at = clock_timestamp(), display_name = $3
        WHERE id = $1 AND removed_at IS NULL`,
-      [convite.participant_id, userId],
+      [convite.participant_id, userId, nomePerfil],
     );
     return { tripId: convite.trip_id };
   }
@@ -852,15 +870,22 @@ async function gravarConvites(
 ): Promise<ConviteParaEnviar[]> {
   const enviados: ConviteParaEnviar[] = [];
   const idiomaDeQuemConvida = await idiomaDe(tx, convidadoPor);
+  // KAN-158: nome provisório genérico (Viajante N), nunca a local-part do e-mail.
+  const nomes = await tx.query<{ display_name: string }[]>(
+    `SELECT display_name FROM travel.trip_participants WHERE trip_id = $1 AND removed_at IS NULL`,
+    [viagemId],
+  );
+  const usados = new Set(nomes.map((n) => n.display_name.trim().toLowerCase()));
+  const proximoViajante = (): string => {
+    let numero = 1;
+    while (usados.has(`viajante ${numero}`)) numero += 1;
+    const nome = `Viajante ${numero}`;
+    usados.add(nome.toLowerCase());
+    return nome;
+  };
   for (const convite of convites) {
     const email = convite.email.trim().toLowerCase();
-    const nome = nomeDoEmail(convite.email);
-    const ocupado = await tx.query<{ id: string }[]>(
-      `SELECT id FROM travel.trip_participants
-       WHERE trip_id = $1 AND removed_at IS NULL AND lower(display_name) = lower($2)`,
-      [viagemId, nome],
-    );
-    if (ocupado.length > 0) throw new FalhaNaViagem('duplicado');
+    const nome = proximoViajante();
     const pendente = await tx.query<{ id: string }[]>(
       `SELECT id FROM travel.trip_invitations
        WHERE trip_id = $1 AND lower(invited_email) = $2 AND status = 'pending'`,
@@ -937,11 +962,6 @@ async function idiomaDe(tx: { query: DataSource['query'] }, userId: string): Pro
   const locale = linhas[0]?.locale;
   if (locale === 'pt-BR' || locale === 'en' || locale === 'es') return locale;
   return 'pt-BR';
-}
-
-function nomeDoEmail(email: string): string {
-  const limpo = email.trim();
-  return limpo.slice(0, limpo.indexOf('@')).slice(0, 120);
 }
 
 function hashDe(token: string): string {
