@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { OpenAiCliente, AgenteOpenAi, MensagemOpenAi } from '../infrastructure/openai/openai.cliente';
 
 export interface Agente {
   id: string;
@@ -46,7 +47,10 @@ const COTA_PRO_DIA = Number(process.env.MAYA_PRO_DAILY_LIMIT || 1000);
 
 @Injectable()
 export class MayaUseCase {
-  constructor(@Inject(DataSource) private readonly dados: DataSource) {}
+  constructor(
+    @Inject(DataSource) private readonly dados: DataSource,
+    @Inject(OpenAiCliente) private readonly openai: OpenAiCliente,
+  ) {}
 
   async listarConversas(
     userId: string,
@@ -128,19 +132,17 @@ export class MayaUseCase {
       })),
     ];
 
-    const resposta =
-      (await this.chamarOpenAi(agente.modelName, agente.maxTokens, agente.temperature, mensagensOpenAi)) ??
-      RESPOSTA_FALLBACK[locale] ??
-      RESPOSTA_FALLBACK['pt-BR'];
+    const chamada = await this.chamarOpenAi(agente.modelName, agente.maxTokens, agente.temperature, mensagensOpenAi);
+    const resposta = chamada?.conteudo ?? RESPOSTA_FALLBACK[locale] ?? RESPOSTA_FALLBACK['pt-BR'];
 
     const assistente = await this.dados.query<{ id: string }[]>(
       `INSERT INTO maya.maya_messages (conversation_id, role, content, model) VALUES ($1, 'assistant', $2, $3) RETURNING id`,
-      [conversa, resposta, agente.modelName],
+      [conversa, resposta, chamada?.modelo ?? agente.modelName],
     );
     await this.dados.query(
       `INSERT INTO maya.maya_usage (user_id, conversation_id, model, input_tokens, output_tokens)
        VALUES ($1, $2, $3, $4, $5)`,
-      [userId, conversa, agente.modelName, content.length, resposta.length],
+      [userId, conversa, chamada?.modelo ?? agente.modelName, chamada?.tokensEntrada ?? 0, chamada?.tokensSaida ?? 0],
     );
     return { conversationId: conversa, messageId: assistente[0].id, answer: resposta, plan: plano };
   }
@@ -250,12 +252,11 @@ export class MayaUseCase {
   async sandbox(id: string, question: string): Promise<{ answer: string } | 'ausente'> {
     const agente = await this.porId(id);
     if (!agente) return 'ausente';
-    const resposta =
-      (await this.chamarOpenAi(agente.modelName, agente.maxTokens, agente.temperature, [
-        { role: 'system', content: agente.prompts?.trim() || PROMPT_DRAWER },
-        { role: 'user', content: question || 'Olá' },
-      ])) ?? `${agente.name}: ${RESPOSTA_FALLBACK['pt-BR']}`;
-    return { answer: resposta };
+    const chamada = await this.chamarOpenAi(agente.modelName, agente.maxTokens, agente.temperature, [
+      { role: 'system', content: agente.prompts?.trim() || PROMPT_DRAWER },
+      { role: 'user', content: question || 'Olá' },
+    ]);
+    return { answer: chamada?.conteudo ?? `${agente.name}: ${RESPOSTA_FALLBACK['pt-BR']}` };
   }
 
   private async participaDaViagem(userId: string, tripId: string): Promise<boolean> {
@@ -322,16 +323,13 @@ export class MayaUseCase {
     maxTokens: number;
     temperature: number;
   } | null> {
-    const linhas = await this.dados.query<{ model_name: string; configuration: Record<string, unknown> }[]>(
-      `SELECT model_name, configuration FROM maya.maya_model_configs WHERE is_active ORDER BY (configuration->>'sortOrder')::int NULLS LAST, created_at LIMIT 1`,
-    );
-    if (!linhas[0]) return null;
-    const config = linhas[0].configuration ?? {};
+    const agente = await this.openai.buscarAgente('trip_advisor');
+    if (!agente) return null;
     return {
-      modelName: linhas[0].model_name,
-      prompts: String(config.prompts ?? PROMPT_DRAWER),
-      maxTokens: Number(config.maxTokens ?? 1000),
-      temperature: Number(config.temperature ?? 0.2),
+      modelName: agente.modelName,
+      prompts: agente.prompts?.trim() ? agente.prompts : PROMPT_DRAWER,
+      maxTokens: Number.isFinite(agente.maxTokens) ? agente.maxTokens : 1000,
+      temperature: Number.isFinite(agente.temperature) ? agente.temperature : 0.2,
     };
   }
 
@@ -340,30 +338,31 @@ export class MayaUseCase {
     maxTokens: number,
     temperature: number,
     messages: { role: string; content: string }[],
-  ): Promise<string | null> {
-    const key = (process.env.OPENAI_API_KEY ?? '').trim();
-    if (!key) return null;
+  ): Promise<{ conteudo: string; modelo: string; tokensEntrada: number; tokensSaida: number } | null> {
+    const agente: AgenteOpenAi = {
+      modelName: model || 'gpt-4o-mini',
+      prompts: '',
+      maxTokens: Math.min(Math.max(maxTokens || 800, 64), 4000),
+      temperature: Number.isFinite(temperature) ? temperature : 0.2,
+      timeoutMs: 60_000,
+      responseFormat: 'text',
+      conversationType: 'trip_advisor',
+    };
     try {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${key}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: model || 'gpt-4o-mini',
-          messages,
-          max_tokens: Math.min(Math.max(maxTokens || 800, 64), 4000),
-          temperature: Number.isFinite(temperature) ? temperature : 0.2,
-        }),
-        signal: AbortSignal.timeout(60_000),
+      const resposta = await this.openai.completar({
+        tipoAgente: 'trip_advisor',
+        agente,
+        mensagens: messages.map((m) => ({
+          role: m.role === 'assistant' ? 'assistant' : m.role === 'system' ? 'system' : 'user',
+          content: m.content,
+        })) as MensagemOpenAi[],
       });
-      if (!res.ok) return null;
-      const json = (await res.json()) as {
-        choices?: { message?: { content?: string } }[];
+      return {
+        conteudo: resposta.conteudo,
+        modelo: resposta.modelo,
+        tokensEntrada: resposta.tokensEntrada,
+        tokensSaida: resposta.tokensSaida,
       };
-      const texto = json.choices?.[0]?.message?.content?.trim();
-      return texto || null;
     } catch {
       return null;
     }

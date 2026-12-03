@@ -1,6 +1,8 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter } from 'node:events';
 import { DataSource } from 'typeorm';
+import { OpenAiCliente } from '../../maya/infrastructure/openai/openai.cliente';
+import { ChaveAusenteError } from '../../maya/domain/openai.erros';
 import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
 import {
   CandidatoParada,
@@ -31,6 +33,7 @@ export class GeracaoProgressivaService {
   constructor(
     @Inject(DataSource) private readonly dados: DataSource,
     @Optional() @Inject(NotificacaoUseCase) private readonly avisos?: NotificacaoUseCase,
+    @Optional() @Inject(OpenAiCliente) private readonly openai?: OpenAiCliente,
   ) {
     this.bus.setMaxListeners(50);
   }
@@ -210,7 +213,10 @@ export class GeracaoProgressivaService {
     viagemId: string,
   ): Promise<{ dayNumber: number; title: string; cityName?: string | null }[]> {
     const key = (process.env.OPENAI_API_KEY ?? '').trim();
-    if (!key) return [];
+    if (!key) {
+      if (this.openai) throw new ChaveAusenteError();
+      return [];
+    }
     const viagens = await this.dados.query<{ title: string; destinos: string; dias: string; pace: string | null }[]>(
       `SELECT t.title,
               COALESCE(string_agg(COALESCE(c.name, d.custom_name), ', ' ORDER BY d.sort_order), '') AS destinos,
@@ -236,33 +242,46 @@ export class GeracaoProgressivaService {
     const dias = Math.max(1, Number(viagens[0].dias) || 1);
     const ritmo = normalizarRitmo(viagens[0].pace);
     const teto = ritmo === 'tranquilo' ? 3 : 6;
+    const mensagens = [
+      {
+        role: 'system' as const,
+        content:
+          'Você monta roteiros de viagem. Responda só JSON: {"stops":[{"dayNumber":1,"title":"Nome do lugar","cityName":"Cidade"}]}. ' +
+          `Distribua pelos ${dias} dias (cada dia 1..${dias} com paradas). Ritmo ${ritmo}: no máximo ${teto} paradas por dia. ` +
+          'Não misture cidades diferentes no mesmo dia. Títulos curtos de POIs reais.',
+      },
+      {
+        role: 'user' as const,
+        content: `Viagem "${viagens[0].title}" em ${viagens[0].destinos || 'destino'} (${dias} dias). Sugira paradas.`,
+      },
+    ];
     try {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: process.env.MAYA_ITINERARY_MODEL || 'gpt-4o-mini',
-          temperature: 0.4,
-          max_tokens: 1600,
-          messages: [
-            {
-              role: 'system',
-              content:
-                'Você monta roteiros de viagem. Responda só JSON: {"stops":[{"dayNumber":1,"title":"Nome do lugar","cityName":"Cidade"}]}. ' +
-                `Distribua pelos ${dias} dias (cada dia 1..${dias} com paradas). Ritmo ${ritmo}: no máximo ${teto} paradas por dia. ` +
-                'Não misture cidades diferentes no mesmo dia. Títulos curtos de POIs reais.',
-            },
-            {
-              role: 'user',
-              content: `Viagem "${viagens[0].title}" em ${viagens[0].destinos || 'destino'} (${dias} dias). Sugira paradas.`,
-            },
-          ],
-        }),
-        signal: AbortSignal.timeout(45_000),
-      });
-      if (!res.ok) return [];
-      const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-      const texto = json.choices?.[0]?.message?.content ?? '';
+      let texto = '';
+      if (this.openai) {
+        const resposta = await this.openai.completar({
+          tipoAgente: 'itinerary_day',
+          mensagens,
+          responseFormat: 'json_object',
+          maxTokens: 1600,
+          timeoutMs: 45_000,
+        });
+        texto = resposta.conteudo;
+      } else {
+        const res = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: process.env.MAYA_ITINERARY_MODEL || 'gpt-4o-mini',
+            temperature: 0.4,
+            max_tokens: 1600,
+            messages: mensagens,
+          }),
+          signal: AbortSignal.timeout(45_000),
+        });
+        if (!res.ok) return [];
+        const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+        texto = json.choices?.[0]?.message?.content ?? '';
+      }
       const match = texto.match(/\{[\s\S]*\}/);
       if (!match) return [];
       const parsed = JSON.parse(match[0]) as {
@@ -276,7 +295,10 @@ export class GeracaoProgressivaService {
           title: String(s.title).slice(0, 120),
           cityName: s.cityName ? String(s.cityName).slice(0, 80) : null,
         }));
-    } catch {
+    } catch (erro) {
+      if (erro instanceof ChaveAusenteError || erro instanceof Error && erro.name === 'ChaveAusente') {
+        throw erro;
+      }
       return [];
     }
   }
