@@ -596,12 +596,11 @@ async function lugarV5ComCidade(
   const cityName = `Cidade ${marca}`;
   await dados.query(`INSERT INTO geography.countries (id, name) VALUES ($1, $2)`, [pais, `Pais ${marca}`]);
   await dados.query(`INSERT INTO geography.cities (id, country_id, name) VALUES ($1, $2, $3)`, [cidade, pais, cityName]);
-  await dados.query(`INSERT INTO catalog.places (id, city_id, slug, name, status) VALUES ($1, $2, $3, $4, 'active')`, [
-    id,
-    cidade,
-    `lugar-${marca}`,
-    nome,
-  ]);
+  await dados.query(
+    `INSERT INTO catalog.places (id, city_id, slug, name, status) VALUES ($1, $2, $3, $4, 'active')
+     ON CONFLICT (id) DO UPDATE SET city_id = EXCLUDED.city_id, name = EXCLUDED.name, status = 'active'`,
+    [id, cidade, `lugar-${marca}`, nome],
+  );
   return { id, cityId: cidade, cityName };
 }
 

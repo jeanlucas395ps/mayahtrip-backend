@@ -120,12 +120,14 @@ function operacoesDoArquivo(
     const { prefixo, neutro } = lerControlador(controlador[1]);
     const guardasDaClasse = guardasDe(classe.decoradores.join('\n'));
     for (const metodo of classe.metodos) {
-      const verbo = metodo.decoradores.join('\n').match(/@(Get|Post|Put|Patch|Delete)\(([^)]*)\)/);
+      // @Sse é GET no Nest (METHOD_METADATA); o contrato precisa listar a mesma chave que listarRotasHttp.
+      const verbo = metodo.decoradores.join('\n').match(/@(Get|Post|Put|Patch|Delete|Sse)\(([^)]*)\)/);
       if (!verbo) continue;
+      const verboHttp = verbo[1] === 'Sse' ? 'Get' : verbo[1];
       const sub = lerArgumento(verbo[2]);
       const caminhoHttp = montarCaminho(neutro, prefixo, sub);
       const http = metodo.decoradores.join('\n').match(/@HttpCode\(HttpStatus\.([A-Z_]+)\)/);
-      const statusOk = http ? STATUS[http[1]] : verbo[1] === 'Post' ? 201 : 200;
+      const statusOk = http ? STATUS[http[1]] : verboHttp === 'Post' ? 201 : 200;
       const guardas = [...guardasDaClasse, ...guardasDe(metodo.decoradores.join('\n'))];
       const auth = autenticacao(guardas, caminhoHttp, metodo.corpo);
       const trecho = `${metodo.assinatura}\n${metodo.corpo}`;
@@ -159,12 +161,12 @@ function operacoesDoArquivo(
         });
       }
       saida.push({
-        chave: `${verbo[1].toUpperCase()} ${caminhoHttp}`,
-        resumo: resumoDe(verbo[1].toUpperCase(), caminhoHttp, retorno),
+        chave: `${verboHttp.toUpperCase()} ${caminhoHttp}`,
+        resumo: resumoDe(verboHttp.toUpperCase(), caminhoHttp, retorno),
         descricao: descrever({
           auth,
           caminho: caminhoHttp,
-          verbo: verbo[1].toUpperCase(),
+          verbo: verboHttp.toUpperCase(),
           campos,
           parametros,
           statusOk,

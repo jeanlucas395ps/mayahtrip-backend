@@ -68,9 +68,12 @@ describe('Documentos da viagem (e2e, Postgres real)', () => {
        VALUES ($1, $2, 'Experiente', 'adult'::travel.party_kind, 'experienced_traveler'::travel.participant_role, now())`,
       [criada.body.id, experiente.userId],
     );
-    expect((await request(app.getHttpServer()).get(`/v1/trips/${criada.body.id}/documents`).set('Authorization', `Bearer ${experiente.access}`)).body.message).toBe(
-      'Você não vê os documentos desta viagem.',
-    );
+    // BUSINESS §4.3 / visaoDe: qualquer participante (incl. experienced_traveler) vê documentos.
+    const vistoPeloExperiente = await request(app.getHttpServer())
+      .get(`/v1/trips/${criada.body.id}/documents`)
+      .set('Authorization', `Bearer ${experiente.access}`);
+    expect(vistoPeloExperiente.status).toBe(200);
+    expect(vistoPeloExperiente.body).toMatchObject({ documents: [], links: [] });
 
     const enviado = await request(app.getHttpServer())
       .post(`/v1/trips/${criada.body.id}/documents`)

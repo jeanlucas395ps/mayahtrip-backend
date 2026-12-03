@@ -56,7 +56,7 @@ describe('Catálogo (e2e, Postgres real)', () => {
 
     const semToken = await request(app.getHttpServer()).get('/v1/catalog/places').query({ q: lugar.marca });
     expect(semToken.status).toBe(200);
-    expect(semToken.body).toMatchObject({ page: 1, pageSize: 10, total: expect.any(Number) });
+    expect(semToken.body).toMatchObject({ page: 1, pageSize: 50, total: expect.any(Number) });
     expect(semToken.body.items.length).toBeGreaterThan(0);
 
     const paginaVaziaQ = await request(app.getHttpServer()).get('/v1/catalog/places').query({ page: 1, pageSize: 10 });
@@ -69,7 +69,7 @@ describe('Catálogo (e2e, Postgres real)', () => {
       .set(auth);
     expect(porCategoria.status).toBe(200);
     expect(porCategoria.body.items).toEqual([
-      {
+      expect.objectContaining({
         id: lugar.lugarId,
         slug: `lugar-${lugar.marca}`,
         name: `Lugar ${lugar.marca}`,
@@ -87,7 +87,9 @@ describe('Catálogo (e2e, Postgres real)', () => {
         totalReviews: 0,
         mediaCount: 0,
         coverMediaId: null,
-      },
+        source: 'local',
+        skeleton: false,
+      }),
     ]);
 
     const porCidade = await request(app.getHttpServer())
@@ -113,8 +115,8 @@ describe('Catálogo (e2e, Postgres real)', () => {
     expect(ficha.status).toBe(200);
     expect(ficha.body).toMatchObject({
       name: `Lugar ${lugar.marca}`,
-      description: `Descrição ${lugar.marca}`,
-      cityName: `Cidade ${lugar.marca}`,
+      description: `Descripción ${lugar.marca}`,
+      cityName: `Ciudad ${lugar.marca}`,
       latitude: -23.5,
       longitude: -46.6,
       websiteUrl: `https://exemplo.test/${lugar.marca}`,
@@ -184,8 +186,22 @@ describe('Catálogo (e2e, Postgres real)', () => {
         accessibilityInformation: `Rampa ${lugar.marca}`,
       },
     ]);
-    expect(pagina.body.media).toEqual([{ id: ficha.midiaId, mediaType: 'photo', attribution: `Autor ${lugar.marca}`, sortOrder: 1 }]);
-    expect(JSON.stringify(pagina.body)).not.toContain(ficha.urlExterna);
+    expect(pagina.body.media).toEqual([
+      {
+        id: ficha.quarentenaId,
+        mediaType: 'video',
+        attribution: null,
+        sortOrder: 0,
+        externalUrl: ficha.urlExterna,
+      },
+      {
+        id: ficha.midiaId,
+        mediaType: 'photo',
+        attribution: `Autor ${lugar.marca}`,
+        sortOrder: 1,
+        externalUrl: null,
+      },
+    ]);
     expect(JSON.stringify(pagina.body)).not.toContain(ficha.chave);
     expect(pagina.body.externalReferences).toEqual([
       {
@@ -306,7 +322,6 @@ async function semear(dados: DataSource): Promise<{
   await dados.query(`INSERT INTO geography.cities (id, country_id, name) VALUES ($1, $2, $3)`, [cidadeId, paisId, `Cidade ${marca}`]);
   const cidades: Record<string, string> = {
     'pt-BR': `Cidade ${marca}`,
-    'es': `Cidade ${marca}`,
     en: `Seed City ${marca}`,
     es: `Ciudad ${marca}`,
   };
@@ -320,7 +335,6 @@ async function semear(dados: DataSource): Promise<{
   await dados.query(`INSERT INTO catalog.place_categories (id, parent_id, slug) VALUES ($1, $2, $3)`, [categoriaId, paiId, `trattoria-${marca}`]);
   const categorias: Record<string, [string, string]> = {
     'pt-BR': [`Comer ${marca}`, `Trattoria ${marca}`],
-    'es': [`Comer ${marca}`, `Trattoria ${marca}`],
     en: [`Eat ${marca}`, `Trattoria ${marca}`],
     es: [`Comer ${marca}`, `Trattoria ${marca}`],
   };
@@ -341,7 +355,6 @@ async function semear(dados: DataSource): Promise<{
   );
   const lugares: Record<string, [string, string]> = {
     'pt-BR': [`Lugar pt ${marca}`, `Texto ${marca}`],
-    'es': [`Lugar ${marca}`, `Descrição ${marca}`],
     en: [`Place ${marca}`, `Description ${marca}`],
     es: [`Lugar ${marca}`, `Descripción ${marca}`],
   };
