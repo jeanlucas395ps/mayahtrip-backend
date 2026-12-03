@@ -9,6 +9,12 @@ export interface ParadaLida {
   durationMinutes: number | null;
   done: boolean;
   enrichmentStatus?: 'skeleton' | 'ready';
+  city?: string | null;
+  style?: string | null;
+  description?: string | null;
+  transition?: boolean;
+  fromCity?: string | null;
+  toCity?: string | null;
 }
 
 export interface DeslocamentoLido {
@@ -25,6 +31,7 @@ export interface DiaLido {
   date: string | null;
   title: string | null;
   destinationId: string | null;
+  generationError?: string | null;
   stops: ParadaLida[];
   transfers: DeslocamentoLido[];
 }

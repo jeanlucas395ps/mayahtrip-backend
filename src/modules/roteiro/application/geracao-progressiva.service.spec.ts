@@ -217,4 +217,180 @@ describe('GeracaoProgressivaService', () => {
       await sem.rodar('j', 'v', 'it');
     });
   });
+
+  describe('gerar dias corridos (KAN-191)', () => {
+    type Pedido = { tipoAgente: string; mensagens: { role: string; content: string }[]; responseFormat?: string };
+
+    class FakeOpenAi {
+      pedidos: Pedido[] = [];
+      constructor(private readonly respostas: (string | Error)[]) {}
+      async completar(pedido: Pedido) {
+        this.pedidos.push(pedido);
+        const proximo = this.respostas.length > 1 ? this.respostas.shift()! : this.respostas[0];
+        if (proximo instanceof Error) throw proximo;
+        return { conteudo: proximo, modelo: 'gpt-4o-mini', tokensEntrada: 8, tokensSaida: 16, latenciaMs: 4 };
+      }
+    }
+
+    function atividade(title: string, city: string, extra: Record<string, unknown> = {}) {
+      const hora = (extra.time as string) ?? '09:00';
+      return {
+        time: hora,
+        title,
+        city,
+        style: extra.style ?? 'atividades',
+        duration: extra.duration ?? '90m',
+        estimated_cost: extra.estimated_cost ?? 0,
+        ...extra,
+      };
+    }
+
+    function payloadDia(city: string, titulos: string[], extra: Record<string, unknown>[] = [], cerca = true) {
+      const activities = titulos.map((title, i) =>
+        atividade(title, city, { time: `${String(9 + i).padStart(2, '0')}:00`, ...(extra[i] ?? {}) }),
+      );
+      const corpo = JSON.stringify({ city, activities });
+      return cerca ? '```json\n' + corpo + '\n```' : corpo;
+    }
+
+    function diasDe(n: number, inicio = '2026-06-01') {
+      return Array.from({ length: n }, (_, i) => {
+        const d = new Date(`${inicio}T00:00:00Z`);
+        d.setUTCDate(d.getUTCDate() + i);
+        return { id: `d${i + 1}`, day_number: i + 1, date: d.toISOString().slice(0, 10), title: `Dia ${i + 1}` };
+      });
+    }
+
+    function contextoPadrao(nDias = 3, notes = 'viajar com calma', destinos = [{ nome: 'Lisboa' }, { nome: 'Porto' }]) {
+      let seq = 0;
+      return {
+        rotas: [
+          [
+            'FROM travel.trips WHERE',
+            [
+              {
+                title: 'Portugal',
+                description: notes,
+                adult_count: 2,
+                child_count: 0,
+                budget: '2000',
+                budget_currency: 'EUR',
+              },
+            ],
+          ],
+          ['FROM travel.trips t', [{ owner_user_id: 'dono', title: 'Portugal', dias: String(nDias) }]],
+          ['FROM travel.trip_destinations', destinos],
+          ['FROM itinerary.itinerary_generation_jobs WHERE id', [{ pace: 'equilibrado', notes }]],
+          ['FROM itinerary.itinerary_days', diasDe(nDias)],
+          ['INSERT INTO itinerary.itinerary_stops', () => [{ id: `s-${++seq}` }]],
+        ] as Rota[],
+      };
+    }
+
+    const servicoIa = (openai: FakeOpenAi) =>
+      new GeracaoProgressivaService({ query } as never, avisos as never, openai as never);
+
+    it('AC-O3: aceita JSON em cerca e marca só o dia inválido, sem derrubar os outros', async () => {
+      const openai = new FakeOpenAi([
+        payloadDia('Lisboa', ['Castelo', 'Miradouro', 'Pastéis de Belém']),
+        'isto não é json',
+      ]);
+      sql(...contextoPadrao(2).rotas);
+      const s = servicoIa(openai);
+      const eventos = coletar(s);
+      await s.rodar('j', 'v', 'it');
+
+      expect(openai.pedidos).toHaveLength(2);
+      expect(openai.pedidos[0].tipoAgente).toBe('itinerary_day');
+      expect(openai.pedidos[0].responseFormat).toBe('json_object');
+
+      const erros = query.mock.calls
+        .filter((c) => String(c[0]).includes('SET generation_error'))
+        .map((c) => c[1] as unknown[]);
+      expect(erros[0][1]).toBeNull();
+      expect(String(erros[1][1])).toMatch(/inválid|JSON/i);
+
+      const inserts = query.mock.calls
+        .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
+        .map((c) => (c[1] as unknown[])[1]);
+      expect(inserts).toEqual(['Castelo', 'Miradouro', 'Pastéis de Belém', 'Dia livre']);
+      expect(eventos.at(-1)).toMatchObject({ type: 'done', status: 'completed' });
+      expect(query.mock.calls.some((c) => String(c[0]).includes("status = $2::itinerary.generation_status") && (c[1] as unknown[])[1] === 'failed')).toBe(false);
+    });
+
+    it('AC-O4: o payload do dia 3 traz previous_days_summary e não repete títulos', async () => {
+      const openai = new FakeOpenAi([
+        payloadDia('Lisboa', ['Castelo', 'Miradouro', 'Belém']),
+        payloadDia('Lisboa', ['Sintra', 'Cabo da Roca', 'Cascais']),
+        payloadDia('Porto', ['Castelo', 'Ribeira', 'Livraria Lello', 'Francesinha']),
+      ]);
+      sql(...contextoPadrao(3).rotas);
+      const s = servicoIa(openai);
+      await s.rodar('j', 'v', 'it');
+
+      expect(openai.pedidos).toHaveLength(3);
+      const corpoDia3 = openai.pedidos[2].mensagens[0].content;
+      expect(corpoDia3).toContain('previous_days_summary');
+      expect(corpoDia3).toContain('Castelo');
+      expect(corpoDia3).toContain('Sintra');
+      expect(corpoDia3).not.toMatch(/day_distribution_hint|suggested_primary_destination/i);
+
+      const titulos = query.mock.calls
+        .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
+        .map((c) => (c[1] as unknown[])[1]);
+      const doDia3 = titulos.slice(6);
+      expect(doDia3).toEqual(['Ribeira', 'Livraria Lello', 'Francesinha']);
+      expect(doDia3).not.toContain('Castelo');
+    });
+
+    it('AC-O5 / AC-O2: nenhum dia fica vazio; paradas têm city e o modelo escolhe a transição, sem distribuição fixa', async () => {
+      const transicao = {
+        style: 'transporte',
+        from_city: 'Lisboa',
+        to_city: 'Porto',
+        mode: 'train',
+        duration: '3h',
+      };
+      const openai = new FakeOpenAi([
+        payloadDia('Lisboa', ['Castelo', 'Miradouro', 'Belém']),
+        'texto inválido do modelo',
+        payloadDia('Porto', ['Comboio para o Porto', 'Ribeira', 'Lello'], [transicao, {}, {}]),
+      ]);
+      sql(...contextoPadrao(3).rotas);
+      const s = servicoIa(openai);
+      const eventos = coletar(s);
+      await s.rodar('j', 'v', 'it');
+
+      for (const pedido of openai.pedidos) {
+        expect(pedido.mensagens[0].content).not.toMatch(/day_distribution_hint|suggested_primary_destination/i);
+      }
+
+      const inserts = query.mock.calls
+        .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
+        .map((c) => c[1] as unknown[]);
+      const porDia = new Map<string, unknown[][]>();
+      for (const row of inserts) {
+        const diaId = String(row[0]);
+        const lista = porDia.get(diaId) ?? [];
+        lista.push(row);
+        porDia.set(diaId, lista);
+      }
+      expect([...porDia.values()].every((lista) => lista.length >= 1)).toBe(true);
+      expect(porDia.get('d2')?.[0][1]).toBe('Dia livre');
+      expect(inserts.every((row) => typeof row[7] === 'string' && String(row[7]).length > 0)).toBe(true);
+      const transicoes = inserts.filter((row) => row[8] === 'transporte' && row[14] === 'Lisboa' && row[15] === 'Porto');
+      expect(transicoes.length).toBeGreaterThanOrEqual(1);
+      expect(eventos.at(-1)).toMatchObject({ type: 'done', status: 'completed' });
+    });
+
+    it('AC-D1: notes com Disneyland entram como dica no dia dedicado (4 dias → dia 2)', async () => {
+      const openai = new FakeOpenAi([payloadDia('Paris', ['Passeio', 'Museu', 'Jantar'])]);
+      sql(...contextoPadrao(4, 'queremos um dia inteiro na Disneyland', [{ nome: 'Paris' }]).rotas);
+      await servicoIa(openai).rodar('j', 'v', 'it');
+      expect(openai.pedidos).toHaveLength(4);
+      expect(openai.pedidos[1].mensagens[0].content).toMatch(/FOCO OBRIGATÓRIO DESTE DIA:.*Disneyland/s);
+      expect(openai.pedidos[0].mensagens[0].content).not.toMatch(/FOCO OBRIGATÓRIO DESTE DIA/);
+      expect(openai.pedidos[2].mensagens[0].content).not.toMatch(/FOCO OBRIGATÓRIO DESTE DIA/);
+    });
+  });
 });
