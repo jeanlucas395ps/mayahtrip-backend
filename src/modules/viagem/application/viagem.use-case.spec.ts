@@ -210,6 +210,16 @@ describe('ViagemUseCase', () => {
       expect(visitas.registrarDaViagem).toHaveBeenCalledWith('v');
     });
 
+    it('KAN-176: só customName (Lisbon) e só cityId passam; destino vazio é destino', async () => {
+      viagens.atualizar.mockResolvedValue('ok');
+      expect(await uc.atualizar('u', 'v', { destinations: [{ customName: 'Lisbon' }] })).toMatchObject({ id: 'v1' });
+      expect(viagens.atualizar).toHaveBeenCalledWith('u', 'v', {
+        destinations: [{ cityId: null, customName: 'Lisbon' }],
+      });
+      expect(await uc.atualizar('u', 'v', { destinations: [{ cityId: 'c1' }] })).toMatchObject({ id: 'v1' });
+      expect(await uc.atualizar('u', 'v', { destinations: [{}] })).toBe('destino');
+    });
+
     it('propaga falha e ficha ausente depois de atualizar', async () => {
       viagens.atualizar.mockResolvedValueOnce('proibido');
       expect(await uc.atualizar('u', 'v', { durationDays: 3 })).toBe('proibido');

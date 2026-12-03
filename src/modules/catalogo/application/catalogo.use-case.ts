@@ -4,7 +4,6 @@ import { ConfigType } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import { kafkaConfig } from '../../../config/kafka.config';
 import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
-import { UNSPLASH, UnsplashCliente } from '../../midia/domain/ports/unsplash.port';
 import {
   categoriaPorSlug,
   idEstavelCategoria,
@@ -26,8 +25,10 @@ import {
 } from '../domain/ports/catalogo.port';
 import { GOOGLE_PLACES, GooglePlacesCliente, ResultadoGooglePlace } from '../domain/ports/google-places.port';
 import { OSM_BUSCA, OsmBuscaCliente, ResultadoOsm } from '../domain/ports/osm.port';
-import { gerarCapaFallbackCategoria } from './capa-fallback-categoria';
 import { enriquecerUpsertGoogle } from './enriquecer-upsert-google';
+
+/** Timeout curto na resolução de capa (KAN-160: Champ de Mars < 3 s). */
+const CAPA_PASSO_MS = 2_500;
 
 export type CapaResolvida = { bytes: Buffer; mime: string };
 export class LugarAusenteError extends Error {
@@ -60,7 +61,6 @@ export class CatalogoUseCase {
     @Inject(GOOGLE_PLACES) private readonly google: GooglePlacesCliente,
     @Inject(OSM_BUSCA) private readonly osm: OsmBuscaCliente,
     @Inject(CACHE_BUSCA_CATALOGO) private readonly cache: CacheBuscaCatalogo,
-    @Inject(UNSPLASH) private readonly unsplash: UnsplashCliente,
     @Inject(kafkaConfig.KEY) private readonly kafka: ConfigType<typeof kafkaConfig>,
     @Inject(DataSource) private readonly dados: DataSource,
   ) {}
@@ -239,7 +239,7 @@ export class CatalogoUseCase {
     const refs = lugar.externalReferences ?? [];
     const midias = lugar.media ?? [];
     const tipsAtuais = lugar.communityTips ?? [];
-    const googleRef = refs.find((r) => r.provider === 'google_places');
+    const googleRef = refs.find((r) => ehProviderGoogle(r.provider));
     const meta = (googleRef?.providerMetadata ?? {}) as Record<string, unknown>;
     const detalheMeta = (meta.detalhe ?? {}) as Record<string, unknown>;
     const reviewsMeta = (Array.isArray(meta.reviews) ? meta.reviews : []) as {
@@ -332,9 +332,7 @@ export class CatalogoUseCase {
       source: googleRef ? 'google_places' : lugar.source,
       googlePlaceId: googleRef?.externalId ?? lugar.googlePlaceId ?? null,
       googlePhotoReference:
-        (typeof meta.googlePhotoReference === 'string' ? meta.googlePhotoReference : null) ??
-        lugar.googlePhotoReference ??
-        null,
+        fotoRefDeMeta(meta) ?? lugar.googlePhotoReference ?? null,
       openingHoursWeekdayText: weekdayText.length > 0 ? weekdayText : lugar.openingHoursWeekdayText,
       communityTips: tips,
       localReviewsCount,
@@ -359,76 +357,57 @@ export class CatalogoUseCase {
   }
 
   /**
-   * Capa: mídia local/externa → foto Google → Unsplash → fallback por categoria (KAN-129).
-   * Lugar existente nunca devolve 404 de mídia; só id inválido / lugar ausente.
+   * Capa (KAN-160): mídia local/externa → foto Google (se chave existir).
+   * Sem foto real → 404 explícito (fallback visual fica no app). Nunca o PNG
+   * placeholder partilhado de 39.752 bytes. Sem Unsplash (latência / chave 3ª).
    */
   async capa(lugarId: string, idioma: string | undefined): Promise<CapaResolvida> {
     if (!UUID.test(lugarId)) throw new MidiaAusenteError();
 
     let googlePlaceId: string | null = null;
     let photoRef: string | null = null;
-    let nome = '';
-    let categorySlug: string | null = null;
-    let lugarExiste = false;
 
     try {
       const lugar = await this.lugar(lugarId, idioma);
-      lugarExiste = true;
-      nome = lugar.name;
-      categorySlug = lugar.categorySlug ?? null;
       googlePlaceId = lugar.googlePlaceId ?? null;
       photoRef = lugar.googlePhotoReference ?? null;
       const coverId = lugar.coverMediaId ?? lugar.media?.[0]?.id ?? null;
       if (coverId) {
-        try {
-          const arquivo = await this.midia(lugarId, coverId);
-          return { bytes: arquivo.bytes, mime: arquivo.mime };
-        } catch {
-          /* segue */
-        }
+        const arquivo = await comTimeout(this.midia(lugarId, coverId), CAPA_PASSO_MS);
+        if (arquivo) return { bytes: arquivo.bytes, mime: arquivo.mime };
       }
       const externaCapa = lugar.media?.find((m) => m.externalUrl)?.externalUrl;
       if (externaCapa) {
-        const baixada = await baixarUrlImagem(externaCapa);
+        const baixada = await baixarUrlImagem(externaCapa, CAPA_PASSO_MS);
         if (baixada) return baixada;
       }
-      const refExterna = lugar.externalReferences?.find((r) => r.provider === 'google_places');
+      const refExterna = lugar.externalReferences?.find((r) => ehProviderGoogle(r.provider));
       if (refExterna) googlePlaceId = refExterna.externalId;
-      const meta = refExterna?.providerMetadata as { googlePhotoReference?: string } | null;
-      if (meta?.googlePhotoReference) photoRef = meta.googlePhotoReference;
+      const meta = (refExterna?.providerMetadata ?? {}) as Record<string, unknown>;
+      photoRef = fotoRefDeMeta(meta) ?? photoRef;
     } catch {
       const pendente = await this.cache.lerPendente(lugarId);
       if (pendente) {
-        lugarExiste = true;
         const p = pendente as unknown as PayloadUpsertOsm;
-        nome = p.name;
-        categorySlug = p.categorySlug ?? null;
-        if (p.provider === 'google_places') {
+        if (ehProviderGoogle(p.provider)) {
           googlePlaceId = p.externalId;
           photoRef = p.googlePhotoReference ?? null;
         }
+      } else {
+        throw new MidiaAusenteError();
       }
     }
 
     if (!photoRef && googlePlaceId) {
-      const detalhe = await this.google.detalhes(googlePlaceId, idiomaDe(idioma));
+      const detalhe = await comTimeout(this.google.detalhes(googlePlaceId, idiomaDe(idioma)), CAPA_PASSO_MS);
       photoRef = detalhe?.photos[0]?.reference ?? detalhe?.photoReference ?? null;
-      if (!nome) nome = detalhe?.name ?? '';
     }
 
     if (photoRef) {
-      const foto = await this.google.foto(photoRef, 800);
+      const foto = await comTimeout(this.google.foto(photoRef, 800), CAPA_PASSO_MS);
       if (foto) return foto;
     }
 
-    if (nome) {
-      const unsplash = await this.unsplash.fotoExata(nome);
-      if (unsplash) return unsplash;
-    }
-
-    if (lugarExiste) {
-      return gerarCapaFallbackCategoria(categorySlug);
-    }
     throw new MidiaAusenteError();
   }
 
@@ -863,12 +842,15 @@ function distanciaKm(lat1: number, lng1: number, lat2: number, lng2: number): nu
   return Math.round(km * 10) / 10;
 }
 
-async function baixarUrlImagem(url: string): Promise<{ bytes: Buffer; mime: string } | null> {
+async function baixarUrlImagem(
+  url: string,
+  timeoutMs = 20_000,
+): Promise<{ bytes: Buffer; mime: string } | null> {
   try {
     const res = await fetch(url, {
       redirect: 'follow',
       headers: { 'User-Agent': 'MayahTrip/1.0 (place-media)' },
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return null;
     const mime = res.headers.get('content-type')?.split(';')[0] || 'image/jpeg';
@@ -877,5 +859,31 @@ async function baixarUrlImagem(url: string): Promise<{ bytes: Buffer; mime: stri
     return { bytes, mime };
   } catch {
     return null;
+  }
+}
+
+function ehProviderGoogle(provider: string | null | undefined): boolean {
+  return provider === 'google_places' || provider === 'google-places';
+}
+
+function fotoRefDeMeta(meta: Record<string, unknown>): string | null {
+  if (typeof meta.googlePhotoReference === 'string' && meta.googlePhotoReference) return meta.googlePhotoReference;
+  if (typeof meta.photo_reference === 'string' && meta.photo_reference) return meta.photo_reference;
+  return null;
+}
+
+async function comTimeout<T>(pedido: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      pedido,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), ms);
+      }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }

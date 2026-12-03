@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { gerarCapaFallbackCategoria } from './capa-fallback-categoria';
 
-describe('gerarCapaFallbackCategoria (KAN-129)', () => {
+describe('gerarCapaFallbackCategoria (KAN-129 / KAN-160)', () => {
   it('gera PNG com as cores da categoria', async () => {
     const capa = await gerarCapaFallbackCategoria('restaurante');
     expect(capa.mime).toBe('image/png');
@@ -12,5 +12,10 @@ describe('gerarCapaFallbackCategoria (KAN-129)', () => {
   it('slug desconhecido usa a categoria genérica', async () => {
     const capa = await gerarCapaFallbackCategoria(null);
     expect(capa.mime).toBe('image/png');
+  });
+
+  it('KAN-160: monumento-e-historia produz o PNG de 39752 bytes (não deve ser servido como capa)', async () => {
+    const capa = await gerarCapaFallbackCategoria('monumento-e-historia');
+    expect(capa.bytes.length).toBe(39_752);
   });
 });

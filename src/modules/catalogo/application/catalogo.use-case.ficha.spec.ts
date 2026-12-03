@@ -19,7 +19,6 @@ describe('CatalogoUseCase — ficha enriquecida, pendentes e capa', () => {
   const arquivos = { ler: vi.fn() };
   const google = { detalhes: vi.fn(), foto: vi.fn() };
   const cache = { lerPendente: vi.fn(), apagarPendente: vi.fn() };
-  const unsplash = { fotoExata: vi.fn() };
   const dados = { query: vi.fn() };
   let uc: CatalogoUseCase;
 
@@ -33,9 +32,9 @@ describe('CatalogoUseCase — ficha enriquecida, pendentes e capa', () => {
   };
 
   beforeEach(() => {
-    for (const grupo of [catalogo, arquivos, google, cache, unsplash, dados]) for (const m of Object.values(grupo)) m.mockReset();
+    for (const grupo of [catalogo, arquivos, google, cache, dados]) for (const m of Object.values(grupo)) m.mockReset();
     dados.query.mockResolvedValue([]);
-    uc = new CatalogoUseCase(catalogo as never, arquivos as never, google as never, {} as never, cache as never, unsplash as never, { topicPlaceUpsert: 't' } as never, dados as never);
+    uc = new CatalogoUseCase(catalogo as never, arquivos as never, google as never, {} as never, cache as never, { topicPlaceUpsert: 't' } as never, dados as never);
   });
   afterEach(() => vi.unstubAllGlobals());
 

@@ -163,20 +163,46 @@ describe('ComunidadeUseCase', () => {
       expect(repo.avaliar).not.toHaveBeenCalled();
     });
 
-    it('normaliza width/height inválidos em vídeo e segue', async () => {
+    it('normaliza width/height inválidos em vídeo e exige duração', async () => {
       repo.avaliar.mockResolvedValue({ id: 'p' });
-      const video = (extra: Record<string, unknown> = {}) => foto({ mime: 'video/mp4', ...extra });
+      const video = (extra: Record<string, unknown> = {}) => foto({ mime: 'video/mp4', durationSeconds: 3, ...extra });
       expect(await uc.avaliar('u', 'l', 5, null, [video({ width: 0, height: 1.5 })])).toEqual({ id: 'p' });
       expect(repo.avaliar).toHaveBeenCalled();
+      expect(await uc.avaliar('u', 'l', 5, null, [foto({ mime: 'video/mp4', width: 100, height: 100 })])).toBe('midia');
     });
 
     it('guarda foto e vídeo e envia a avaliação', async () => {
       repo.avaliar.mockResolvedValue({ id: 'p' });
-      const r = await uc.avaliar('u', 'l', 4, 'bom', [foto(), foto({ mime: 'video/webm' })], { stopId: 's', markStopDone: true });
+      const r = await uc.avaliar('u', 'l', 4, 'bom', [foto(), foto({ mime: 'video/webm', durationSeconds: 5 })], {
+        stopId: 's',
+        markStopDone: true,
+      });
       expect(r).toEqual({ id: 'p' });
-      expect(repo.avaliar).toHaveBeenCalledWith('u', 'l', expect.objectContaining({ rating: 4, reviewText: 'bom', stopId: 's', markStopDone: true, midias: [expect.objectContaining({ mediaType: 'photo' }), expect.objectContaining({ mediaType: 'video' })] }));
+      expect(repo.avaliar).toHaveBeenCalledWith(
+        'u',
+        'l',
+        expect.objectContaining({
+          rating: 4,
+          reviewText: 'bom',
+          stopId: 's',
+          markStopDone: true,
+          midias: [
+            expect.objectContaining({ mediaType: 'photo' }),
+            expect.objectContaining({ mediaType: 'video', durationSeconds: 5 }),
+          ],
+        }),
+      );
       await uc.avaliar('u', 'l', 4, null, [foto()]);
       expect(repo.avaliar).toHaveBeenLastCalledWith('u', 'l', expect.objectContaining({ stopId: null, markStopDone: false }));
+    });
+
+    it('KAN-185: legenda > 500 e constraint PG viram 400 (não 500)', async () => {
+      expect(await uc.avaliar('u', 'l', 5, 'x'.repeat(501), [foto()])).toBe('legenda');
+      expect(repo.avaliar).not.toHaveBeenCalled();
+      arquivos.guardar.mockResolvedValue(undefined);
+      repo.avaliar.mockRejectedValueOnce(Object.assign(new Error('check'), { code: '23514' }));
+      expect(await uc.avaliar('u', 'l', 5, null, [foto()])).toBe('midia');
+      expect(arquivos.apagar).toHaveBeenCalled();
     });
 
     it('apaga os arquivos quando o repositório recusa ou falha', async () => {

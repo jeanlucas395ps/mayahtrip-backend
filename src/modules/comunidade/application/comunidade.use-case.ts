@@ -40,7 +40,11 @@ export interface FotoRecebida {
   height: number;
 }
 
-export interface MidiaRecebida extends FotoRecebida {}
+export interface MidiaRecebida extends FotoRecebida {
+  durationSeconds?: number | null;
+}
+
+const LEGENDA_MAX = 500;
 
 @Injectable()
 export class ComunidadeUseCase {
@@ -161,8 +165,10 @@ export class ComunidadeUseCase {
     arquivos: MidiaRecebida[],
     opcoes?: { stopId?: string | null; markStopDone?: boolean },
   ): Promise<PublicacaoLida | FalhaComunidade> {
-    if (rating < 1 || rating > 5) return 'nota';
+    // KAN-185: NaN/float não podem escapar para o INSERT (virava 500).
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) return 'nota';
     if (!arquivos.length || arquivos.length > MAX_MIDIAS_REVIEW) return 'midia';
+    if (reviewText && reviewText.length > LEGENDA_MAX) return 'legenda';
     // Hits Google da busca podem ainda não ter sido persistidos (só Redis/Kafka).
     const noBanco = await this.catalogo.garantirNoBanco(placeId);
     if (!noBanco) return 'lugar';
@@ -188,6 +194,7 @@ export class ComunidadeUseCase {
           height: arquivo.height,
           byteSize: arquivo.bytes.length,
           mediaType: tipo,
+          durationSeconds: tipo === 'video' ? arquivo.durationSeconds ?? null : null,
         });
       }
       const entrada: AvaliacaoNova = {
@@ -204,6 +211,8 @@ export class ComunidadeUseCase {
       return resultado;
     } catch (erro) {
       for (const chave of chaves) await this.arquivos.apagar(chave);
+      // CHECK/varchar do Postgres e mídia ilegível → 400 estável, nunca 500.
+      if (ehFalhaDeMidiaOuLegenda(erro)) return mensagemDeConstraint(erro);
       throw erro;
     }
   }
@@ -252,11 +261,16 @@ async function normalizarMidia(arquivo: MidiaRecebida): Promise<MidiaRecebida> {
 
   width = Math.max(1, Math.round(width));
   height = Math.max(1, Math.round(height));
-  if (FOTOS.has(mime)) {
-    width = Math.min(width, MAX_LADO_FOTO);
-    height = Math.min(height, MAX_LADO_FOTO);
+  // Foto e vídeo: CHECK width/height <= 1920 em post_media / place_review_media.
+  width = Math.min(width, MAX_LADO_FOTO);
+  height = Math.min(height, MAX_LADO_FOTO);
+
+  let durationSeconds = arquivo.durationSeconds ?? null;
+  if (durationSeconds != null) {
+    const n = Number(durationSeconds);
+    durationSeconds = Number.isInteger(n) ? n : null;
   }
-  return { ...arquivo, mime, width, height };
+  return { ...arquivo, mime, width, height, durationSeconds };
 }
 
 function fotoValida(foto: FotoRecebida): 'ok' | 'midia' {
@@ -274,9 +288,30 @@ function midiaValida(arquivo: MidiaRecebida): 'ok' | 'midia' {
   if (VIDEOS.has(mime)) {
     if (arquivo.bytes.length === 0 || arquivo.bytes.length > TETO_VIDEO) return 'midia';
     if (!Number.isInteger(arquivo.width) || !Number.isInteger(arquivo.height) || arquivo.width < 1 || arquivo.height < 1) return 'midia';
+    // CHECK review_media_video_check / post_media_video_check exige 1..60 s.
+    const dur = arquivo.durationSeconds;
+    if (!Number.isInteger(dur) || (dur as number) < 1 || (dur as number) > 60) return 'midia';
     return 'ok';
   }
   return 'midia';
+}
+
+function ehFalhaDeMidiaOuLegenda(erro: unknown): boolean {
+  const codigo = codigoPg(erro);
+  // 23514 = check_violation; 22001 = string_data_right_truncation (varchar).
+  return codigo === '23514' || codigo === '22001';
+}
+
+function mensagemDeConstraint(erro: unknown): FalhaComunidade {
+  const texto = erro instanceof Error ? erro.message : String(erro);
+  if (/review_text|varchar\(500\)|22001/i.test(texto)) return 'legenda';
+  return 'midia';
+}
+
+function codigoPg(erro: unknown): string | undefined {
+  if (!erro || typeof erro !== 'object') return undefined;
+  const candidato = erro as { code?: string; driverError?: { code?: string } };
+  return candidato.code ?? candidato.driverError?.code;
 }
 
 function paginacaoDe(page: string | number | undefined, pageSize: string | number | undefined): FeedPaginacao {
