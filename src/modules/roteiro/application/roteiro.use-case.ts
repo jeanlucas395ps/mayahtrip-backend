@@ -81,6 +81,10 @@ export class RoteiroUseCase {
     return this.geracao.on(jobId, listener);
   }
 
+  rehidratarGeracao(jobId: string): Promise<void> {
+    return this.geracao.rehidratar(jobId);
+  }
+
   otimizar(userId: string, viagemId: string): Promise<RoteiroLido | FalhaRoteiro> {
     return this.roteiros.otimizar(userId, viagemId);
   }

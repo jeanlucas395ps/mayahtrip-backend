@@ -45,8 +45,18 @@ describe('GeracaoProgressivaService', () => {
     const s = servico();
     const eventos = coletar(s);
     await s.emitirCatalogoPronto('j', 'it');
-    expect(eventos.map((e) => e.type)).toEqual(['titles', 'stop_ready', 'stop_ready', 'done']);
-    expect(eventos[0]).toMatchObject({ stops: [{ title: 'Parada', dayNumber: 1 }, { title: 'Museu', dayNumber: 2 }] });
+    expect(eventos.map((e) => e.type)).toEqual([
+      'day_started', 'stop_created', 'day_started', 'stop_created', 'stop_ready', 'stop_ready', 'done',
+    ]);
+    expect(eventos.filter((e) => e.type === 'stop_created')).toMatchObject([
+      { title: 'Parada', dayNumber: 1 },
+      { title: 'Museu', dayNumber: 2 },
+    ]);
+    expect(eventos.at(-1)).toMatchObject({
+      type: 'done',
+      status: 'completed',
+      stats: expect.objectContaining({ days: 2, stops: 2, placesResolved: 1, placesNotFound: 1, tokens: 0 }),
+    });
   });
 
   it('reenvia o histórico a quem conecta depois e permite desinscrever', async () => {
@@ -55,7 +65,8 @@ describe('GeracaoProgressivaService', () => {
     await s.emitirCatalogoPronto('j', 'it');
     const tardio: EventoGeracao[] = [];
     const parar = s.on('j', (e) => tardio.push(e));
-    expect(tardio.map((e) => e.type)).toEqual(['titles', 'done']);
+    expect(tardio.map((e) => e.type)).toEqual(['error']);
+    expect(tardio[0]).toMatchObject({ code: 'invalid_ai_response' });
     parar();
   });
 
@@ -83,9 +94,11 @@ describe('GeracaoProgressivaService', () => {
       const s = servico();
       const eventos = coletar(s);
       await s.rodar('j', 'v', 'it');
-      expect(eventos.map((e) => e.type)).toEqual(['titles', 'stop_ready', 'stop_ready', 'done']);
-      expect(eventos[1]).toMatchObject({ placeId: 'lugar-1' });
-      expect(eventos[3]).toMatchObject({ status: 'completed' });
+      expect(eventos.map((e) => e.type)).toEqual([
+        'day_started', 'stop_created', 'stop_created', 'stop_ready', 'stop_ready', 'done',
+      ]);
+      expect(eventos.filter((e) => e.type === 'stop_ready')[0]).toMatchObject({ placeId: 'lugar-1', status: 'ready' });
+      expect(eventos.at(-1)).toMatchObject({ type: 'done', status: 'completed', stats: expect.objectContaining({ stops: 2 }) });
       expect(avisos.publicar).toHaveBeenCalledWith('dono', 'itinerary.ready', { viagem: 'Lisboa', dias: '3' }, { tripId: 'v', jobId: 'j' });
     });
 
@@ -101,13 +114,15 @@ describe('GeracaoProgressivaService', () => {
       expect(eventos.filter((e) => e.type === 'stop_ready')).toMatchObject([{ placeId: 'lugar-2' }, { placeId: null }]);
     });
 
-    it('sem paradas e sem OpenAI conclui o job direto', async () => {
+    it('sem paradas e sem OpenAI falha o job (KAN-193: nunca completed com 0 paradas)', async () => {
       sql([PARADAS, []]);
       const s = servico();
       const eventos = coletar(s);
       await s.rodar('j', 'v', 'it');
-      expect(eventos.map((e) => e.type)).toEqual(['done']);
+      expect(eventos.map((e) => e.type)).toEqual(['error']);
+      expect(eventos[0]).toMatchObject({ type: 'error', code: 'invalid_ai_response' });
       expect(avisos.publicar).not.toHaveBeenCalled();
+      expect(query.mock.calls.some((c) => String(c[0]).includes('status = $2::itinerary.generation_status') && (c[1] as unknown[])[1] === 'failed')).toBe(true);
     });
 
     it('sem paradas gera títulos com a OpenAI e cria os esqueletos nos dias certos', async () => {
@@ -155,7 +170,8 @@ describe('GeracaoProgressivaService', () => {
         const s = servico();
         const eventos = coletar(s);
         await s.rodar('j', 'v', 'it');
-        expect(eventos.map((e) => e.type)).toEqual(['done']);
+        expect(eventos.map((e) => e.type)).toEqual(['error']);
+        expect(eventos[0]).toMatchObject({ code: 'invalid_ai_response' });
       }
       fetchMock.mockRejectedValueOnce(new Error('rede'));
       await servico().rodar('j', 'v', 'it');
@@ -191,14 +207,15 @@ describe('GeracaoProgressivaService', () => {
       const s = servico();
       const eventos = coletar(s);
       await s.rodar('j', 'v', 'it');
-      expect(eventos).toEqual([{ type: 'error', jobId: 'j', message: 'db caiu' }]);
+      expect(eventos[0]).toMatchObject({ type: 'error', jobId: 'j', code: 'invalid_ai_response' });
+      expect(eventos[0].type === 'error' && eventos[0].message).toBeTruthy();
       sql([PARADAS, () => {
         throw 'texto';
       }]);
       const s2 = servico();
       const eventos2 = coletar(s2);
       await s2.rodar('j', 'v', 'it');
-      expect(eventos2[0]).toMatchObject({ message: 'texto' });
+      expect(eventos2[0]).toMatchObject({ type: 'error', code: 'invalid_ai_response' });
     });
 
     it('não quebra se o aviso falhar, se a viagem sumiu ou sem serviço de avisos', async () => {
@@ -314,7 +331,8 @@ describe('GeracaoProgressivaService', () => {
         .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
         .map((c) => (c[1] as unknown[])[1]);
       expect(inserts).toEqual(['Castelo', 'Miradouro', 'Pastéis de Belém', 'Dia livre']);
-      expect(eventos.at(-1)).toMatchObject({ type: 'done', status: 'completed' });
+      expect(eventos.at(-1)).toMatchObject({ type: 'done', status: 'done_partial' });
+      expect(eventos.some((e) => e.type === 'day_failed')).toBe(true);
       expect(query.mock.calls.some((c) => String(c[0]).includes("status = $2::itinerary.generation_status") && (c[1] as unknown[])[1] === 'failed')).toBe(false);
     });
 
@@ -380,7 +398,8 @@ describe('GeracaoProgressivaService', () => {
       expect(inserts.every((row) => typeof row[7] === 'string' && String(row[7]).length > 0)).toBe(true);
       const transicoes = inserts.filter((row) => row[8] === 'transporte' && row[14] === 'Lisboa' && row[15] === 'Porto');
       expect(transicoes.length).toBeGreaterThanOrEqual(1);
-      expect(eventos.at(-1)).toMatchObject({ type: 'done', status: 'completed' });
+      expect(eventos.at(-1)).toMatchObject({ type: 'done', status: 'done_partial' });
+      expect(eventos.some((e) => e.type === 'day_failed' && 'dayNumber' in e && e.dayNumber === 2)).toBe(true);
     });
 
     it('AC-D1: notes com Disneyland entram como dica no dia dedicado (4 dias → dia 2)', async () => {
@@ -391,6 +410,115 @@ describe('GeracaoProgressivaService', () => {
       expect(openai.pedidos[1].mensagens[0].content).toMatch(/FOCO OBRIGATÓRIO DESTE DIA:.*Disneyland/s);
       expect(openai.pedidos[0].mensagens[0].content).not.toMatch(/FOCO OBRIGATÓRIO DESTE DIA/);
       expect(openai.pedidos[2].mensagens[0].content).not.toMatch(/FOCO OBRIGATÓRIO DESTE DIA/);
+    });
+
+    it('KAN-193 AC-O1: OpenAI a falhar sempre emite error com código e não done completed', async () => {
+      const falha = Object.assign(new Error('timeout'), { name: 'Timeout', code: 'openai_timeout' });
+      const openai = new FakeOpenAi([falha]);
+      sql(...contextoPadrao(2).rotas);
+      const s = servicoIa(openai);
+      const eventos = coletar(s);
+      await s.rodar('j', 'v', 'it');
+      expect(eventos.some((e) => e.type === 'done' && e.status === 'completed')).toBe(false);
+      expect(eventos.at(-1)).toMatchObject({ type: 'error', code: 'openai_timeout' });
+      expect(query.mock.calls.some((c) => String(c[0]).includes('status = $2::itinerary.generation_status') && (c[1] as unknown[])[1] === 'failed')).toBe(true);
+      const titulos = query.mock.calls
+        .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
+        .map((c) => (c[1] as unknown[])[1]);
+      expect(titulos.filter((t) => t === 'Dia livre')).toHaveLength(2);
+    });
+
+    it('KAN-193 AC-O2: rehidratar do BD reenvia eventos sem duplicar paradas', async () => {
+      const stats = { days: 1, stops: 1, placesResolved: 1, placesNotFound: 0, tokens: 24 };
+      sql(
+        [
+          'FROM itinerary.itinerary_generation_jobs',
+          [{
+            status: 'completed',
+            error_code: null,
+            error_message: null,
+            stats,
+            itinerary_id: 'it',
+          }],
+        ],
+        [
+          'FROM itinerary.itinerary_days WHERE itinerary_id',
+          [{ id: 'd1', day_number: 1, date: '2026-06-01', generation_error: null }],
+        ],
+        [
+          PARADAS,
+          [{
+            id: 's1',
+            title: 'Castelo',
+            place_id: 'p1',
+            day_number: 1,
+            start_time: '09:00',
+            city: 'Lisboa',
+            style: 'atividades',
+            enrichment_status: 'ready',
+          }],
+        ],
+      );
+      const s = servico();
+      await s.rehidratar('j');
+      const primeira = coletar(s);
+      expect(primeira.map((e) => e.type)).toEqual(['day_started', 'stop_created', 'stop_ready', 'done']);
+      expect(primeira.at(-1)).toMatchObject({ type: 'done', status: 'completed', stats });
+      await s.emitirCatalogoPronto('j', 'it');
+      const segunda: EventoGeracao[] = [];
+      s.on('j', (e) => segunda.push(e));
+      const idsCriados = segunda.filter((e) => e.type === 'stop_created').map((e) => e.stopId);
+      const idsProntos = segunda.filter((e) => e.type === 'stop_ready').map((e) => e.stopId);
+      expect(idsCriados).toEqual(['s1']);
+      expect(idsProntos).toEqual(['s1']);
+      expect(segunda.filter((e) => e.type === 'done')).toHaveLength(1);
+    });
+
+    it('KAN-193 AC-O3 e AC-D1: done de 5 dias traz stats persistidas e avisa itinerary.ready', async () => {
+      const titulosPorDia = Array.from({ length: 5 }, (_, d) =>
+        ['Castelo', 'Miradouro', 'Belém'].map((t) => `${t} D${d + 1}`),
+      );
+      const openai = new FakeOpenAi(titulosPorDia.map((titulos) => payloadDia('Lisboa', titulos)));
+      const paradasFinais = titulosPorDia.flatMap((titulos, d) =>
+        titulos.map((title, i) => ({
+          id: `s-${d * 3 + i + 1}`,
+          title,
+          place_id: i === 2 ? null : `p-${d}-${i}`,
+          day_number: d + 1,
+          start_time: `${String(9 + i).padStart(2, '0')}:00`,
+          city: 'Lisboa',
+          style: 'atividades',
+          enrichment_status: i === 2 ? 'not_found' : 'ready',
+        })),
+      ).flat();
+      sql(
+        ['FROM travel.trips t WHERE t.id', [{ owner_user_id: 'dono', title: 'Portugal', dias: '5' }]],
+        ...contextoPadrao(5).rotas,
+        [PARADAS, paradasFinais],
+      );
+      const resolucao = { resolverDoRoteiro: vi.fn(async () => undefined) };
+      const s = new GeracaoProgressivaService({ query } as never, avisos as never, openai as never, resolucao as never);
+      const eventos = coletar(s);
+      await s.rodar('j', 'v', 'it');
+      const done = eventos.at(-1);
+      expect(done).toMatchObject({
+        type: 'done',
+        status: 'completed',
+        stats: { days: 5, stops: 15, placesResolved: 10, placesNotFound: 5, tokens: 120 },
+      });
+      const gravar = query.mock.calls.find(
+        (c) => String(c[0]).includes('stats = COALESCE($3::jsonb, stats)') && (c[1] as unknown[])[1] === 'completed',
+      );
+      expect(gravar).toBeTruthy();
+      const persistidos = JSON.parse(String((gravar![1] as unknown[])[2]));
+      expect(persistidos).toMatchObject({ days: 5, stops: 15, placesResolved: 10, placesNotFound: 5, tokens: 120 });
+      expect(resolucao.resolverDoRoteiro).toHaveBeenCalledWith('it');
+      expect(avisos.publicar).toHaveBeenCalledWith(
+        'dono',
+        'itinerary.ready',
+        { viagem: 'Portugal', dias: '5' },
+        { tripId: 'v', jobId: 'j' },
+      );
     });
   });
 });

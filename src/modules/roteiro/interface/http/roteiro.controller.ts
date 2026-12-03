@@ -22,6 +22,7 @@ import { Observable } from 'rxjs';
 import { DataSource } from 'typeorm';
 import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface/http/guards/access-token.guard';
 import { RoteiroUseCase } from '../../application/roteiro.use-case';
+import { mensagemDeErroGeracao } from '../../domain/progresso-geracao';
 import { FalhaRoteiro, GeracaoLida, RoteiroLido } from '../../domain/roteiro.port';
 import { DeslocamentoDto, DiaDto, GerarDto, ParadaDto, ReordenarParadasDto } from './dto/roteiro.dto';
 
@@ -100,6 +101,7 @@ export class RoteiroController {
     if (jobs.length === 0) {
       throw new HttpException({ message: 'Job de geração não encontrado.' }, HttpStatus.NOT_FOUND);
     }
+    await this.roteiros.rehidratarGeracao(jobId);
     return new Observable<MessageEvent>((subscriber) => {
       const off = this.roteiros.ouvirGeracao(jobId, (evento) => {
         subscriber.next({ data: evento } as MessageEvent);
@@ -161,6 +163,12 @@ function httpDe(falha: FalhaRoteiro): HttpException {
   if (falha === 'parada') return new HttpException({ message: 'Parada não encontrada.' }, HttpStatus.NOT_FOUND);
   if (falha === 'destino') return new HttpException({ message: 'Destino não encontrado.' }, HttpStatus.NOT_FOUND);
   if (falha === 'roteiro') return new HttpException({ message: 'A viagem ainda não tem roteiro.' }, HttpStatus.NOT_FOUND);
+  if (falha === 'agenteAusente') {
+    return new HttpException(
+      { code: 'agent_missing', message: mensagemDeErroGeracao('agent_missing') },
+      HttpStatus.CONFLICT,
+    );
+  }
   return new HttpException({ message: 'Viagens com mais de 14 dias não geram roteiro automático.' }, HttpStatus.CONFLICT);
 }
 
