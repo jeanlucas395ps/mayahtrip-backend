@@ -87,6 +87,7 @@ describe('RoteiroPgRepositorio.gerar (idempotência / regeneração)', () => {
     query.mockResolvedValue([{ role: 'owner' }]);
     sqlTx(
       ['subscription.user_subscriptions', [{}]],
+      ['maya.maya_model_configs', [{}]],
       ['FROM travel.trips WHERE id', [{ dias: 3, start_date: '2026-06-01' }]],
       ['FROM itinerary.trip_itineraries WHERE trip_id', [{ id: 'it-1' }]],
       ['count(*)::text AS total FROM itinerary.itinerary_days', [{ total: '3' }]],
@@ -114,6 +115,28 @@ describe('RoteiroPgRepositorio.gerar (idempotência / regeneração)', () => {
       .filter((c) => String(c[0]).includes('SET date ='))
       .map((c) => (c[1] as unknown[])[1]);
     expect(datas).toEqual(['2026-06-01', '2026-06-02', '2026-06-03']);
+  });
+
+  it('KAN-193 AC-O4: PRO com chave mas sem agente itinerary_day não cria job e devolve agenteAusente', async () => {
+    process.env.OPENAI_API_KEY = 'k';
+    query.mockResolvedValue([{ role: 'owner' }]);
+    sqlTx(
+      ['subscription.user_subscriptions', [{}]],
+      ['maya.maya_model_configs', []],
+      ['FROM travel.trips WHERE id', [{ dias: 3, start_date: '2026-06-01' }]],
+      ['FROM itinerary.trip_itineraries WHERE trip_id', [{ id: 'it-1' }]],
+      ['count(*)::text AS total FROM itinerary.itinerary_days', [{ total: '3' }]],
+      ["status IN ('pending', 'processing')", []],
+      ['FROM itinerary.itinerary_days WHERE itinerary_id', [
+        { id: 'd1', day_number: 1 },
+        { id: 'd2', day_number: 2 },
+        { id: 'd3', day_number: 3 },
+      ]],
+      ['SET date =', []],
+    );
+    const r = await repo().gerar('u1', 'v1', { pace: 'equilibrado' });
+    expect(r).toBe('agenteAusente');
+    expect(txQuery.mock.calls.some((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_generation_jobs'))).toBe(false);
   });
 
   it('KAN-191: o GET expõe city, transição e generationError (AC-O2)', async () => {
