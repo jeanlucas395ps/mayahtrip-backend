@@ -1,0 +1,189 @@
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { GOOGLE_PLACES_CACHE_TTL_PADRAO_SEGUNDOS } from '../../../config/google-places.config';
+import { PREFIXO_CACHE_LUGAR, chaveCacheRoteiroLugar, TTL_CACHE_NEGATIVO_SEGUNDOS } from '../domain/resolucao-lugar';
+import { ResolucaoLugarService } from './resolucao-lugar.service';
+
+type Rota = [string, unknown | ((sql: string, params?: unknown[]) => unknown)];
+
+describe('ResolucaoLugarService (KAN-192)', () => {
+  const query = vi.fn();
+  const cache = {
+    store: new Map<string, { valor: string; ttl: number }>(),
+    async get(chave: string) {
+      return this.store.get(chave)?.valor ?? null;
+    },
+    async set(chave: string, valor: string, ttlSegundos: number) {
+      this.store.set(chave, { valor, ttl: ttlSegundos });
+    },
+  };
+  const google = {
+    buscasText: 0,
+    buscasNearby: 0,
+    detalhes: vi.fn(),
+    urlFotoSeOk: vi.fn(),
+    itemsText: [] as { placeId: string; name: string; lat: number; lng: number; types: string[]; address?: string; photoReference?: string | null }[],
+    itemsNearby: [] as { placeId: string; name: string; lat: number; lng: number; types: string[] }[],
+    async textSearch() {
+      this.buscasText += 1;
+      return { items: this.itemsText, total: this.itemsText.length, temMais: false };
+    },
+    async nearby() {
+      this.buscasNearby += 1;
+      return { items: this.itemsNearby, total: this.itemsNearby.length, temMais: false };
+    },
+  };
+  const catalogo = {
+    upserts: [] as unknown[],
+    async upsertDeOsm(payload: { placeId: string }) {
+      this.upserts.push(payload);
+      return payload.placeId;
+    },
+    async enfileirarUpsertOsm() {
+      return;
+    },
+  };
+
+  const parada = {
+    id: 's1',
+    title: 'Torre de Belém',
+    city: 'Lisboa',
+    style: 'atividades',
+    location_name: 'Torre de Belém',
+    location_address: 'Lisboa',
+    location_lat: 38.6916,
+    location_lng: -9.216,
+    place_id: null,
+    enrichment_status: 'skeleton',
+  };
+
+  const cidade = { id: 'city-lisboa', name: 'Lisboa', latitude: 38.7, longitude: -9.14 };
+  const placesCfg = { cacheTtlSegundos: GOOGLE_PLACES_CACHE_TTL_PADRAO_SEGUNDOS, language: 'pt-BR' };
+
+  function sql(...rotas: Rota[]) {
+    query.mockImplementation(async (texto: string, params?: unknown[]) => {
+      for (const [trecho, valor] of rotas) {
+        if (texto.includes(trecho)) return typeof valor === 'function' ? (valor as (s: string, p?: unknown[]) => unknown)(texto, params) : valor;
+      }
+      return [];
+    });
+  }
+
+  function servico() {
+    return new ResolucaoLugarService(
+      { query } as never,
+      google as never,
+      catalogo as never,
+      cache as never,
+      placesCfg as never,
+    );
+  }
+
+  function chaveDe(nome = 'Torre de Belém') {
+    return chaveCacheRoteiroLugar({
+      nome,
+      cityId: 'city-lisboa',
+      lat: 38.6916,
+      lng: -9.216,
+      idioma: 'pt-BR',
+    });
+  }
+
+  beforeEach(() => {
+    query.mockReset().mockResolvedValue([]);
+    cache.store.clear();
+    catalogo.upserts = [];
+    google.buscasText = 0;
+    google.buscasNearby = 0;
+    google.itemsText = [];
+    google.itemsNearby = [];
+    google.detalhes.mockReset().mockResolvedValue(null);
+    google.urlFotoSeOk.mockReset().mockResolvedValue(null);
+    sql(
+      ['FROM geography.cities', [cidade]],
+      ['FROM catalog.places', []],
+      ['UPDATE itinerary.itinerary_stops', []],
+      ['UPDATE catalog.places SET city_id', []],
+    );
+  });
+
+  it('AC-O1: Redis vazio e lugar ausente no BD → 1 busca Google, upsert, chave com TTL 30d e place_id', async () => {
+    google.itemsText = [
+      {
+        placeId: 'ChIJtorre',
+        name: 'Torre de Belém',
+        lat: 38.6916,
+        lng: -9.216,
+        types: ['tourist_attraction'],
+        address: 'Lisboa',
+        photoReference: 'foto-1',
+      },
+    ];
+    const r = await servico().resolverParada(parada);
+    expect(r).toMatchObject({ fonte: 'google', buscasGoogle: 1, placeId: expect.any(String) });
+    expect(google.buscasText).toBe(1);
+    expect(google.buscasNearby).toBe(0);
+    expect(catalogo.upserts).toHaveLength(1);
+    const gravada = cache.store.get(chaveDe());
+    expect(gravada?.ttl).toBe(GOOGLE_PLACES_CACHE_TTL_PADRAO_SEGUNDOS);
+    expect(gravada?.valor).toContain('"placeId"');
+    expect(chaveDe().startsWith(PREFIXO_CACHE_LUGAR)).toBe(true);
+    const update = query.mock.calls.find((c) => String(c[0]).includes('UPDATE itinerary.itinerary_stops'));
+    expect(update?.[1]).toEqual([parada.id, r.placeId, 'ready']);
+  });
+
+  it('AC-O2: hit no Redis → 0 chamadas ao Google', async () => {
+    await cache.set(chaveDe(), JSON.stringify({ placeId: 'p-cache', googlePlaceId: 'ChIJtorre' }), 100);
+    const r = await servico().resolverParada(parada);
+    expect(r).toEqual({ stopId: 's1', placeId: 'p-cache', fonte: 'redis', buscasGoogle: 0 });
+    expect(google.buscasText + google.buscasNearby).toBe(0);
+    expect(catalogo.upserts).toHaveLength(0);
+  });
+
+  it('AC-O3: Redis vazio e lugar no BD → 0 Google, chave volta ao Redis', async () => {
+    sql(
+      ['FROM geography.cities', [cidade]],
+      ['FROM catalog.places', [{ id: 'p-bd', name: 'Torre de Belém', latitude: 38.6916, longitude: -9.216, google_place_id: 'ChIJtorre' }]],
+      ['UPDATE itinerary.itinerary_stops', []],
+    );
+    const r = await servico().resolverParada(parada);
+    expect(r).toEqual({ stopId: 's1', placeId: 'p-bd', fonte: 'catalog', buscasGoogle: 0 });
+    expect(google.buscasText + google.buscasNearby).toBe(0);
+    const gravada = cache.store.get(chaveDe());
+    expect(gravada?.ttl).toBe(GOOGLE_PLACES_CACHE_TTL_PADRAO_SEGUNDOS);
+    expect(JSON.parse(gravada!.valor)).toMatchObject({ placeId: 'p-bd', googlePlaceId: 'ChIJtorre' });
+  });
+
+  it('AC-O4: similaridade < 40% → not_found, sem place_id, dados da IA não são apagados', async () => {
+    google.itemsText = [
+      { placeId: 'ChIJmc', name: "McDonald's Chicago", lat: 41.8, lng: -87.6, types: ['restaurant'] },
+    ];
+    const r = await servico().resolverParada(parada);
+    expect(r).toEqual({ stopId: 's1', placeId: null, fonte: 'not_found', buscasGoogle: 1 });
+    expect(catalogo.upserts).toHaveLength(0);
+    const update = query.mock.calls.find((c) => String(c[0]).includes('UPDATE itinerary.itinerary_stops'));
+    expect(update?.[1]).toEqual(['s1', null, 'not_found']);
+    expect(query.mock.calls.some((c) => String(c[0]).includes('location_lat') && String(c[0]).includes('NULL'))).toBe(false);
+  });
+
+  it('AC-D1: cache negativo < 24 h não chama o Google de novo', async () => {
+    await cache.set(chaveDe(), JSON.stringify({ notFound: true }), TTL_CACHE_NEGATIVO_SEGUNDOS);
+    const r = await servico().resolverParada(parada);
+    expect(r.fonte).toBe('not_found');
+    expect(r.placeId).toBeNull();
+    expect(google.buscasText + google.buscasNearby).toBe(0);
+    expect(cache.store.get(chaveDe())?.ttl).toBe(TTL_CACHE_NEGATIVO_SEGUNDOS);
+  });
+
+  it('textSearch vazio cai no nearby 200 m; locality-only é ignorada', async () => {
+    google.itemsText = [];
+    google.itemsNearby = [
+      { placeId: 'cid', name: 'Lisboa', lat: 38.7, lng: -9.1, types: ['locality', 'political'] },
+      { placeId: 'ChIJtorre', name: 'Torre de Belém', lat: 38.6916, lng: -9.216, types: ['tourist_attraction'] },
+    ];
+    const r = await servico().resolverParada(parada);
+    expect(google.buscasText).toBe(1);
+    expect(google.buscasNearby).toBe(1);
+    expect(r.fonte).toBe('google');
+    expect(r.buscasGoogle).toBe(2);
+  });
+});

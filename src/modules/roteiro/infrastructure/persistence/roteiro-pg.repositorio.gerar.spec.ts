@@ -153,7 +153,7 @@ describe('RoteiroPgRepositorio.gerar (idempotência / regeneração)', () => {
             start_time: '09:00:00',
             duration_minutes: 180,
             completed_at: null,
-            enrichment_status: 'skeleton',
+            enrichment_status: 'not_found',
             description: 'Dia livre',
             city: 'Porto',
             style: 'outros',
@@ -178,6 +178,6 @@ describe('RoteiroPgRepositorio.gerar (idempotência / regeneração)', () => {
       toCity: 'Porto',
     });
     expect(r.days[1]).toMatchObject({ generationError: 'JSON inválido.' });
-    expect(r.days[1].stops[0].city).toBe('Porto');
+    expect(r.days[1].stops[0]).toMatchObject({ city: 'Porto', enrichmentStatus: 'not_found', placeId: null });
   });
 });
