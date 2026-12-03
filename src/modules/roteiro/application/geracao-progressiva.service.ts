@@ -3,7 +3,10 @@ import { EventEmitter } from 'node:events';
 import { DataSource } from 'typeorm';
 import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
 import {
+  CandidatoParada,
   DestinoViagem,
+  casarPlaceIdDoCatalogo,
+  normalizarChaveLugar,
   normalizarRitmo,
   redistribuirParadasSugeridas,
 } from '../domain/distribuicao-roteiro';
@@ -304,6 +307,7 @@ export class GeracaoProgressivaService {
     const tripId = meta[0]?.trip_id;
     const ritmo = normalizarRitmo(meta[0]?.pace);
     let destinos: DestinoViagem[] = [];
+    let candidatosCatalogo: CandidatoParada[] = [];
     if (tripId) {
       const linhas = await this.dados.query<{ id: string; city_id: string | null; city_name: string | null }[]>(
         `SELECT d.id, d.city_id, c.name AS city_name
@@ -314,6 +318,24 @@ export class GeracaoProgressivaService {
         [tripId],
       );
       destinos = linhas.map((d) => ({ id: d.id, cityId: d.city_id, cityName: d.city_name }));
+      const cityIds = [...new Set(destinos.map((d) => d.cityId).filter((id): id is string => !!id))];
+      if (cityIds.length > 0) {
+        const lugares = await this.dados.query<{ id: string; name: string; city_id: string; city_name: string | null }[]>(
+          `SELECT p.id, p.name, p.city_id, c.name AS city_name
+           FROM catalog.places p
+           LEFT JOIN geography.cities c ON c.id = p.city_id
+           WHERE p.status = 'active' AND p.city_id = ANY($1::uuid[])
+           ORDER BY p.name
+           LIMIT 200`,
+          [cityIds],
+        );
+        candidatosCatalogo = lugares.map((l) => ({
+          placeId: l.id,
+          title: l.name,
+          cityId: l.city_id,
+          cityName: l.city_name,
+        }));
+      }
     }
 
     const plano = redistribuirParadasSugeridas({
@@ -321,6 +343,7 @@ export class GeracaoProgressivaService {
       ritmo,
       destinos,
       stops,
+      candidatosCatalogo,
     });
     const porDia = new Map(dias.map((d) => [Number(d.day_number), d.id]));
 
@@ -335,23 +358,80 @@ export class GeracaoProgressivaService {
       }
       await this.dados.query(
         `INSERT INTO itinerary.itinerary_stops
-           (itinerary_day_id, title, sort_order, start_time, duration_minutes, enrichment_status)
-         VALUES ($1, $2, $3, $4::time, $5, 'skeleton')`,
-        [dayId, stop.title, stop.sortOrder, stop.startTime, stop.durationMinutes],
+           (itinerary_day_id, place_id, title, sort_order, start_time, duration_minutes, enrichment_status)
+         VALUES ($1, $2, $3, $4, $5::time, $6, 'skeleton')`,
+        [dayId, stop.placeId, stop.title, stop.sortOrder, stop.startTime, stop.durationMinutes],
       );
     }
   }
 
+  /**
+   * Match por nome+cidade normalizados (NFD/unaccent).
+   * Com extensão unaccent: lower(unaccent(name)); senão normalização em JS.
+   * Só fecha 100% com títulos reais da OpenAI alinhados ao catálogo.
+   */
   private async enriquecerTitulo(viagemId: string, titulo: string): Promise<string | null> {
     if (!titulo.trim()) return null;
-    const cidades = await this.dados.query<{ city_id: string }[]>(
-      `SELECT city_id FROM travel.trip_destinations WHERE trip_id = $1 AND city_id IS NOT NULL LIMIT 3`,
+    const chaveTitulo = normalizarChaveLugar(titulo);
+    if (!chaveTitulo) return null;
+
+    const cidades = await this.dados.query<{ city_id: string; city_name: string | null }[]>(
+      `SELECT d.city_id, c.name AS city_name
+       FROM travel.trip_destinations d
+       LEFT JOIN geography.cities c ON c.id = d.city_id
+       WHERE d.trip_id = $1 AND d.city_id IS NOT NULL
+       LIMIT 5`,
       [viagemId],
     );
-    if (cidades.length === 0) {
+    const cityIds = cidades.map((c) => c.city_id);
+
+    // Preferência: lower(unaccent(...)) quando a extensão estiver instalada.
+    if (cityIds.length > 0) {
+      try {
+        const porUnaccent = await this.dados.query<{ id: string }[]>(
+          `SELECT id FROM catalog.places
+           WHERE status = 'active' AND city_id = ANY($1::uuid[])
+             AND lower(unaccent(name)) = lower(unaccent($2))
+           LIMIT 1`,
+          [cityIds, titulo.slice(0, 120)],
+        );
+        if (porUnaccent[0]?.id) return porUnaccent[0].id;
+      } catch {
+        // extensão unaccent indisponível — cai no match JS abaixo
+      }
+    }
+
+    const locais = await this.dados.query<{ id: string; name: string; city_name: string | null }[]>(
+      cityIds.length === 0
+        ? `SELECT p.id, p.name, c.name AS city_name
+           FROM catalog.places p
+           LEFT JOIN geography.cities c ON c.id = p.city_id
+           WHERE p.status = 'active'
+           ORDER BY p.name
+           LIMIT 200`
+        : `SELECT p.id, p.name, c.name AS city_name
+           FROM catalog.places p
+           LEFT JOIN geography.cities c ON c.id = p.city_id
+           WHERE p.status = 'active' AND p.city_id = ANY($1::uuid[])
+           ORDER BY p.name
+           LIMIT 200`,
+      cityIds.length === 0 ? [] : [cityIds],
+    );
+
+    const candidatos: CandidatoParada[] = locais.map((l) => ({
+      placeId: l.id,
+      title: l.name,
+      cityName: l.city_name,
+    }));
+    const exacto = casarPlaceIdDoCatalogo(titulo, null, candidatos);
+    if (exacto) return exacto;
+
+    // Fallback suave: ILIKE parcial (comportamento anterior).
+    const trecho = `%${titulo.slice(0, 40)}%`;
+    if (cityIds.length === 0) {
       const local = await this.dados.query<{ id: string }[]>(
         `SELECT id FROM catalog.places WHERE status = 'active' AND name ILIKE $1 LIMIT 1`,
-        [`%${titulo.slice(0, 40)}%`],
+        [trecho],
       );
       return local[0]?.id ?? null;
     }
@@ -359,7 +439,7 @@ export class GeracaoProgressivaService {
       `SELECT id FROM catalog.places
        WHERE status = 'active' AND city_id = ANY($1::uuid[]) AND name ILIKE $2
        LIMIT 1`,
-      [cidades.map((c) => c.city_id), `%${titulo.slice(0, 40)}%`],
+      [cityIds, trecho],
     );
     return local[0]?.id ?? null;
   }

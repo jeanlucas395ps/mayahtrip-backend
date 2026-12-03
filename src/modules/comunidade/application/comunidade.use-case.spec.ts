@@ -215,8 +215,17 @@ describe('ComunidadeUseCase', () => {
       expect(arquivos.apagar).toHaveBeenCalledOnce();
     });
 
-    it('interrompe no primeiro arquivo inválido sem enviar a avaliação e apaga o que já tinha guardado', async () => {
+    it('KAN-185: MIME inválido recusa antes do storage; vídeo sem duração apaga o que já guardou', async () => {
       expect(await uc.avaliar('u', 'l', 4, null, [foto(), foto({ mime: 'text/plain' })])).toBe('midia');
+      expect(arquivos.guardar).not.toHaveBeenCalled();
+      expect(repo.avaliar).not.toHaveBeenCalled();
+
+      expect(
+        await uc.avaliar('u', 'l', 4, null, [
+          foto(),
+          foto({ mime: 'video/mp4', durationSeconds: null, bytes: Buffer.alloc(100) }),
+        ]),
+      ).toBe('midia');
       expect(arquivos.guardar).toHaveBeenCalledOnce();
       expect(arquivos.apagar).toHaveBeenCalledWith(arquivos.guardar.mock.calls[0][0]);
       expect(repo.avaliar).not.toHaveBeenCalled();

@@ -80,7 +80,8 @@ describe('Conta: aviso, Maya, assinatura e integração (e2e, Postgres real)', (
     const modelos = await dados.query<{ total: string }[]>(
       `SELECT count(*)::text AS total FROM notification.notification_templates WHERE locale IN ('pt-BR', 'en', 'es') AND channel IN ('in_app', 'push')`,
     );
-    expect(Number(modelos[0].total)).toBeGreaterThanOrEqual(88);
+    // 11 eventos × 3 locales × 2 canais (in_app/push) = 66 modelos ativos do seeder.
+    expect(Number(modelos[0].total)).toBeGreaterThanOrEqual(66);
     const token = await request(app.getHttpServer()).post('/v1/devices/push-token').set(auth(autor)).send({ platform: 'ios', pushToken: 'token-do-aparelho-1', deviceId: 'iphone' });
     expect(token.status).toBe(201);
     expect(JSON.stringify(token.body)).not.toContain('token-do-aparelho-1');
@@ -103,6 +104,8 @@ describe('Conta: aviso, Maya, assinatura e integração (e2e, Postgres real)', (
     const agente = [...padrao.body].reverse().find((item: { name: string }) => item.name === 'Maya');
     expect((await request(app.getHttpServer()).post(`/v1/admin/maya/models/${agente.id}/sandbox`).set(admin).send({ question: 'Oi' })).body.answer).toContain('não crio viagem');
     expect((await dados.query<{ total: string }[]>(`SELECT count(*)::text AS total FROM maya.maya_messages`))[0].total).toBe(antes[0].total);
+    // criarPadrao ativa o primeiro agente se nenhum estiver ativo — desliga de novo para exercitar o 409.
+    await dados.query(`UPDATE maya.maya_model_configs SET is_active = false`);
     expect((await request(app.getHttpServer()).post('/v1/maya/conversations').set(auth(pessoa)).send({ content: 'Como crio uma viagem?' })).status).toBe(409);
     expect((await request(app.getHttpServer()).post(`/v1/admin/maya/models/${agente.id}/activate`).set(admin)).status).toBe(201);
     await dados.query(`UPDATE identity.user_preferences SET locale = 'en' WHERE user_id = $1`, [pessoa.userId]);

@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigType } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
@@ -107,8 +108,14 @@ import { AccessTokenGuard, AccessTokenOpcionalGuard } from './interface/http/gua
       provide: ARMAZENAMENTO,
       inject: [storageConfig.KEY],
       useFactory: (storage: ConfigType<typeof storageConfig>) => {
-        if ((storage.uploadsDir || '').trim()) return new LocalArmazenamento(storage);
-        return new GcsArmazenamento(storage);
+        const local = (storage.uploadsDir || '').trim();
+        if (local) return new LocalArmazenamento(storage);
+        // KAN-185: GCS só com bucket; senão pasta local (HML sem secret UPLOADS_DIR).
+        const bucket = (storage.bucket || storage.bucketPlaces || '').trim();
+        if (bucket && ((storage.keyFile || '').trim() || (storage.projectId || '').trim())) {
+          return new GcsArmazenamento(storage);
+        }
+        return new LocalArmazenamento({ ...storage, uploadsDir: resolve(process.cwd(), 'uploads') });
       },
     },
     { provide: PREPARADOR_DE_AVATAR, useClass: SharpPreparadorDeAvatar },

@@ -76,8 +76,8 @@ describe('GeracaoProgressivaService', () => {
     it('enriquece cada parada com lugar do catálogo da cidade e avisa o dono', async () => {
       sql(
         [PARADAS, [base('skeleton'), { ...base('ready', 'p2'), id: 's2' }]],
-        ['FROM travel.trip_destinations WHERE', [{ city_id: 'c1' }]],
-        ['FROM catalog.places', [{ id: 'lugar-1' }]],
+        ['FROM travel.trip_destinations', [{ city_id: 'c1', city_name: 'Lisboa' }]],
+        ['FROM catalog.places', [{ id: 'lugar-1', name: 'Museu', city_name: 'Lisboa' }]],
         ['FROM travel.trips t WHERE', [{ owner_user_id: 'dono', title: 'Lisboa', dias: '3' }]],
       );
       const s = servico();
@@ -92,7 +92,8 @@ describe('GeracaoProgressivaService', () => {
     it('sem destinos com cidade busca o lugar só pelo nome; título vazio não busca', async () => {
       sql(
         [PARADAS, [base(), { ...base(), id: 's2', title: null }]],
-        ['FROM catalog.places', [{ id: 'lugar-2' }]],
+        ['FROM travel.trip_destinations', []],
+        ['FROM catalog.places', [{ id: 'lugar-2', name: 'Museu', city_name: null }]],
       );
       const s = servico();
       const eventos = coletar(s);
@@ -118,6 +119,7 @@ describe('GeracaoProgressivaService', () => {
         ['FROM itinerary.itinerary_days WHERE', [{ id: 'd1', day_number: 1 }, { id: 'd2', day_number: '2' }]],
         ['FROM itinerary.trip_itineraries', [{ trip_id: 'v', pace: 'equilibrado' }]],
         ['FROM travel.trip_destinations', [{ id: 'dest-1', city_id: 'c1', city_name: 'Lisboa' }]],
+        ['FROM catalog.places', [{ id: 'uuid-torre', name: 'Torre', city_id: 'c1', city_name: 'Lisboa' }]],
       );
       fetchMock.mockResolvedValue({
         ok: true,
@@ -130,13 +132,13 @@ describe('GeracaoProgressivaService', () => {
       const inserts = query.mock.calls
         .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
         .map((c) => c[1] as unknown[]);
-      // Redistribui dayNumber inválidos pelos 2 dias; sempre grava sortOrder + horário + duração (KAN-153).
+      // Redistribui dayNumber inválidos pelos 2 dias; grava place_id quando casa catálogo + sortOrder/horário/duração (KAN-153).
       expect(inserts).toHaveLength(3);
-      expect(inserts).toContainEqual(['d2', 'Torre', 0, '09:00', 90]);
+      expect(inserts).toContainEqual(['d2', 'uuid-torre', 'Torre', 0, '09:00', 90]);
       const noDia1 = inserts.filter((p) => p[0] === 'd1');
       expect(noDia1).toHaveLength(2);
-      expect(noDia1.map((p) => p[1]).sort()).toEqual(['Inválido', 'Sem dia']);
-      expect(noDia1.every((p) => typeof p[2] === 'number' && /^\d{2}:\d{2}$/.test(String(p[3])) && p[4] === 90)).toBe(true);
+      expect(noDia1.map((p) => p[2]).sort()).toEqual(['Inválido', 'Sem dia']);
+      expect(noDia1.every((p) => p[1] == null && typeof p[3] === 'number' && /^\d{2}:\d{2}$/.test(String(p[4])) && p[5] === 90)).toBe(true);
     });
 
     it('ignora respostas ruins da OpenAI', async () => {

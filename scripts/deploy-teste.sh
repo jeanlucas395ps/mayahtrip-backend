@@ -273,6 +273,19 @@ grep -q '^KAFKA_CLIENT_ID=' .env && sed -i 's|^KAFKA_CLIENT_ID=.*|KAFKA_CLIENT_I
 grep -q '^KAFKA_GROUP_ID=' .env && sed -i 's|^KAFKA_GROUP_ID=.*|KAFKA_GROUP_ID=mayahtrip-notification|' .env || echo 'KAFKA_GROUP_ID=mayahtrip-notification' >> .env
 grep -q '^KAFKA_TOPIC_TRIP_INVITE=' .env && sed -i 's|^KAFKA_TOPIC_TRIP_INVITE=.*|KAFKA_TOPIC_TRIP_INVITE=notification.trip_invite|' .env || echo 'KAFKA_TOPIC_TRIP_INVITE=notification.trip_invite' >> .env
 chmod 600 .env
+# KAN-185: garante pasta de uploads (UPLOADS_DIR ou ./uploads na release).
+UPLOADS_VAL=\$(grep -E '^UPLOADS_DIR=' .env | tail -n1 | cut -d= -f2- | tr -d '"' | tr -d "'")
+if [[ -z "\${UPLOADS_VAL// }" ]]; then
+  UPLOADS_VAL="$RELEASE_DIR/uploads"
+  if grep -q '^UPLOADS_DIR=' .env; then
+    sed -i "s|^UPLOADS_DIR=.*|UPLOADS_DIR=\$UPLOADS_VAL|" .env
+  else
+    echo "UPLOADS_DIR=\$UPLOADS_VAL" >> .env
+  fi
+fi
+mkdir -p "\$UPLOADS_VAL"
+chown -R deploy:deploy "\$UPLOADS_VAL" 2>/dev/null || true
+chmod -R u+rwX "\$UPLOADS_VAL" 2>/dev/null || true
 # Symlink .env para a release (cwd do pm2 = current)
 ln -sfn "$API_DIR/.env" "$RELEASE_DIR/.env"
 EOF

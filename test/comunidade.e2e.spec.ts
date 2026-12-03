@@ -52,14 +52,21 @@ describe('Comunidade e moderação (e2e, Postgres real)', () => {
 
   it('KAN-152: placeId UUID v5 de lugar do seed liga o post; UUID válido inexistente → 404', async () => {
     const autor = await entrar(app, enviarCodigoDeVerificacao);
-    const placeV5 = await lugarV5(dados, 'Cervejaria do Valente');
+    const seed = await lugarV5ComCidade(dados, 'Cervejaria do Valente');
     const criado = await request(app.getHttpServer())
       .post('/v1/posts')
       .set(auth(autor))
-      .send({ content: 'Noite na Cervejaria do Valente', visibility: 'public', placeIds: [placeV5] });
+      .send({ content: 'Noite na Cervejaria do Valente', visibility: 'public', placeIds: [seed.id] });
     expect(criado.status).toBe(201);
-    expect(criado.body.places).toEqual([expect.objectContaining({ id: placeV5, name: 'Cervejaria do Valente' })]);
-    const ligacao = await dados.query(`SELECT 1 FROM community.post_places WHERE post_id = $1 AND place_id = $2`, [criado.body.id, placeV5]);
+    expect(criado.body.places).toEqual([
+      expect.objectContaining({
+        id: seed.id,
+        name: 'Cervejaria do Valente',
+        cityId: seed.cityId,
+        cityName: seed.cityName,
+      }),
+    ]);
+    const ligacao = await dados.query(`SELECT 1 FROM community.post_places WHERE post_id = $1 AND place_id = $2`, [criado.body.id, seed.id]);
     expect(ligacao).toHaveLength(1);
 
     const inexistente = 'aaaaaaaa-bbbb-5ccc-8ddd-eeeeeeeeeeee';
@@ -70,6 +77,70 @@ describe('Comunidade e moderação (e2e, Postgres real)', () => {
     expect(falha.status).toBe(404);
     expect(falha.body.message).toBe('Lugar não encontrado.');
     expect(falha.status).not.toBe(500);
+  });
+
+  it('KAN-159: places[] no feed/post traz cityId e cityName localizado; sem cidade → null', async () => {
+    const autor = await entrar(app, enviarCodigoDeVerificacao);
+    const authHdr = auth(autor);
+    const marca = randomUUID().slice(0, 8);
+    const paisId = randomUUID();
+    const cidadeId = randomUUID();
+    const lugarComCidade = randomUUID();
+    const lugarSemCidade = randomUUID();
+    await dados.query(`INSERT INTO geography.countries (id, name) VALUES ($1, $2)`, [paisId, `Portugal ${marca}`]);
+    await dados.query(`INSERT INTO geography.cities (id, country_id, name) VALUES ($1, $2, 'Lisbon')`, [cidadeId, paisId]);
+    for (const [locale, nome] of [
+      ['pt-BR', 'Lisboa'],
+      ['en', 'Lisbon'],
+      ['es', 'Lisboa'],
+    ] as const) {
+      await dados.query(
+        `INSERT INTO geography.geographic_translations (entity_type, entity_id, locale, translated_name)
+         VALUES ('city', $1, $2, $3)
+         ON CONFLICT (entity_type, entity_id, locale) DO UPDATE SET translated_name = EXCLUDED.translated_name`,
+        [cidadeId, locale, nome],
+      );
+    }
+    await dados.query(`INSERT INTO catalog.places (id, city_id, slug, name, status) VALUES ($1, $2, $3, $4, 'active')`, [
+      lugarComCidade,
+      cidadeId,
+      `lugar-cidade-${marca}`,
+      `Lugar Cidade ${marca}`,
+    ]);
+    await dados.query(`INSERT INTO catalog.places (id, city_id, slug, name, status) VALUES ($1, NULL, $2, $3, 'active')`, [
+      lugarSemCidade,
+      `lugar-sem-${marca}`,
+      `Lugar Sem ${marca}`,
+    ]);
+
+    const comCidade = await request(app.getHttpServer())
+      .post('/v1/posts')
+      .set(authHdr)
+      .query({ idioma: 'pt-BR' })
+      .send({ content: 'Com cidade', visibility: 'public', placeIds: [lugarComCidade] });
+    expect(comCidade.status).toBe(201);
+    expect(comCidade.body.places).toEqual([
+      expect.objectContaining({ id: lugarComCidade, cityId: cidadeId, cityName: 'Lisboa' }),
+    ]);
+
+    const en = await request(app.getHttpServer())
+      .get('/v1/feed')
+      .query({ aba: 'para-voce', idioma: 'en' })
+      .set(authHdr);
+    expect(en.status).toBe(200);
+    const itemEn = (en.body as { id: string; places: { id: string; cityId: string | null; cityName: string | null }[] }[]).find(
+      (p) => p.id === comCidade.body.id,
+    );
+    expect(itemEn?.places).toEqual([expect.objectContaining({ id: lugarComCidade, cityId: cidadeId, cityName: 'Lisbon' })]);
+
+    const semCidade = await request(app.getHttpServer())
+      .post('/v1/posts')
+      .set(authHdr)
+      .send({ content: 'Sem cidade', visibility: 'public', placeIds: [lugarSemCidade] });
+    expect(semCidade.status).toBe(201);
+    expect(semCidade.body.places).toEqual([
+      expect.objectContaining({ id: lugarSemCidade, cityId: null, cityName: null }),
+    ]);
   });
 
   it('publica, marca lugar, guarda a capa, menciona e salva', async () => {
@@ -84,6 +155,7 @@ describe('Comunidade e moderação (e2e, Postgres real)', () => {
       .send({ content: 'Manhã no mercado', visibility: 'public', placeIds: [lugarA, lugarB], mentionIds: [citado.userId] });
     expect(criado.status).toBe(201);
     expect(criado.body.places).toHaveLength(2);
+    expect(criado.body.places.every((p: { cityId: string | null; cityName: string | null }) => p.cityId && p.cityName)).toBe(true);
     expect(criado.body.mentions).toEqual([expect.objectContaining({ userId: citado.userId })]);
     const privado = await request(app.getHttpServer())
       .post('/v1/posts')
@@ -158,8 +230,11 @@ describe('Comunidade e moderação (e2e, Postgres real)', () => {
   it('KAN-185: review multipart com place UUID v5 + JPG (com e sem width/height) → 201; inválido → 400', async () => {
     const autor = await entrar(app, enviarCodigoDeVerificacao);
     const placeV5 = await lugarV5(dados, 'Parada Seed KAN-185');
-    const jpeg = await sharp({ create: { width: 32, height: 24, channels: 3, background: '#336699' } })
+    const jpegPequeno = await sharp({ create: { width: 64, height: 48, channels: 3, background: '#336699' } })
       .jpeg()
+      .toBuffer();
+    const jpegGrande = await sharp({ create: { width: 1200, height: 900, channels: 3, background: '#224466' } })
+      .jpeg({ quality: 80 })
       .toBuffer();
 
     const comDims = await request(app.getHttpServer())
@@ -167,18 +242,28 @@ describe('Comunidade e moderação (e2e, Postgres real)', () => {
       .set(auth(autor))
       .field('rating', '5')
       .field('reviewText', 'JPG com dims')
-      .field('width', '32')
-      .field('height', '24')
-      .attach('arquivos', jpeg, { filename: 'parada.jpg', contentType: 'image/jpeg' });
+      .field('width', '64')
+      .field('height', '48')
+      .attach('arquivos', jpegPequeno, { filename: 'parada.jpg', contentType: 'image/jpeg' });
     expect(comDims.status).toBe(201);
     expect(comDims.body.origin).toBe('review');
+
+    const grande = await request(app.getHttpServer())
+      .post(`/v1/places/${placeV5}/reviews`)
+      .set(auth(autor))
+      .field('rating', '5')
+      .field('reviewText', 'JPG 1200x900')
+      .field('width', '1200')
+      .field('height', '900')
+      .attach('arquivos', jpegGrande, { filename: 'grande.jpg', contentType: 'image/jpeg' });
+    expect(grande.status).toBe(201);
 
     const semDims = await request(app.getHttpServer())
       .post(`/v1/places/${placeV5}/reviews`)
       .set(auth(autor))
       .field('rating', '4')
       .field('reviewText', 'JPG sem dims')
-      .attach('arquivos', jpeg, { filename: 'parada.jpg', contentType: 'image/jpeg' });
+      .attach('arquivos', jpegPequeno, { filename: 'parada.jpg', contentType: 'image/jpeg' });
     expect(semDims.status).toBe(201);
 
     const invalido = await request(app.getHttpServer())
@@ -190,6 +275,7 @@ describe('Comunidade e moderação (e2e, Postgres real)', () => {
     expect(invalido.status).not.toBe(500);
     expect(invalido.body.message).toContain('Envie 1 a 10 fotos');
     expect(invalido.body.stack).toBeUndefined();
+    expect(invalido.body.correlationId).toBeTruthy();
 
     const semArquivo = await request(app.getHttpServer())
       .post(`/v1/places/${placeV5}/reviews`)
@@ -491,6 +577,13 @@ async function lugar(dados: DataSource): Promise<string> {
 
 /** Insere lugar com UUID v5 determinístico (ids do seed do catálogo). */
 async function lugarV5(dados: DataSource, nome: string): Promise<string> {
+  return (await lugarV5ComCidade(dados, nome)).id;
+}
+
+async function lugarV5ComCidade(
+  dados: DataSource,
+  nome: string,
+): Promise<{ id: string; cityId: string; cityName: string }> {
   const { createHash } = await import('node:crypto');
   const h = createHash('sha1').update(`mayahtrip:google_places:${nome}`).digest();
   h[6] = (h[6] & 0x0f) | 0x50;
@@ -500,15 +593,15 @@ async function lugarV5(dados: DataSource, nome: string): Promise<string> {
   const marca = id.slice(0, 8);
   const pais = randomUUID();
   const cidade = randomUUID();
+  const cityName = `Cidade ${marca}`;
   await dados.query(`INSERT INTO geography.countries (id, name) VALUES ($1, $2)`, [pais, `Pais ${marca}`]);
-  await dados.query(`INSERT INTO geography.cities (id, country_id, name) VALUES ($1, $2, $3)`, [cidade, pais, `Cidade ${marca}`]);
-  await dados.query(`INSERT INTO catalog.places (id, city_id, slug, name, status) VALUES ($1, $2, $3, $4, 'active')`, [
-    id,
-    cidade,
-    `lugar-${marca}`,
-    nome,
-  ]);
-  return id;
+  await dados.query(`INSERT INTO geography.cities (id, country_id, name) VALUES ($1, $2, $3)`, [cidade, pais, cityName]);
+  await dados.query(
+    `INSERT INTO catalog.places (id, city_id, slug, name, status) VALUES ($1, $2, $3, $4, 'active')
+     ON CONFLICT (id) DO UPDATE SET city_id = EXCLUDED.city_id, name = EXCLUDED.name, status = 'active'`,
+    [id, cidade, `lugar-${marca}`, nome],
+  );
+  return { id, cityId: cidade, cityName };
 }
 
 function avaliar(app: INestApplication, access: string, placeId: string, rating: string, reviewText: string) {

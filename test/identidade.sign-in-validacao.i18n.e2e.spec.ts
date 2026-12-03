@@ -3,6 +3,7 @@ import request from 'supertest';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import { montarApp } from '../src/testing/app-http';
 import { AuthController } from '../src/modules/identidade/interface/http/controllers/auth.controller';
+import { AccessTokenGuard } from '../src/modules/identidade/interface/http/guards/access-token.guard';
 import { CriarContaUseCase } from '../src/modules/identidade/application/use-cases/criar-conta.use-case';
 import { ConfirmarContaUseCase, ReenviarCodigoUseCase } from '../src/modules/identidade/application/use-cases/confirmar-conta.use-case';
 import { EntrarComSenhaUseCase, EntrarComGoogleUseCase } from '../src/modules/identidade/application/use-cases/entrar.use-case';
@@ -53,11 +54,12 @@ describe('AuthController — i18n de validação do sign-in (E2E)', () => {
         { provide: VerificarUsernameDisponivelUseCase, useValue: m.verificarUsername },
         { provide: NotificacaoUseCase, useValue: m.avisos },
       ],
+      guards: [AccessTokenGuard],
     });
   });
 
   afterEach(async () => {
-    await app.close();
+    if (app) await app.close();
   });
 
   it('pt-BR: corpo vazio devolve mensagens localizadas', async () => {

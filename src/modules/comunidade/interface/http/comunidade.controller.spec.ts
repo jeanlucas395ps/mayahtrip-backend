@@ -88,7 +88,10 @@ describe('ComunidadeController (HTTP)', () => {
 
     it('aceita placeId UUID v5 do catálogo (ex. Cervejaria do Valente) e liga o post', async () => {
       const placeV5 = '6764c7e1-7b7b-594c-a174-736c66b51ed7';
-      uc.criar.mockResolvedValue({ id: 'p1', places: [{ id: placeV5, name: 'Cervejaria do Valente' }] });
+      uc.criar.mockResolvedValue({
+        id: 'p1',
+        places: [{ id: placeV5, name: 'Cervejaria do Valente', cityId: 'c1', cityName: 'Lisboa' }],
+      });
       const res = await http().post('/v1/posts').send({ visibility: 'public', placeIds: [placeV5] });
       expect(res.status).toBe(201);
       expect(uc.criar).toHaveBeenCalledWith(CONTA_DE_TESTE, {
@@ -97,7 +100,9 @@ describe('ComunidadeController (HTTP)', () => {
         placeIds: [placeV5],
         mentionIds: [],
       });
-      expect(res.body.places[0].id).toBe(placeV5);
+      expect(res.body.places[0]).toEqual(
+        expect.objectContaining({ id: placeV5, name: 'Cervejaria do Valente', cityId: 'c1', cityName: 'Lisboa' }),
+      );
     });
 
     it('texto em branco vira null e menções são repassadas', async () => {
@@ -390,13 +395,13 @@ describe('ComunidadeController (HTTP)', () => {
       expect([res.status, res.body.message]).toEqual([400, 'A nota vai de 1 a 5.']);
     });
 
-    it('KAN-185: arquivo inválido e legenda longa → 400, nunca 500', async () => {
-      uc.avaliar.mockResolvedValueOnce('midia');
+    it('KAN-185: arquivo inválido (fileFilter) e legenda longa → 400, nunca 500', async () => {
       const midia = await enviar().field('rating', '5').attach('arquivos', Buffer.from('x'), { filename: 'a.txt', contentType: 'text/plain' });
       expect(midia.status).toBe(400);
       expect(midia.status).not.toBe(500);
       expect(midia.body.message).toContain('Envie 1 a 10 fotos');
       expect(midia.body.stack).toBeUndefined();
+      expect(uc.avaliar).not.toHaveBeenCalled();
       uc.avaliar.mockResolvedValueOnce('legenda');
       const legenda = await enviar().field('rating', '5').field('reviewText', 'x'.repeat(501)).attach('arquivos', PNG, { filename: 'a.jpg', contentType: 'image/jpeg' });
       expect([legenda.status, legenda.body.message]).toEqual([400, 'A legenda tem no máximo 500 caracteres.']);

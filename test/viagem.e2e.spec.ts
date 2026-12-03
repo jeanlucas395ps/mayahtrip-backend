@@ -71,7 +71,7 @@ describe('Viagem (e2e, Postgres real)', () => {
         durationDays: 3,
         budgetAmount: 4000,
         budgetCurrency: 'BRL',
-        destinations: [{ cityId }],
+        destinations: [{ cityId: cidadeId }],
       });
     expect(viagemEur.status).toBe(201);
     expect(viagemEur.body.budgetCurrency).toBe('EUR');
@@ -91,7 +91,7 @@ describe('Viagem (e2e, Postgres real)', () => {
         durationDays: 3,
         budgetAmount: 4000,
         budgetCurrency: 'EUR',
-        destinations: [{ cityId }],
+        destinations: [{ cityId: cidadeId }],
       });
     expect(viagemBrl.status).toBe(201);
     expect(viagemBrl.body.budgetCurrency).toBe('BRL');
@@ -117,7 +117,7 @@ describe('Viagem (e2e, Postgres real)', () => {
         startMode: 'from_scratch',
         durationDays: 3,
         adultCount: 2,
-        destinations: [{ cityId }],
+        destinations: [{ cityId: cidadeId }],
         invites: [{ email: emailCasal, role: 'supreme_traveler' }],
       });
     expect(casal.status).toBe(201);
@@ -141,7 +141,7 @@ describe('Viagem (e2e, Postgres real)', () => {
         startMode: 'from_scratch',
         durationDays: 2,
         adultCount: 1,
-        destinations: [{ cityId }],
+        destinations: [{ cityId: cidadeId }],
         invites: [
           { email: emailA, role: 'supreme_traveler' },
           { email: emailB, role: 'junior_assistant' },
@@ -182,7 +182,7 @@ describe('Viagem (e2e, Postgres real)', () => {
     const criada = await request(app.getHttpServer())
       .post('/v1/trips')
       .set(auth)
-      .send({ startMode: 'from_scratch', durationDays: 3, destinations: [{ cityId }] });
+      .send({ startMode: 'from_scratch', durationDays: 3, destinations: [{ cityId: cidadeId }] });
     expect(criada.status).toBe(201);
     const id = criada.body.id as string;
 
@@ -198,6 +198,17 @@ describe('Viagem (e2e, Postgres real)', () => {
     const es = await request(app.getHttpServer()).get(`/v1/trips/${id}`).query({ idioma: 'es' }).set(auth);
     expect(es.status).toBe(200);
     expect(es.body.destinations[0].cityName).toBe('Lisboa');
+
+    // KAN-156: sem ?idioma=, Accept-Language prevalece (antes do default/perfil).
+    const acceptEn = await request(app.getHttpServer()).get(`/v1/trips/${id}`).set(auth).set('Accept-Language', 'en');
+    expect(acceptEn.status).toBe(200);
+    expect(acceptEn.body.destinations[0].cityName).toBe('Lisbon');
+    const listaAccept = await request(app.getHttpServer()).get('/v1/trips').set(auth).set('Accept-Language', 'en');
+    expect(listaAccept.status).toBe(200);
+    expect(
+      (listaAccept.body.trips as { id: string; destinations: { cityName: string }[] }[]).find((t) => t.id === id)?.destinations[0]
+        .cityName,
+    ).toBe('Lisbon');
 
     const carteira = await request(app.getHttpServer()).get('/v1/trips').query({ idioma: 'pt-BR' }).set(auth);
     expect(carteira.status).toBe(200);
@@ -260,6 +271,7 @@ describe('Viagem (e2e, Postgres real)', () => {
       hasCover: false,
       visibility: 'private',
       destinationCount: 2,
+      numParadas: 0,
     });
     expect(JSON.stringify(criada.body)).not.toContain('storage');
     expect(criada.body.destinations.map((item: { name: string; sortOrder: number }) => [item.sortOrder, item.name])).toEqual([
@@ -320,7 +332,17 @@ describe('Viagem (e2e, Postgres real)', () => {
       ).status,
     ).toBe(400);
     expect((await request(app.getHttpServer()).post('/v1/trips').set(auth).send({ startDate: '2000-01-01', endDate: '2000-01-03', startMode: 'from_scratch', destinations: [{ cityId: cidadeId }] })).status).toBe(400);
-    expect((await request(app.getHttpServer()).post('/v1/trips').set(auth).send({ startDate: somar(hoje, 2), endDate: somar(hoje, 4), startMode: 'from_scratch', budgetAmount: 10, destinations: [{ cityId: cidadeId }] })).body.message).toBe('Informe o valor e a moeda do orçamento.');
+    // KAN-155: só valor sem moeda usa a preferência do perfil (não 400).
+    const soValor = await request(app.getHttpServer())
+      .post('/v1/trips')
+      .set(auth)
+      .send({ startDate: somar(hoje, 2), endDate: somar(hoje, 4), startMode: 'from_scratch', budgetAmount: 10, destinations: [{ cityId: cidadeId }] });
+    expect(soValor.status).toBe(201);
+    expect(soValor.body.budgetAmount).toBe(10);
+    expect(soValor.body.budgetCurrency).toBeTruthy();
+    // moeda só sem valor → 400; moeda inventada sem preferência a sobrescrever.
+    expect((await request(app.getHttpServer()).post('/v1/trips').set(auth).send({ durationDays: 2, startMode: 'from_scratch', budgetCurrency: 'BRL', destinations: [{ customName: 'Lugar' }] })).body.message).toBe('Informe o valor e a moeda do orçamento.');
+    await dados.query(`UPDATE identity.user_preferences SET display_currency = '' WHERE user_id = $1`, [dono.userId]);
     expect((await request(app.getHttpServer()).post('/v1/trips').set(auth).send({ durationDays: 2, startMode: 'from_scratch', budgetAmount: 10, budgetCurrency: 'ZZZ', destinations: [{ customName: 'Lugar' }] })).body.message).toBe('Escolha uma moeda ativa.');
     expect((await request(app.getHttpServer()).post('/v1/trips').set(auth).send({ durationDays: 2, startMode: 'from_scratch', destinations: [] })).body.message).toBe('Escolha ao menos um destino.');
     expect((await request(app.getHttpServer()).post('/v1/trips').set(auth).send({ durationDays: 2, startMode: 'from_scratch', destinations: [{ cityId: randomUUID() }] })).body.message).toBe('Cidade não encontrada.');
@@ -336,15 +358,18 @@ describe('Viagem (e2e, Postgres real)', () => {
     expect((await request(app.getHttpServer()).post(`/v1/trips/${criada.body.id}/cover`).set(auth).attach('arquivo', Buffer.from('x'), { filename: 'a.txt', contentType: 'text/plain' })).status).toBe(400);
 
     const carteira = await request(app.getHttpServer()).get('/v1/trips').set(auth);
-    expect(carteira.body.counts).toEqual({ all: 4, upcoming: 3, drafts: 1 });
-    expect(carteira.body.trips.map((item: { title: string }) => item.title)).toEqual([
+    expect(carteira.body.counts).toEqual({ all: 5, upcoming: 4, drafts: 1 });
+    const titulos = (carteira.body.trips as { title: string }[]).map((item) => item.title);
+    expect(titulos).toEqual(expect.arrayContaining([
       `Lisboa ${marca} e Porto ${marca}`,
       `Tarde ${marca}`,
+      soValor.body.title,
       longa.body.title,
       `Praia ${marca}`,
-    ]);
+    ]));
+    expect(titulos).toHaveLength(5);
     const proximas = await request(app.getHttpServer()).get('/v1/trips').query({ filtro: 'proximas' }).set(auth);
-    expect(proximas.body.trips).toHaveLength(3);
+    expect(proximas.body.trips).toHaveLength(4);
     expect(proximas.body.trips.every((item: { status: string }) => item.status === 'upcoming' || item.status === 'happening')).toBe(true);
     const rascunhos = await request(app.getHttpServer()).get('/v1/trips').query({ filtro: 'rascunhos' }).set(auth);
     expect(rascunhos.body.trips.map((item: { id: string }) => item.id)).toEqual([rascunho.body.id]);
@@ -685,6 +710,12 @@ describe('Viagem (e2e, Postgres real)', () => {
       `INSERT INTO itinerary.itinerary_transfers (itinerary_day_id, from_stop_id, to_stop_id, transport_type, duration_seconds) VALUES ($1, $2, (SELECT id FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1 AND sort_order = 1), 'walk', 600)`,
       [dia[0].id, parada[0].id],
     );
+    const fichaComParadas = await request(app.getHttpServer()).get(`/v1/trips/${criada.body.id}`).set(auth);
+    expect(fichaComParadas.status).toBe(200);
+    expect(fichaComParadas.body.numParadas).toBe(2);
+    const carteiraComParadas = await request(app.getHttpServer()).get('/v1/trips').set(auth);
+    expect(carteiraComParadas.status).toBe(200);
+    expect((carteiraComParadas.body.trips as { id: string; numParadas: number }[]).find((t) => t.id === criada.body.id)?.numParadas).toBe(2);
     const categoria = await dados.query<{ id: string }[]>(`SELECT id FROM finance.expense_categories WHERE slug = 'alimentacao'`);
     const participante = await dados.query<{ id: string }[]>(`SELECT id FROM travel.trip_participants WHERE trip_id = $1 AND role = 'owner'`, [criada.body.id]);
     await dados.query(
@@ -700,6 +731,7 @@ describe('Viagem (e2e, Postgres real)', () => {
     expect(clone.status).toBe(201);
     expect(clone.body.visibility).toBe('private');
     expect(clone.body.title).toBe(`Publica ${marca}`);
+    expect(clone.body.numParadas).toBe(2);
     const copia = await dados.query<{ original_trip_id: string; stop_title: string; transport_type: string; gastos: string; documentos: string }[]>(
       `SELECT c.original_trip_id,
               (SELECT s.title FROM itinerary.itinerary_stops s

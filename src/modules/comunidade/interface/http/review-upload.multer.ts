@@ -1,0 +1,63 @@
+import { BadRequestException, HttpException, HttpStatus } from '@nestjs/common';
+import type { MulterOptions } from '@nestjs/platform-express/multer/interfaces/multer-options.interface';
+
+/** Fotos e vídeos aceites em `POST /places/:id/reviews` (campo `arquivos`). */
+export const MIMES_REVIEW = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
+  'video/mov',
+]);
+
+const EXT_REVIEW = /\.(jpe?g|png|webp|mp4|mov|webm)$/i;
+
+export const MSG_MIDIA_REVIEW =
+  'Envie 1 a 10 fotos (JPG/PNG/WebP) ou vídeos (MP4/MOV/WebM), até 50 MB cada.';
+
+/**
+ * KAN-185: rejeita MIME inválido com HttpException (400).
+ * Erro não-HTTP no fileFilter virava 500 no filtro global.
+ */
+export function mimeReviewAceite(mimetype?: string, originalname?: string): boolean {
+  const mime = (mimetype || '').trim().toLowerCase();
+  if (MIMES_REVIEW.has(mime)) return true;
+  // multipart sem sniff: aceita só se a extensão for de mídia válida.
+  if (mime === 'application/octet-stream' || mime === '') {
+    return EXT_REVIEW.test(originalname || '');
+  }
+  return false;
+}
+
+export function opcoesMulterReview(limiteBytes: number): MulterOptions {
+  return {
+    limits: { fileSize: limiteBytes },
+    fileFilter: (_req, file, cb) => {
+      if (mimeReviewAceite(file.mimetype, file.originalname)) {
+        cb(null, true);
+        return;
+      }
+      // HttpException — nunca Error cru (vira 500 no AllExceptionsFilter).
+      cb(new BadRequestException({ message: MSG_MIDIA_REVIEW }) as unknown as Error, false);
+    },
+  };
+}
+
+/** Multer/ Nest: LIMIT_* e erros de filtro sem status HTTP → 400 estável. */
+export function httpDeErroUpload(erro: unknown): HttpException | null {
+  if (erro instanceof HttpException) return erro;
+  if (!erro || typeof erro !== 'object') return null;
+  const e = erro as { name?: string; code?: string; message?: string; status?: number };
+  const multer =
+    e.name === 'MulterError' ||
+    (typeof e.code === 'string' && e.code.startsWith('LIMIT_')) ||
+    /unexpected field|file too large|multer/i.test(e.message ?? '');
+  if (!multer) return null;
+  if (e.code === 'LIMIT_FILE_SIZE') {
+    return new HttpException({ message: MSG_MIDIA_REVIEW }, HttpStatus.PAYLOAD_TOO_LARGE);
+  }
+  return new HttpException({ message: MSG_MIDIA_REVIEW }, HttpStatus.BAD_REQUEST);
+}

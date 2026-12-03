@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { currentLocale } from '../../../../common/i18n/locale-context';
 import { escolherJanelaEmAlta, viewDentroDe24h } from '../../domain/em-alta';
 import {
   AbaDoFeed,
@@ -672,13 +673,21 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
   ): Promise<PublicacaoLida[]> {
     if (linhas.length === 0) return [];
     const ids = linhas.map((linha) => linha.id);
-    const lugares = await this.dados.query<{ post_id: string; id: string; name: string }[]>(
-      `SELECT marca.post_id, lugar.id, lugar.name
+    const idioma = currentLocale();
+    const lugares = await this.dados.query<
+      { post_id: string; id: string; name: string; city_id: string | null; city_name: string | null }[]
+    >(
+      `SELECT marca.post_id, lugar.id, lugar.name,
+              c.id AS city_id,
+              COALESCE(tc.translated_name, c.name) AS city_name
        FROM community.post_places marca
        JOIN catalog.places lugar ON lugar.id = marca.place_id
+       LEFT JOIN geography.cities c ON c.id = lugar.city_id
+       LEFT JOIN geography.geographic_translations tc
+         ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $2
        WHERE marca.post_id = ANY($1::uuid[])
        ORDER BY marca.sort_order, lugar.name`,
-      [ids],
+      [ids, idioma],
     );
     const mencoes = await this.dados.query<{ post_id: string; user_id: string; username: string }[]>(
       `SELECT mencao.post_id, mencao.mentioned_user_id AS user_id, perfil.username
@@ -704,7 +713,14 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
       likeCount: Number(linha.likes),
       commentCount: Number(linha.comments),
       viewCount: Number(linha.views),
-      places: lugares.filter((lugar) => lugar.post_id === linha.id).map((lugar) => ({ id: lugar.id, name: lugar.name })),
+      places: lugares
+        .filter((lugar) => lugar.post_id === linha.id)
+        .map((lugar) => ({
+          id: lugar.id,
+          name: lugar.name,
+          cityId: lugar.city_id,
+          cityName: lugar.city_name,
+        })),
       mentions: mencoes.filter((mencao) => mencao.post_id === linha.id).map((mencao) => ({ userId: mencao.user_id, username: mencao.username })),
       cover: capas.filter((capa) => capa.post_id === linha.id).map((capa) => ({ id: capa.id, width: capa.width, height: capa.height }))[0] ?? null,
     }));

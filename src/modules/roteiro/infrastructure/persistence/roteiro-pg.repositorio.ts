@@ -217,7 +217,34 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
         if (Number(viagens[0].dias) > 14) return 'longa';
         const entrada = { interests: pedido.interests ?? [], pace: pedido.pace ?? null };
         const roteiroId = await garantirDias(tx, viagemId, userId, Number(viagens[0].dias), viagens[0].start_date);
-        // Catálogo primeiro (ADR 0023): ritmo + 1 cidade/dia. OpenAI só se catálogo vazio.
+
+        // Um job activo por viagem: pending/processing → devolve o existente (KAN-153 retrabalho).
+        const activos = await tx.query<{ id: string; status: string }[]>(
+          `SELECT id, status::text AS status
+           FROM itinerary.itinerary_generation_jobs
+           WHERE trip_id = $1 AND status IN ('pending', 'processing')
+           ORDER BY created_at DESC
+           LIMIT 1`,
+          [viagemId],
+        );
+        if (activos[0]) {
+          const respostaActiva: GeracaoLida = {
+            jobId: activos[0].id,
+            status: 'running',
+            itineraryId: roteiroId,
+          };
+          if (chave) {
+            await tx.query(
+              `INSERT INTO platform.idempotency_keys (idempotency_key, scope, response_status, response_body)
+               VALUES ($1, 'itinerary.generate', 202, $2::jsonb)
+               ON CONFLICT DO NOTHING`,
+              [chave, JSON.stringify(respostaActiva)],
+            );
+          }
+          return respostaActiva;
+        }
+
+        // Nova geração substitui paradas sugeridas anteriores (não acumula).
         let preenchimento: { filledBy: 'catalog' | 'none' | 'openai'; stops: number } =
           await preencherParadasDoCatalogo(tx, viagemId, roteiroId, entrada.interests, entrada.pace);
         if (preenchimento.stops > 0) {
@@ -369,7 +396,10 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
   }
 }
 
-/** Preenche dias vazios com lugares do catálogo, distribuídos por ritmo e cidade (KAN-153). */
+/**
+ * Substitui paradas sugeridas pelo plano do catálogo (KAN-153 retrabalho).
+ * Apaga stops/transfers existentes do itinerário e volta a preencher — regenerar não acumula.
+ */
 async function preencherParadasDoCatalogo(
   tx: { query: DataSource['query'] },
   viagemId: string,
@@ -393,16 +423,19 @@ async function preencherParadasDoCatalogo(
     return { filledBy: 'none', stops: 0 };
   }
 
-  const existentes = await tx.query<{ total: string }[]>(
-    `SELECT count(*)::text AS total
-     FROM itinerary.itinerary_stops s
-     JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
-     WHERE d.itinerary_id = $1`,
+  // Regeneração: limpa paradas sugeridas anteriores (e transfers ligados) antes de repor.
+  await tx.query(
+    `DELETE FROM itinerary.itinerary_transfers t
+     USING itinerary.itinerary_days d
+     WHERE t.itinerary_day_id = d.id AND d.itinerary_id = $1`,
     [roteiroId],
   );
-  if (Number(existentes[0]?.total ?? 0) > 0) {
-    return { filledBy: 'none', stops: 0 };
-  }
+  await tx.query(
+    `DELETE FROM itinerary.itinerary_stops s
+     USING itinerary.itinerary_days d
+     WHERE s.itinerary_day_id = d.id AND d.itinerary_id = $1`,
+    [roteiroId],
+  );
 
   const ritmo = normalizarRitmo(pace);
   const destinosDominio = destinos.map((d) => ({
