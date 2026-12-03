@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BancoFalso } from '../../../testing/banco-falso';
+import { OpenAiCliente } from '../infrastructure/openai/openai.cliente';
 import { AgenteNovo, MayaUseCase } from './maya.use-case';
 
 const USER = 'user-1';
@@ -28,8 +29,15 @@ const linhaAgente = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-function respostaOpenAi(texto: string | null, ok = true) {
-  return { ok, json: async () => ({ choices: [{ message: { content: texto } }] }) };
+function respostaOpenAi(texto: string | null, ok = true, usage?: { prompt_tokens: number; completion_tokens: number }) {
+  return {
+    ok,
+    status: ok ? 200 : 400,
+    json: async () => ({
+      choices: [{ message: { content: texto } }],
+      usage: usage ?? { prompt_tokens: 21, completion_tokens: 13 },
+    }),
+  };
 }
 
 describe('MayaUseCase', () => {
@@ -61,7 +69,7 @@ describe('MayaUseCase', () => {
       ])
       .quando('INSERT INTO maya.maya_messages (conversation_id, role, content, model)', [{ id: 'msg-9' }])
       .quando('INSERT INTO maya.maya_usage', []);
-    uc = new MayaUseCase(banco as never);
+    uc = new MayaUseCase(banco as never, new OpenAiCliente(banco as never, async () => undefined));
   });
 
   afterEach(() => {
@@ -164,6 +172,7 @@ describe('MayaUseCase', () => {
           { role: 'assistant', content: 'resposta antiga' },
         ]);
         expect(banco.executadas('INSERT INTO maya.maya_messages (conversation_id, role, content, model)')[0].parametros[1]).toBe('Vá ao Alfama.');
+        expect(banco.executadas('INSERT INTO maya.maya_usage')[0].parametros.slice(3)).toEqual([21, 13]);
       });
 
       it('agente sem configuração usa o prompt padrão da Maya e limites padrão', async () => {
