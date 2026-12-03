@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import {
-  SeedAgenteItineraryDayKan1901794852431589,
-  configuracaoItineraryDay,
-} from './1794852431589-SeedAgenteItineraryDayKan190';
+import { SeedAgenteItineraryDayKan1901794852431589 } from '../migrations/1794852431589-SeedAgenteItineraryDayKan190';
+import { configuracaoItineraryDay } from '../seeds/agente-itinerary-day';
 
 describe('SeedAgenteItineraryDayKan190', () => {
   it('AC-O3: insere itinerary_day gpt-4o-mini só se ainda não existir, sem tocar noutros agentes', async () => {
