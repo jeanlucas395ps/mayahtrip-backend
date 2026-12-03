@@ -26,6 +26,8 @@ export interface ParadaPlanejada {
   durationMinutes: number;
 }
 
+type ItemFila = { title: string; cityName: string | null; placeId: string | null };
+
 const HORARIOS = ['09:00', '10:30', '12:00', '14:00', '15:30', '17:30'] as const;
 const DURACAO_PADRAO_MIN = 90;
 
@@ -53,6 +55,38 @@ export function alvoParadasPorDia(ritmo: Ritmo): number {
   if (ritmo === 'tranquilo') return 3;
   if (ritmo === 'intenso') return 6;
   return 5;
+}
+
+/**
+ * Normaliza nome/cidade para match de catálogo (NFD → strip acentos → lower → trim).
+ * SQL equivalente quando a extensão existir: lower(unaccent(...)).
+ */
+export function normalizarChaveLugar(texto: string): string {
+  return texto
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+/** Resolve placeId por nome (+ cidade quando houver) contra candidatos do catálogo. */
+export function casarPlaceIdDoCatalogo(
+  title: string,
+  cityName: string | null | undefined,
+  candidatos: CandidatoParada[],
+): string | null {
+  const tituloKey = normalizarChaveLugar(title);
+  if (!tituloKey) return null;
+  const cidadeKey = cityName ? normalizarChaveLugar(cityName) : null;
+
+  for (const c of candidatos) {
+    if (!c.placeId) continue;
+    if (normalizarChaveLugar(c.title) !== tituloKey) continue;
+    if (cidadeKey && c.cityName && normalizarChaveLugar(c.cityName) !== cidadeKey) continue;
+    return c.placeId;
+  }
+  return null;
 }
 
 /**
@@ -91,6 +125,12 @@ export function ordenarPorBairro(candidatos: CandidatoParada[]): CandidatoParada
 
 /**
  * Planeja paradas a partir do catálogo: N dias, ritmo, 1 cidade/dia, placeId real ou null.
+ *
+ * Distribuição:
+ * 1) ≥1 parada/dia quando houver candidatos;
+ * 2) preenche até o alvo em round-robin (dias mais vazios primeiro);
+ * 3) reutiliza lugares só como último recurso para evitar dia vazio;
+ * 4) nunca ultrapassa o teto do ritmo; total ≤ dias×teto.
  */
 export function planejarParadasDoCatalogo(entrada: {
   dias: number;
@@ -103,31 +143,77 @@ export function planejarParadasDoCatalogo(entrada: {
   if (dias <= 0) return [];
 
   const porDia = atribuirDestinosAosDias(dias, destinos);
-  const alvo = alvoParadasPorDia(ritmo);
-  const teto = tetoParadasPorDia(ritmo);
-  const porDiaFinal = Math.min(alvo, teto);
+  const alvo = Math.min(alvoParadasPorDia(ritmo), tetoParadasPorDia(ritmo));
   const usados = new Set<string>();
-  const plano: ParadaPlanejada[] = [];
+  const slots: CandidatoParada[][] = Array.from({ length: dias }, () => []);
 
-  for (let i = 0; i < porDia.length; i += 1) {
+  const poolDoDia = (i: number): CandidatoParada[] => {
     const destino = porDia[i];
-    const dayNumber = i + 1;
-    if (!destino?.cityId) continue;
+    if (!destino?.cityId) return [];
+    return ordenarPorBairro(candidatosPorCidade.get(destino.cityId) ?? []);
+  };
 
-    const ordenados = ordenarPorBairro(candidatosPorCidade.get(destino.cityId) ?? []);
-    const escolhidas: CandidatoParada[] = [];
-    for (const c of ordenados) {
-      if (escolhidas.length >= porDiaFinal) break;
+  const pegarNovo = (dayIdx: number): CandidatoParada | null => {
+    for (const c of poolDoDia(dayIdx)) {
       if (c.placeId && usados.has(c.placeId)) continue;
       if (c.placeId) usados.add(c.placeId);
-      escolhidas.push(c);
+      return c;
     }
+    return null;
+  };
 
+  const pegarReuso = (dayIdx: number): CandidatoParada | null => {
+    const pool = poolDoDia(dayIdx);
+    if (pool.length === 0) return null;
+    const noDia = new Set(slots[dayIdx].map((s) => s.placeId).filter((id): id is string => !!id));
+    for (const c of pool) {
+      if (c.placeId && noDia.has(c.placeId)) continue;
+      return c;
+    }
+    return pool[0] ?? null;
+  };
+
+  // Fase 1: garantir ≥1 por dia com lugares ainda não usados.
+  for (let i = 0; i < dias; i += 1) {
+    if (!porDia[i]?.cityId) continue;
+    const c = pegarNovo(i);
+    if (c) slots[i].push(c);
+  }
+
+  // Fase 2: subir até o alvo, sempre nos dias mais vazios (evita encher o dia 1 e deixar os outros vazios).
+  let progresso = true;
+  while (progresso) {
+    progresso = false;
+    const ordem = Array.from({ length: dias }, (_, i) => i).sort((a, b) => slots[a].length - slots[b].length);
+    for (const i of ordem) {
+      if (!porDia[i]?.cityId) continue;
+      if (slots[i].length >= alvo) continue;
+      const c = pegarNovo(i);
+      if (!c) continue;
+      slots[i].push(c);
+      progresso = true;
+      break;
+    }
+  }
+
+  // Fase 3: último recurso — reutilizar lugares só para dias ainda vazios.
+  for (let i = 0; i < dias; i += 1) {
+    if (!porDia[i]?.cityId) continue;
+    if (slots[i].length > 0) continue;
+    const c = pegarReuso(i);
+    if (c) slots[i].push(c);
+  }
+
+  const plano: ParadaPlanejada[] = [];
+  for (let i = 0; i < dias; i += 1) {
+    const destino = porDia[i];
+    const escolhidas = slots[i];
+    const dayNumber = i + 1;
     const horarios = horariosDoDia(escolhidas.length);
     escolhidas.forEach((c, ordem) => {
       plano.push({
         dayNumber,
-        destinationId: destino.id,
+        destinationId: destino?.id ?? null,
         placeId: c.placeId,
         title: c.title,
         sortOrder: ordem,
@@ -144,64 +230,70 @@ export function planejarParadasDoCatalogo(entrada: {
  * Redistribui sugestões (ex. OpenAI) pelos dias do período respeitando ritmo e AC-D1.
  * Cidade que é destino da viagem → dia(s) dessa cidade.
  * Cidade extra (passeio) → dia próprio / dia inteiro, sem misturar com a principal.
+ * Espalha pelo alvo (dias vazios primeiro); não despeja tudo no primeiro dia até o teto.
+ * Com `candidatosCatalogo`, tenta anexar placeId por nome+cidade normalizados.
  */
 export function redistribuirParadasSugeridas(entrada: {
   dias: number;
   ritmo: Ritmo;
   destinos: DestinoViagem[];
-  stops: { dayNumber?: number; title: string; cityName?: string | null }[];
+  stops: { dayNumber?: number; title: string; cityName?: string | null; placeId?: string | null }[];
+  candidatosCatalogo?: CandidatoParada[];
 }): ParadaPlanejada[] {
-  const { dias, ritmo, destinos, stops } = entrada;
+  const { dias, ritmo, destinos, stops, candidatosCatalogo = [] } = entrada;
   if (dias <= 0 || stops.length === 0) return [];
 
   const teto = tetoParadasPorDia(ritmo);
+  const alvo = Math.min(alvoParadasPorDia(ritmo), teto);
   const porDia = atribuirDestinosAosDias(dias, destinos);
   const destinosPorNome = new Map(
     destinos
       .filter((d) => d.cityName)
-      .map((d) => [d.cityName!.trim().toLowerCase(), d] as const),
+      .map((d) => [normalizarChaveLugar(d.cityName!), d] as const),
   );
 
-  const filas = new Map<number, { title: string; cityName: string | null }[]>();
+  const filas = new Map<number, ItemFila[]>();
   for (let d = 1; d <= dias; d += 1) filas.set(d, []);
 
-  const sobras: { title: string; cityName: string | null }[] = [];
+  const sobras: ItemFila[] = [];
 
   for (const stop of stops) {
     const title = stop.title.trim();
     if (!title) continue;
     const cityName = stop.cityName?.trim() || null;
-    const cityKey = cityName?.toLowerCase() ?? null;
+    const placeId =
+      stop.placeId ??
+      casarPlaceIdDoCatalogo(title, cityName, candidatosCatalogo);
+    const item: ItemFila = { title, cityName, placeId };
+    const cityKey = cityName ? normalizarChaveLugar(cityName) : null;
     const destinoMatch = cityKey ? destinosPorNome.get(cityKey) : undefined;
 
     if (destinoMatch) {
-      const colocado = colocarEmDiaDaCidade(filas, porDia, destinoMatch.id, teto, { title, cityName });
-      if (!colocado) sobras.push({ title, cityName });
+      const colocado = colocarEmDiaDaCidade(filas, porDia, destinoMatch.id, alvo, teto, item);
+      if (!colocado) sobras.push(item);
       continue;
     }
 
     if (cityName) {
-      // Passeio de dia inteiro: primeiro dia ainda sem paradas ou com a mesma cidade.
-      const diaPasseio = escolherDiaPasseio(filas, porDia, cityName, teto);
+      const diaPasseio = escolherDiaPasseio(filas, porDia, cityName, alvo, teto);
       if (diaPasseio != null) {
-        filas.get(diaPasseio)!.push({ title, cityName });
+        filas.get(diaPasseio)!.push(item);
       } else {
-        sobras.push({ title, cityName });
+        sobras.push(item);
       }
       continue;
     }
 
-    // Sem cidade: respeita dayNumber se couber; senão round-robin.
     const pedido = Number(stop.dayNumber);
     if (Number.isFinite(pedido) && pedido >= 1 && pedido <= dias && (filas.get(pedido)?.length ?? 0) < teto) {
-      filas.get(pedido)!.push({ title, cityName: null });
+      filas.get(pedido)!.push(item);
     } else {
-      sobras.push({ title, cityName: null });
+      sobras.push(item);
     }
   }
 
   for (const item of sobras) {
-    const dia = proximoDiaComVaga(filas, dias, teto);
+    const dia = proximoDiaComVaga(filas, dias, alvo, teto);
     if (dia == null) break;
     filas.get(dia)!.push(item);
   }
@@ -215,7 +307,7 @@ export function redistribuirParadasSugeridas(entrada: {
       plano.push({
         dayNumber,
         destinationId: destino?.id ?? null,
-        placeId: null,
+        placeId: item.placeId,
         title: item.title.slice(0, 120),
         sortOrder: ordem,
         startTime: horarios[ordem],
@@ -226,22 +318,42 @@ export function redistribuirParadasSugeridas(entrada: {
   return plano;
 }
 
+function misturaCidade(fila: ItemFila[], item: ItemFila): boolean {
+  return fila.some(
+    (p) =>
+      p.cityName &&
+      item.cityName &&
+      normalizarChaveLugar(p.cityName) !== normalizarChaveLugar(item.cityName),
+  );
+}
+
 function colocarEmDiaDaCidade(
-  filas: Map<number, { title: string; cityName: string | null }[]>,
+  filas: Map<number, ItemFila[]>,
   porDia: (DestinoViagem | null)[],
   destinationId: string,
+  alvo: number,
   teto: number,
-  item: { title: string; cityName: string | null },
+  item: ItemFila,
 ): boolean {
+  const diasCidade: number[] = [];
   for (let i = 0; i < porDia.length; i += 1) {
     if (porDia[i]?.id !== destinationId) continue;
-    const dayNumber = i + 1;
+    diasCidade.push(i + 1);
+  }
+  diasCidade.sort((a, b) => (filas.get(a)?.length ?? 0) - (filas.get(b)?.length ?? 0));
+
+  // Preferir dias vazios / abaixo do alvo antes de usar a folga até o teto.
+  for (const dayNumber of diasCidade) {
+    const fila = filas.get(dayNumber)!;
+    if (fila.length >= alvo) continue;
+    if (misturaCidade(fila, item)) continue;
+    fila.push(item);
+    return true;
+  }
+  for (const dayNumber of diasCidade) {
     const fila = filas.get(dayNumber)!;
     if (fila.length >= teto) continue;
-    // Não misturar outra cidade no mesmo dia.
-    if (fila.some((p) => p.cityName && item.cityName && p.cityName.toLowerCase() !== item.cityName.toLowerCase())) {
-      continue;
-    }
+    if (misturaCidade(fila, item)) continue;
     fila.push(item);
     return true;
   }
@@ -249,18 +361,29 @@ function colocarEmDiaDaCidade(
 }
 
 function escolherDiaPasseio(
-  filas: Map<number, { title: string; cityName: string | null }[]>,
+  filas: Map<number, ItemFila[]>,
   porDia: (DestinoViagem | null)[],
   cityName: string,
+  alvo: number,
   teto: number,
 ): number | null {
-  const key = cityName.toLowerCase();
-  // Preferir dia que já seja «passeio» dessa cidade.
+  const key = normalizarChaveLugar(cityName);
+  // Preferir dia que já seja «passeio» dessa cidade (ainda sob o alvo).
   for (let i = 0; i < porDia.length; i += 1) {
     const dayNumber = i + 1;
     const fila = filas.get(dayNumber)!;
     if (fila.length === 0) continue;
-    if (fila.every((p) => p.cityName?.toLowerCase() === key) && fila.length < teto) return dayNumber;
+    if (fila.every((p) => p.cityName && normalizarChaveLugar(p.cityName) === key) && fila.length < alvo) {
+      return dayNumber;
+    }
+  }
+  for (let i = 0; i < porDia.length; i += 1) {
+    const dayNumber = i + 1;
+    const fila = filas.get(dayNumber)!;
+    if (fila.length === 0) continue;
+    if (fila.every((p) => p.cityName && normalizarChaveLugar(p.cityName) === key) && fila.length < teto) {
+      return dayNumber;
+    }
   }
   // Senão, dia ainda vazio (dia próprio / dia inteiro).
   for (let i = 0; i < porDia.length; i += 1) {
@@ -271,19 +394,26 @@ function escolherDiaPasseio(
 }
 
 function proximoDiaComVaga(
-  filas: Map<number, { title: string; cityName: string | null }[]>,
+  filas: Map<number, ItemFila[]>,
   dias: number,
+  alvo: number,
   teto: number,
 ): number | null {
-  let melhor: number | null = null;
-  let menor = Number.POSITIVE_INFINITY;
+  let melhorAlvo: number | null = null;
+  let menorAlvo = Number.POSITIVE_INFINITY;
+  let melhorTeto: number | null = null;
+  let menorTeto = Number.POSITIVE_INFINITY;
+
   for (let d = 1; d <= dias; d += 1) {
     const n = filas.get(d)?.length ?? 0;
-    if (n >= teto) continue;
-    if (n < menor) {
-      menor = n;
-      melhor = d;
+    if (n < alvo && n < menorAlvo) {
+      menorAlvo = n;
+      melhorAlvo = d;
+    }
+    if (n < teto && n < menorTeto) {
+      menorTeto = n;
+      melhorTeto = d;
     }
   }
-  return melhor;
+  return melhorAlvo ?? melhorTeto;
 }

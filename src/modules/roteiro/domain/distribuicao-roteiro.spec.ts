@@ -3,12 +3,15 @@ import {
   alvoParadasPorDia,
   atribuirDestinosAosDias,
   CandidatoParada,
+  casarPlaceIdDoCatalogo,
   DestinoViagem,
   horariosDoDia,
+  normalizarChaveLugar,
   normalizarRitmo,
   ordenarPorBairro,
   planejarParadasDoCatalogo,
   redistribuirParadasSugeridas,
+  Ritmo,
   tetoParadasPorDia,
 } from './distribuicao-roteiro';
 
@@ -22,6 +25,10 @@ function lugares(prefixo: string, n: number, cityId: string, bairro?: string): C
     cityId,
     neighborhood: bairro ?? (i < n / 2 ? 'Centro' : 'Belém'),
   }));
+}
+
+function contagemPorDia(plano: { dayNumber: number }[], dias: number): number[] {
+  return Array.from({ length: dias }, (_, i) => plano.filter((p) => p.dayNumber === i + 1).length);
 }
 
 describe('KAN-153 distribuição do roteiro sugerido', () => {
@@ -46,6 +53,19 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
     });
   });
 
+  describe('normalizarChaveLugar / casarPlaceIdDoCatalogo', () => {
+    it('remove acentos e casa nome+cidade do catálogo', () => {
+      expect(normalizarChaveLugar('  São João  ')).toBe('sao joao');
+      const candidatos: CandidatoParada[] = [
+        { placeId: 'p1', title: 'Torre de Belém', cityName: 'Lisboa' },
+        { placeId: 'p2', title: 'Boca do Inferno', cityName: 'Cascais' },
+      ];
+      expect(casarPlaceIdDoCatalogo('torre de belem', 'Lisboa', candidatos)).toBe('p1');
+      expect(casarPlaceIdDoCatalogo('Torre de Belém', 'Porto', candidatos)).toBeNull();
+      expect(casarPlaceIdDoCatalogo('Inventado', 'Lisboa', candidatos)).toBeNull();
+    });
+  });
+
   describe('atribuirDestinosAosDias (AC-D1)', () => {
     it('Lisboa+Cascais em 4 dias → dias próprios, sem misturar', () => {
       const dias = atribuirDestinosAosDias(4, [lisboa, cascais]);
@@ -56,6 +76,62 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
     it('mais destinos que dias usa só os primeiros', () => {
       const extra = { id: 'x', cityId: 'cx', cityName: 'Sintra' };
       expect(atribuirDestinosAosDias(2, [lisboa, cascais, extra]).map((d) => d?.cityName)).toEqual(['Lisboa', 'Cascais']);
+    });
+  });
+
+  describe('3 ritmos × 4 dias (catálogo amplo)', () => {
+    const ritmos: Ritmo[] = ['tranquilo', 'equilibrado', 'intenso'];
+
+    it.each(ritmos)('%s em 4 dias: cada dia ≥1 e ≤teto; total ≤ days×teto; placeId do catálogo', (ritmo) => {
+      const teto = tetoParadasPorDia(ritmo);
+      const alvo = alvoParadasPorDia(ritmo);
+      const plano = planejarParadasDoCatalogo({
+        dias: 4,
+        ritmo,
+        destinos: [lisboa],
+        candidatosPorCidade: new Map([['city-lisboa', lugares('Lx', 40, 'city-lisboa')]]),
+      });
+
+      const porDia = contagemPorDia(plano, 4);
+      for (const n of porDia) {
+        expect(n).toBeGreaterThanOrEqual(1);
+        expect(n).toBeLessThanOrEqual(teto);
+        expect(n).toBe(alvo);
+      }
+      expect(plano.length).toBeLessThanOrEqual(4 * teto);
+      expect(plano.length).toBe(4 * alvo);
+      expect(plano.every((p) => p.placeId?.startsWith('Lx-'))).toBe(true);
+      expect(plano.every((p) => p.startTime && p.durationMinutes === 90 && p.sortOrder >= 0)).toBe(true);
+    });
+  });
+
+  describe('catálogo pequeno (5 lugares, 4 dias equilibrado) → sem dias vazios', () => {
+    it('espalha os 5 lugares; nenhum dia fica a 0; reuso só se necessário', () => {
+      const plano = planejarParadasDoCatalogo({
+        dias: 4,
+        ritmo: 'equilibrado',
+        destinos: [lisboa],
+        candidatosPorCidade: new Map([['city-lisboa', lugares('S', 5, 'city-lisboa')]]),
+      });
+
+      const porDia = contagemPorDia(plano, 4);
+      expect(porDia.every((n) => n >= 1)).toBe(true);
+      expect(porDia.every((n) => n <= 6)).toBe(true);
+      expect(plano.length).toBe(5);
+      expect(new Set(plano.map((p) => p.placeId)).size).toBe(5);
+      // Não enche o dia 1 até o alvo deixando os outros vazios.
+      expect(porDia[0]).toBeLessThanOrEqual(2);
+    });
+
+    it('com 2 lugares e 4 dias reutiliza só para evitar dia vazio', () => {
+      const plano = planejarParadasDoCatalogo({
+        dias: 4,
+        ritmo: 'tranquilo',
+        destinos: [lisboa],
+        candidatosPorCidade: new Map([['city-lisboa', lugares('R', 2, 'city-lisboa')]]),
+      });
+      expect(contagemPorDia(plano, 4).every((n) => n >= 1)).toBe(true);
+      expect(plano.length).toBe(4);
     });
   });
 
@@ -118,6 +194,36 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
         durationMinutes: 90,
         title: 'Miradouro inventado',
       });
+    });
+
+    it('com candidatosCatalogo anexa placeId por nome normalizado', () => {
+      const plano = redistribuirParadasSugeridas({
+        dias: 1,
+        ritmo: 'equilibrado',
+        destinos: [lisboa],
+        stops: [{ dayNumber: 1, title: 'Torre de Belem', cityName: 'Lisboa' }],
+        candidatosCatalogo: [{ placeId: 'uuid-belem', title: 'Torre de Belém', cityName: 'Lisboa' }],
+      });
+      expect(plano[0].placeId).toBe('uuid-belem');
+    });
+  });
+
+  describe('redistribuirParadasSugeridas espalha pelo alvo (não despeja no dia 1)', () => {
+    it('várias sugestões de Lisboa em 4 dias equilibrado → dias vazios primeiro', () => {
+      const stops = Array.from({ length: 8 }, (_, i) => ({
+        title: `Lx stop ${i + 1}`,
+        cityName: 'Lisboa',
+      }));
+      const plano = redistribuirParadasSugeridas({
+        dias: 4,
+        ritmo: 'equilibrado',
+        destinos: [lisboa],
+        stops,
+      });
+      const porDia = contagemPorDia(plano, 4);
+      expect(porDia.every((n) => n >= 1)).toBe(true);
+      expect(porDia.every((n) => n <= 5)).toBe(true); // alvo, não teto no primeiro enchimento
+      expect(Math.max(...porDia) - Math.min(...porDia)).toBeLessThanOrEqual(1);
     });
   });
 
@@ -215,4 +321,8 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
       expect(horariosDoDia(0)).toEqual([]);
     });
   });
+
+  // Só fecha de ponta a ponta com OpenAI on: títulos IA alinhados ao catálogo
+  // (match name+city via enriquecerTitulo/unaccent) e SSE do job processing.
+  // Fallback sem OpenAI: distribuição + placeId do catálogo + regeneração sem acumular.
 });
