@@ -23,17 +23,16 @@ describe('CatalogoUseCase', () => {
   const google = { nearby: vi.fn(), textSearch: vi.fn(), detalhes: vi.fn(), foto: vi.fn(), urlFotoSeOk: vi.fn() };
   const osmCliente = { buscar: vi.fn() };
   const cache = { ler: vi.fn(), gravar: vi.fn(), lerPendente: vi.fn(), gravarPendente: vi.fn(), apagarPendente: vi.fn() };
-  const unsplash = { fotoExata: vi.fn() };
   const dados = { query: vi.fn() };
   let uc: CatalogoUseCase;
 
   beforeEach(() => {
-    for (const grupo of [catalogo, arquivos, google, osmCliente, cache, unsplash, dados]) for (const m of Object.values(grupo)) m.mockReset();
+    for (const grupo of [catalogo, arquivos, google, osmCliente, cache, dados]) for (const m of Object.values(grupo)) m.mockReset();
     cache.ler.mockResolvedValue(null);
     catalogo.idsPorOsm.mockResolvedValue(new Map());
     catalogo.buscar.mockResolvedValue(pagina());
     dados.query.mockResolvedValue([]);
-    uc = new CatalogoUseCase(catalogo as never, arquivos as never, google as never, osmCliente as never, cache as never, unsplash as never, { topicPlaceUpsert: 'topico' } as never, dados as never);
+    uc = new CatalogoUseCase(catalogo as never, arquivos as never, google as never, osmCliente as never, cache as never, { topicPlaceUpsert: 'topico' } as never, dados as never);
   });
 
   describe('buscar', () => {
@@ -234,35 +233,48 @@ describe('CatalogoUseCase', () => {
       expect(google.foto).toHaveBeenCalledWith('refX', 800);
     });
 
-    it('capa busca detalhes do Google, depois Unsplash, depois fallback de categoria', async () => {
+    it('capa busca detalhes do Google quando não há mídia local', async () => {
       catalogo.lugar.mockResolvedValue({ id: ID, name: '', googlePlaceId: 'gp', categorySlug: 'restaurante' });
       google.detalhes.mockResolvedValue({ name: 'Nome', photos: [{ reference: 'r1' }] });
-      google.foto.mockResolvedValueOnce(null);
-      unsplash.fotoExata.mockResolvedValueOnce({ bytes: Buffer.from('u'), mime: 'image/jpeg' });
+      google.foto.mockResolvedValueOnce({ bytes: Buffer.from('g'), mime: 'image/jpeg' });
       expect(await uc.capa(ID, 'pt-BR')).toMatchObject({ mime: 'image/jpeg' });
-      expect(unsplash.fotoExata).toHaveBeenCalledWith('Nome');
-
-      google.detalhes.mockResolvedValue({ name: 'Nome', photos: [], photoReference: null });
-      google.foto.mockResolvedValue(null);
-      unsplash.fotoExata.mockResolvedValue(null);
-      const fallback = await uc.capa(ID, 'pt-BR');
-      expect(fallback.mime).toBe('image/png');
-      expect(fallback.bytes.length).toBeGreaterThan(100);
     });
 
-    it('KAN-129: capa de lugar existente sem mídia nunca 404 — usa fallback de categoria', async () => {
-      catalogo.lugar.mockResolvedValue({ id: ID, name: '', categorySlug: 'parque-e-natureza' });
+    it('KAN-160: lugar existente sem foto real → MidiaAusenteError (404), nunca PNG 39752', async () => {
+      catalogo.lugar.mockResolvedValue({ id: ID, name: 'Champ de Mars', categorySlug: 'monumento-e-historia' });
       google.detalhes.mockResolvedValue(null);
       google.foto.mockResolvedValue(null);
-      unsplash.fotoExata.mockResolvedValue(null);
-      const capa = await uc.capa(ID, 'pt-BR');
-      expect(capa.mime).toBe('image/png');
-      expect(capa.bytes.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+      await expect(uc.capa(ID, 'pt-BR')).rejects.toBeInstanceOf(MidiaAusenteError);
+    });
+
+    it('KAN-160: aceita provider google-places e photo_reference do seed', async () => {
+      catalogo.lugar.mockResolvedValue({
+        id: ID,
+        name: 'Champ de Mars',
+        coverMediaId: null,
+        media: [],
+        externalReferences: [
+          {
+            provider: 'google-places',
+            externalId: 'ChIJB0gcnCBw5kcRHoIAPcTEApc',
+            providerMetadata: { photo_reference: 'refSeed' },
+          },
+        ],
+      });
+      google.foto.mockResolvedValue({ bytes: Buffer.from('jpeg'), mime: 'image/jpeg' });
+      expect(await uc.capa(ID, 'pt-BR')).toMatchObject({ mime: 'image/jpeg' });
+      expect(google.foto).toHaveBeenCalledWith('refSeed', 800);
     });
 
     it('capa usa o pendente do cache quando o lugar não existe', async () => {
       catalogo.lugar.mockResolvedValue(null);
-      cache.lerPendente.mockResolvedValue({ provider: 'google_places', externalId: 'gp', name: 'Pend', googlePhotoReference: 'pr', categorySlug: 'outros' });
+      cache.lerPendente.mockResolvedValue({
+        provider: 'google_places',
+        externalId: 'gp',
+        name: 'Pend',
+        googlePhotoReference: 'pr',
+        categorySlug: 'outros',
+      });
       google.foto.mockResolvedValue({ bytes: Buffer.from('f'), mime: 'image/jpeg' });
       expect(await uc.capa(ID, 'pt-BR')).toMatchObject({ mime: 'image/jpeg' });
       expect(google.foto).toHaveBeenCalledWith('pr', 800);
@@ -270,11 +282,10 @@ describe('CatalogoUseCase', () => {
       cache.lerPendente.mockResolvedValue({ provider: 'google_places', externalId: 'gp', name: 'Pend', categorySlug: 'outros' });
       google.detalhes.mockResolvedValue(null);
       google.foto.mockResolvedValue(null);
-      unsplash.fotoExata.mockResolvedValue(null);
-      expect(await uc.capa(ID, 'pt-BR')).toMatchObject({ mime: 'image/png' });
+      await expect(uc.capa(ID, 'pt-BR')).rejects.toBeInstanceOf(MidiaAusenteError);
 
       cache.lerPendente.mockResolvedValue({ provider: 'osm', name: 'Osm', categorySlug: 'cafe-e-doces' });
-      expect(await uc.capa(ID, 'pt-BR')).toMatchObject({ mime: 'image/png' });
+      await expect(uc.capa(ID, 'pt-BR')).rejects.toBeInstanceOf(MidiaAusenteError);
 
       cache.lerPendente.mockResolvedValue(null);
       await expect(uc.capa(ID, 'pt-BR')).rejects.toBeInstanceOf(MidiaAusenteError);
