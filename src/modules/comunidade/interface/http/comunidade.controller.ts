@@ -36,6 +36,7 @@ import {
   ViewRegistrada,
 } from '../../domain/comunidade.port';
 import { ComentarioDto, DenunciaDto, PublicacaoDto } from './dto/comunidade.dto';
+import { MSG_MIDIA_REVIEW, opcoesMulterReview } from './review-upload.multer';
 
 const LIMITE_MULTER = 50 * 1024 * 1024;
 /** Abas públicas sem token: para-voce e em-alta (KAN-119). */
@@ -247,7 +248,7 @@ export class ComunidadeController {
   @Post('places/:id/reviews')
   @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.CREATED)
-  @UseInterceptors(FilesInterceptor('arquivos', 10, { limits: { fileSize: LIMITE_MULTER } }))
+  @UseInterceptors(FilesInterceptor('arquivos', 10, opcoesMulterReview(LIMITE_MULTER)))
   avaliar(
     @Req() request: RequestComConta,
     @Param('id') id: string,
@@ -384,10 +385,7 @@ function httpDe(falha: FalhaComunidade): HttpException {
   if (falha === 'lugar') return new HttpException({ message: 'Lugar não encontrado.' }, HttpStatus.NOT_FOUND);
   if (falha === 'pessoa') return new HttpException({ message: 'Pessoa não encontrada.' }, HttpStatus.NOT_FOUND);
   if (falha === 'midia') {
-    return new HttpException(
-      { message: 'Envie 1 a 10 fotos (JPG/PNG/WebP) ou vídeos (MP4/MOV/WebM), até 50 MB cada.' },
-      HttpStatus.BAD_REQUEST,
-    );
+    return new HttpException({ message: MSG_MIDIA_REVIEW }, HttpStatus.BAD_REQUEST);
   }
   if (falha === 'legenda') {
     return new HttpException({ message: 'A legenda tem no máximo 500 caracteres.' }, HttpStatus.BAD_REQUEST);

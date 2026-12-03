@@ -1,6 +1,7 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import { ThrottlerException } from '@nestjs/throttler';
 import { Request, Response } from 'express';
+import { httpDeErroUpload } from '../../modules/comunidade/interface/http/review-upload.multer';
 import { CORRELATION_ID_HEADER, RequestWithCorrelationId } from '../logging/correlation-id.middleware';
 import { MetricsService } from '../logging/metrics.service';
 import { redact } from '../logging/redact';
@@ -28,20 +29,25 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request & Partial<RequestWithCorrelationId>>();
 
-    const status = exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
-    const bruto = exception instanceof HttpException ? exception.getResponse() : 'Erro interno. Tente novamente mais tarde.';
+    // KAN-185: MulterError / fileFilter sem HttpException → 400 (nunca 500 opaco).
+    const uploadHttp = exception instanceof HttpException ? null : httpDeErroUpload(exception);
+    const efetiva = uploadHttp ?? exception;
+
+    const status = efetiva instanceof HttpException ? efetiva.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
+    const bruto = efetiva instanceof HttpException ? efetiva.getResponse() : 'Erro interno. Tente novamente mais tarde.';
     const corpo =
-      exception instanceof ThrottlerException
+      efetiva instanceof ThrottlerException
         ? { message: 'Limite de taxa excedido.' }
         : typeof bruto === 'string'
           ? { message: bruto }
           : (bruto as Record<string, unknown>);
 
-    if (exception instanceof ThrottlerException) {
+    if (efetiva instanceof ThrottlerException) {
       this.metrics.rejeicoesPorLimite.inc();
     }
 
     const correlationId = request.correlationId ?? request.header(CORRELATION_ID_HEADER) ?? 'desconhecido';
+    const causaUpload = causaLegivelDeUpload(exception, request.url);
 
     this.logger.error(
       JSON.stringify({
@@ -49,6 +55,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         method: request.method,
         path: request.url,
         status,
+        ...(causaUpload ? { uploadCause: causaUpload } : {}),
         exception: redact(
           exception instanceof Error
             ? { name: exception.name, message: exception.message }
@@ -65,4 +72,21 @@ export class AllExceptionsFilter implements ExceptionFilter {
       path: request.url,
     });
   }
+}
+
+function causaLegivelDeUpload(exception: unknown, path: string): string | undefined {
+  if (!/places\/[^/]+\/reviews|\/posts|\/media|upload/i.test(path)) return undefined;
+  if (exception instanceof Error) {
+    const msg = exception.message || exception.name;
+    if (/EACCES|EPERM/i.test(msg)) return 'uploads_permission_denied';
+    if (/ENOENT/i.test(msg)) return 'uploads_path_missing';
+    if (/ENOSPC/i.test(msg)) return 'uploads_disk_full';
+    if (/UPLOADS_DIR/i.test(msg)) return 'uploads_dir_empty';
+    if (/GCS_BUCKET|Could not load the default credentials|invalid_grant|DECODER|storage\.googleapis/i.test(msg)) {
+      return 'gcs_storage_failed';
+    }
+    if (/MulterError|LIMIT_/i.test(exception.name) || /MulterError|LIMIT_/i.test(msg)) return 'multer_rejected';
+    return msg.slice(0, 200);
+  }
+  return undefined;
 }

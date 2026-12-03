@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import sharp from 'sharp';
 import { CatalogoUseCase } from '../../catalogo/application/catalogo.use-case';
 import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
@@ -48,6 +48,8 @@ const LEGENDA_MAX = 500;
 
 @Injectable()
 export class ComunidadeUseCase {
+  private readonly log = new Logger(ComunidadeUseCase.name);
+
   constructor(
     @Inject(COMUNIDADE) private readonly comunidade: ComunidadeRepositorio,
     @Inject(ARMAZENAMENTO) private readonly arquivos: ArmazenamentoDeArquivo,
@@ -169,6 +171,14 @@ export class ComunidadeUseCase {
     if (!Number.isInteger(rating) || rating < 1 || rating > 5) return 'nota';
     if (!arquivos.length || arquivos.length > MAX_MIDIAS_REVIEW) return 'midia';
     if (reviewText && reviewText.length > LEGENDA_MAX) return 'legenda';
+    // MIME/tamanho antes de catálogo/storage (text/plain → 400, nunca 500 por I/O).
+    for (const bruto of arquivos) {
+      const mime = normalizarMime(bruto.mime);
+      if (!FOTOS.has(mime) && !VIDEOS.has(mime)) return 'midia';
+      if (bruto.bytes.length === 0) return 'midia';
+      if (FOTOS.has(mime) && bruto.bytes.length > TETO) return 'midia';
+      if (VIDEOS.has(mime) && bruto.bytes.length > TETO_VIDEO) return 'midia';
+    }
     // Hits Google da busca podem ainda não ter sido persistidos (só Redis/Kafka).
     const noBanco = await this.catalogo.garantirNoBanco(placeId);
     if (!noBanco) return 'lugar';
@@ -185,7 +195,14 @@ export class ComunidadeUseCase {
         const mime = normalizarMime(arquivo.mime);
         const tipo = VIDEOS.has(mime) ? 'video' : 'photo';
         const chave = `comunidade/avaliacoes/${placeId}-${randomUUID()}`;
-        await this.arquivos.guardar(chave, arquivo.bytes, mime);
+        try {
+          await this.arquivos.guardar(chave, arquivo.bytes, mime);
+        } catch (erroStorage) {
+          const causa = erroStorage instanceof Error ? erroStorage.message : String(erroStorage);
+          this.log.error(`review upload storage failed placeId=${placeId}: ${causa}`);
+          for (const antiga of chaves) await this.arquivos.apagar(antiga);
+          throw erroStorage;
+        }
         chaves.push(chave);
         midias.push({
           storageKey: chave,
@@ -213,6 +230,8 @@ export class ComunidadeUseCase {
       for (const chave of chaves) await this.arquivos.apagar(chave);
       // CHECK/varchar do Postgres e mídia ilegível → 400 estável, nunca 500.
       if (ehFalhaDeMidiaOuLegenda(erro)) return mensagemDeConstraint(erro);
+      const causa = erro instanceof Error ? erro.message : String(erro);
+      this.log.error(`review upload failed placeId=${placeId}: ${causa}`);
       throw erro;
     }
   }
