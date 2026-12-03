@@ -38,6 +38,7 @@ interface LinhaViagem {
   budget_currency: string | null;
   has_cover: boolean;
   destination_count: number | string;
+  num_paradas: number | string;
   caller_role: Papel | null;
 }
 
@@ -604,6 +605,11 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
               t.visibility, t.start_mode, t.adult_count, t.child_count, t.budget_amount::text AS budget_amount,
               t.budget_currency, (t.cover_storage_key IS NOT NULL) AS has_cover,
               (SELECT count(*) FROM travel.trip_destinations d WHERE d.trip_id = t.id) AS destination_count,
+              (SELECT count(*)
+               FROM itinerary.itinerary_stops s
+               JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
+               JOIN itinerary.trip_itineraries r ON r.id = d.itinerary_id
+               WHERE r.trip_id = t.id AND r.is_active) AS num_paradas,
               (SELECT p.role::text FROM travel.trip_participants p
                WHERE p.trip_id = t.id AND p.user_id = $1 AND p.removed_at IS NULL
                LIMIT 1) AS caller_role
@@ -680,6 +686,7 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
       budgetCurrency: linha.budget_currency?.trim() || null,
       hasCover: linha.has_cover,
       destinationCount: Number(linha.destination_count),
+      numParadas: Number(linha.num_paradas),
       destinations: porViagem.get(linha.id) ?? [],
       participants: pessoas.get(linha.id) ?? [],
       view: visaoDe(linha.caller_role ?? 'owner'),

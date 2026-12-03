@@ -135,6 +135,8 @@ export interface ViagemLida {
   budgetCurrency: string | null;
   hasCover: boolean;
   destinationCount: number;
+  /** Total de paradas do roteiro ativo da viagem. */
+  numParadas: number;
   destinations: DestinoLido[];
   participants: ParticipanteLido[];
   view: VisaoDaViagem;

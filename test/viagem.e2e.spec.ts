@@ -260,6 +260,7 @@ describe('Viagem (e2e, Postgres real)', () => {
       hasCover: false,
       visibility: 'private',
       destinationCount: 2,
+      numParadas: 0,
     });
     expect(JSON.stringify(criada.body)).not.toContain('storage');
     expect(criada.body.destinations.map((item: { name: string; sortOrder: number }) => [item.sortOrder, item.name])).toEqual([
@@ -685,6 +686,12 @@ describe('Viagem (e2e, Postgres real)', () => {
       `INSERT INTO itinerary.itinerary_transfers (itinerary_day_id, from_stop_id, to_stop_id, transport_type, duration_seconds) VALUES ($1, $2, (SELECT id FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1 AND sort_order = 1), 'walk', 600)`,
       [dia[0].id, parada[0].id],
     );
+    const fichaComParadas = await request(app.getHttpServer()).get(`/v1/trips/${criada.body.id}`).set(auth);
+    expect(fichaComParadas.status).toBe(200);
+    expect(fichaComParadas.body.numParadas).toBe(2);
+    const carteiraComParadas = await request(app.getHttpServer()).get('/v1/trips').set(auth);
+    expect(carteiraComParadas.status).toBe(200);
+    expect((carteiraComParadas.body.trips as { id: string; numParadas: number }[]).find((t) => t.id === criada.body.id)?.numParadas).toBe(2);
     const categoria = await dados.query<{ id: string }[]>(`SELECT id FROM finance.expense_categories WHERE slug = 'alimentacao'`);
     const participante = await dados.query<{ id: string }[]>(`SELECT id FROM travel.trip_participants WHERE trip_id = $1 AND role = 'owner'`, [criada.body.id]);
     await dados.query(
@@ -700,6 +707,7 @@ describe('Viagem (e2e, Postgres real)', () => {
     expect(clone.status).toBe(201);
     expect(clone.body.visibility).toBe('private');
     expect(clone.body.title).toBe(`Publica ${marca}`);
+    expect(clone.body.numParadas).toBe(2);
     const copia = await dados.query<{ original_trip_id: string; stop_title: string; transport_type: string; gastos: string; documentos: string }[]>(
       `SELECT c.original_trip_id,
               (SELECT s.title FROM itinerary.itinerary_stops s
