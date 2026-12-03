@@ -18,7 +18,8 @@ export interface PublicacaoLida {
   commentCount: number;
   /** Contador vitalício de views (KAN-147). */
   viewCount: number;
-  places: { id: string; name: string }[];
+  /** KAN-159: cityId/cityName localizados; null quando o lugar não tem cidade. */
+  places: { id: string; name: string; cityId: string | null; cityName: string | null }[];
   mentions: { userId: string; username: string }[];
   cover: { id: string; width: number; height: number } | null;
 }
