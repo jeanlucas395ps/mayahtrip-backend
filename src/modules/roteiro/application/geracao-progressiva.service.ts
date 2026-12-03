@@ -12,6 +12,18 @@ import {
   normalizarRitmo,
   redistribuirParadasSugeridas,
 } from '../domain/distribuicao-roteiro';
+import {
+  AtividadeValida,
+  ContextoDia,
+  ErroRespostaDia,
+  ResumoDiaAnterior,
+  fallbackDiaLivre,
+  filtrarTitulosRepetidos,
+  montarMensagensDoDia,
+  parseRespostaDia,
+  payloadTemDistribuicaoFixa,
+  validarAtividade,
+} from '../domain/geracao-dia';
 
 export type EventoGeracao =
   | { type: 'titles'; jobId: string; stops: { id: string; title: string; dayNumber: number }[] }
@@ -62,6 +74,10 @@ export class GeracaoProgressivaService {
   async rodar(jobId: string, viagemId: string, itineraryId: string): Promise<void> {
     const iniciado = Date.now();
     const TIMEOUT_MS = 90_000;
+    if (this.openai) {
+      await this.gerarDiasCorridos(jobId, viagemId, itineraryId);
+      return;
+    }
     try {
       const paradas = await this.dados.query<{ id: string; title: string | null; place_id: string | null; day_number: number }[]>(
         `SELECT s.id, s.title, s.place_id, d.day_number
@@ -385,6 +401,203 @@ export class GeracaoProgressivaService {
         [dayId, stop.placeId, stop.title, stop.sortOrder, stop.startTime, stop.durationMinutes],
       );
     }
+  }
+
+
+  /** KAN-191: um pedido OpenAI por dia corrido, com fallback para o dia não ficar vazio. */
+  private async gerarDiasCorridos(jobId: string, viagemId: string, itineraryId: string): Promise<void> {
+    try {
+      const dias = await this.dados.query<{ id: string; day_number: number; date: string | null; title: string | null }[]>(
+        `SELECT id, day_number, date::text AS date, title
+         FROM itinerary.itinerary_days
+         WHERE itinerary_id = $1
+         ORDER BY day_number, sort_order, id`,
+        [itineraryId],
+      );
+      if (dias.length === 0) {
+        await this.finalizarJob(jobId, 'failed');
+        this.emitir(jobId, { type: 'error', jobId, message: 'A viagem não tem dias de roteiro.' });
+        return;
+      }
+
+      const contexto = await this.carregarContextoViagem(viagemId, jobId);
+      const previous: ResumoDiaAnterior[] = [];
+      const titulosAnteriores: string[] = [];
+      const paradasEmitidas: { id: string; title: string; dayNumber: number }[] = [];
+
+      for (const dia of dias) {
+        const dayNumber = Number(dia.day_number);
+        const cityFallback = contexto.trip.destinations[0] || 'o destino';
+        let atividades: AtividadeValida[] = [];
+        let erroDoDia: string | null = null;
+        try {
+          const mensagens = montarMensagensDoDia({
+            ...contexto,
+            day: {
+              dayNumber,
+              date: dia.date,
+              isFirstDay: dayNumber === 1,
+              isLastDay: dayNumber === dias.length,
+            },
+            totalDays: dias.length,
+            previousDaysSummary: previous,
+          });
+          const textoPrompt = mensagens.map((m) => m.content).join('\n');
+          this.log.log(
+            JSON.stringify({
+              jobId,
+              dia: dayNumber,
+              tamanhoPrompt: textoPrompt.length,
+              temDayDistributionHint: payloadTemDistribuicaoFixa(textoPrompt),
+            }),
+          );
+          const resposta = await this.openai!.completar({
+            tipoAgente: 'itinerary_day',
+            mensagens,
+            responseFormat: 'json_object',
+          });
+          const lido = parseRespostaDia(resposta.conteudo);
+          atividades = lido.activities
+            .map((item) => validarAtividade(item, lido.city || cityFallback))
+            .filter((item): item is AtividadeValida => !!item);
+          atividades = filtrarTitulosRepetidos(atividades, titulosAnteriores);
+          if (atividades.length === 0) {
+            erroDoDia = 'Sem atividades válidas.';
+            atividades = fallbackDiaLivre(lido.city || cityFallback, cityFallback);
+          }
+        } catch (erro) {
+          if (erro instanceof ChaveAusenteError || (erro instanceof Error && erro.name === 'ChaveAusente')) {
+            throw erro;
+          }
+          erroDoDia = erro instanceof ErroRespostaDia || erro instanceof Error ? erro.message : String(erro);
+          this.log.warn(`Geração ${jobId} dia ${dayNumber}: ${erroDoDia}`);
+          atividades = fallbackDiaLivre(cityFallback, cityFallback);
+        }
+
+        await this.dados.query(`DELETE FROM itinerary.itinerary_transfers WHERE itinerary_day_id = $1`, [dia.id]);
+        await this.dados.query(`DELETE FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1`, [dia.id]);
+        await this.dados.query(`UPDATE itinerary.itinerary_days SET generation_error = $2 WHERE id = $1`, [
+          dia.id,
+          erroDoDia,
+        ]);
+        const gravadas = await this.inserirAtividadesDoDia(dia.id, atividades);
+        paradasEmitidas.push(
+          ...gravadas.map((g) => ({ id: g.id, title: g.title, dayNumber })),
+        );
+        const titulos = atividades.map((a) => a.title);
+        previous.push({ dayNumber, titles: titulos });
+        titulosAnteriores.push(...titulos);
+      }
+
+      this.emitir(jobId, { type: 'titles', jobId, stops: paradasEmitidas });
+      for (const parada of paradasEmitidas) {
+        this.emitir(jobId, {
+          type: 'stop_ready',
+          jobId,
+          stopId: parada.id,
+          placeId: null,
+          title: parada.title,
+        });
+      }
+      await this.finalizarJob(jobId, 'completed');
+      this.emitir(jobId, { type: 'done', jobId, status: 'completed' });
+      await this.avisarRoteiroPronto(viagemId, jobId);
+    } catch (erro) {
+      const msg = erro instanceof Error ? erro.message : String(erro);
+      this.log.warn(`Geração ${jobId}: ${msg}`);
+      await this.finalizarJob(jobId, 'failed');
+      this.emitir(jobId, { type: 'error', jobId, message: msg });
+    }
+  }
+
+  private async carregarContextoViagem(viagemId: string, jobId: string): Promise<Omit<ContextoDia, 'day' | 'totalDays' | 'previousDaysSummary'>> {
+    const viagens = await this.dados.query<{
+      title: string;
+      description: string | null;
+      adult_count: number;
+      child_count: number;
+      budget: string | null;
+      budget_currency: string | null;
+    }[]>(
+      `SELECT title, description, adult_count, child_count,
+              budget_amount::text AS budget, budget_currency
+       FROM travel.trips WHERE id = $1`,
+      [viagemId],
+    );
+    const trip = viagens[0] ?? {
+      title: 'Viagem',
+      description: null,
+      adult_count: 1,
+      child_count: 0,
+      budget: null,
+      budget_currency: null,
+    };
+    const destinos = await this.dados.query<{ nome: string }[]>(
+      `SELECT COALESCE(c.name, d.custom_name, 'Destino') AS nome
+       FROM travel.trip_destinations d
+       LEFT JOIN geography.cities c ON c.id = d.city_id
+       WHERE d.trip_id = $1
+       ORDER BY d.sort_order, d.id`,
+      [viagemId],
+    );
+    const jobs = await this.dados.query<{ pace: string | null; notes: string | null }[]>(
+      `SELECT input_data->>'pace' AS pace, input_data->>'notes' AS notes
+       FROM itinerary.itinerary_generation_jobs WHERE id = $1`,
+      [jobId],
+    );
+    const notes = (jobs[0]?.notes || trip.description || '').trim();
+    return {
+      trip: {
+        title: trip.title,
+        description: trip.description,
+        destinations: destinos.map((d) => d.nome),
+        adultCount: Number(trip.adult_count) || 1,
+        childCount: Number(trip.child_count) || 0,
+        budget: trip.budget != null ? Number(trip.budget) : null,
+        budgetCurrency: trip.budget_currency,
+      },
+      notes,
+      pace: jobs[0]?.pace ?? null,
+    };
+  }
+
+  private async inserirAtividadesDoDia(diaId: string, atividades: AtividadeValida[]): Promise<{ id: string; title: string }[]> {
+    const gravadas: { id: string; title: string }[] = [];
+    for (let i = 0; i < atividades.length; i += 1) {
+      const a = atividades[i];
+      const linhas = await this.dados.query<{ id: string }[]>(
+        `INSERT INTO itinerary.itinerary_stops (
+           itinerary_day_id, title, description, start_time, duration_minutes,
+           estimated_cost, sort_order, enrichment_status, city, style, tips,
+           location_name, location_address, location_lat, location_lng,
+           from_city, to_city, transport_mode
+         ) VALUES (
+           $1, $2, $3, $4::time, $5, $6, $7, 'skeleton', $8, $9, $10::jsonb,
+           $11, $12, $13, $14, $15, $16, $17
+         ) RETURNING id`,
+        [
+          diaId,
+          a.title,
+          a.description,
+          a.time,
+          a.durationMinutes,
+          a.estimatedCost,
+          i,
+          a.city,
+          a.style,
+          JSON.stringify(a.tips),
+          a.locationName,
+          a.locationAddress,
+          a.locationLat,
+          a.locationLng,
+          a.fromCity,
+          a.toCity,
+          a.transportMode,
+        ],
+      );
+      if (linhas[0]) gravadas.push({ id: linhas[0].id, title: a.title });
+    }
+    return gravadas;
   }
 
   /**

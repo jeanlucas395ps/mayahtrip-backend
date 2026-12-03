@@ -1,0 +1,314 @@
+export type AtividadeValida = {
+  time: string;
+  title: string;
+  description: string | null;
+  city: string;
+  style: string;
+  durationMinutes: number;
+  estimatedCost: number;
+  tips: string[];
+  locationName: string | null;
+  locationAddress: string | null;
+  locationLat: number | null;
+  locationLng: number | null;
+  transition: boolean;
+  fromCity: string | null;
+  toCity: string | null;
+  transportMode: string | null;
+};
+
+export type DiaParseado = {
+  city: string | null;
+  activities: unknown[];
+};
+
+export type ResumoDiaAnterior = { dayNumber: number; titles: string[] };
+
+export type ContextoDia = {
+  trip: {
+    title: string;
+    description: string | null;
+    destinations: string[];
+    adultCount: number;
+    childCount: number;
+    budget: number | null;
+    budgetCurrency: string | null;
+  };
+  day: { dayNumber: number; date: string | null; isFirstDay: boolean; isLastDay: boolean };
+  totalDays: number;
+  previousDaysSummary: ResumoDiaAnterior[];
+  notes: string;
+  pace: string | null;
+};
+
+const HORARIO = /^([01]\d|2[0-3]):[0-5]\d$/;
+const ESTILOS = new Set(['hospedagem', 'transporte', 'alimentacao', 'atividades', 'compras', 'outros']);
+
+export function parseRespostaDia(texto: string): DiaParseado {
+  const json = extrairJson(texto);
+  let dados: unknown;
+  try {
+    dados = JSON.parse(json);
+  } catch {
+    throw new ErroRespostaDia('json_invalido', 'JSON inválido.');
+  }
+  if (!dados || typeof dados !== 'object') {
+    throw new ErroRespostaDia('json_invalido', 'JSON inválido.');
+  }
+  const corpo = dados as { city?: unknown; activities?: unknown };
+  if (!Array.isArray(corpo.activities)) {
+    throw new ErroRespostaDia('json_invalido', 'Campo "activities" não encontrado ou inválido.');
+  }
+  const city = typeof corpo.city === 'string' && corpo.city.trim() ? corpo.city.trim() : null;
+  return { city, activities: corpo.activities };
+}
+
+export class ErroRespostaDia extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'ErroRespostaDia';
+    this.code = code;
+  }
+}
+
+export function validarAtividade(bruta: unknown, cityDoDia: string | null): AtividadeValida | null {
+  if (!bruta || typeof bruta !== 'object') return null;
+  const item = bruta as Record<string, unknown>;
+  const time = normalizarHorario(item.time);
+  const title = texto(item.title);
+  if (!time || !title) return null;
+  const cost = numeroOuZero(item.estimated_cost ?? item.estimatedCost);
+  if (cost === null || cost < 0) return null;
+  const coords = coordenadasDe(item.location);
+  if (coords === 'invalido') return null;
+  const location = item.location && typeof item.location === 'object' ? (item.location as Record<string, unknown>) : {};
+  const city =
+    texto(item.city) ||
+    texto(item.from_city) ||
+    cityDoDia ||
+    texto(location.city) ||
+    '';
+  if (!city) return null;
+  const styleBruto = (texto(item.style) || (eTransicao(item) ? 'transporte' : 'atividades')).toLowerCase();
+  const style = ESTILOS.has(styleBruto) ? styleBruto : 'atividades';
+  const fromCity = texto(item.from_city ?? item.fromCity);
+  const toCity = texto(item.to_city ?? item.toCity);
+  const transition = eTransicao(item) || style === 'transporte' && !!(fromCity && toCity);
+  return {
+    time,
+    title: title.slice(0, 255),
+    description: texto(item.description),
+    city,
+    style: transition ? 'transporte' : style,
+    durationMinutes: duracaoEmMinutos(item.duration) ?? 90,
+    estimatedCost: cost,
+    tips: dicasDe(item.tips),
+    locationName: texto(location.name),
+    locationAddress: texto(location.address),
+    locationLat: coords?.lat ?? null,
+    locationLng: coords?.lng ?? null,
+    transition,
+    fromCity,
+    toCity,
+    transportMode: texto(item.mode ?? item.transport_mode ?? item.transportMode),
+  };
+}
+
+export function filtrarTitulosRepetidos(
+  atividades: AtividadeValida[],
+  titulosAnteriores: string[],
+): AtividadeValida[] {
+  const usados = new Set(titulosAnteriores.map(normalizarTitulo));
+  return atividades.filter((a) => !usados.has(normalizarTitulo(a.title)));
+}
+
+export function montarDadosDoDia(ctx: ContextoDia): Record<string, unknown> {
+  const hint = dicaDisneyland(ctx.notes, ctx.day.dayNumber, ctx.totalDays);
+  return {
+    trip: {
+      title: ctx.trip.title,
+      destinations: ctx.trip.destinations,
+      quantidade_pessoas: ctx.trip.adultCount + ctx.trip.childCount,
+      budget: ctx.trip.budget,
+      budget_currency: ctx.trip.budgetCurrency,
+    },
+    day: {
+      day_number: ctx.day.dayNumber,
+      date: ctx.day.date,
+      is_first_day: ctx.day.isFirstDay,
+      is_last_day: ctx.day.isLastDay,
+    },
+    context: {
+      total_days: ctx.totalDays,
+      previous_days_summary: ctx.previousDaysSummary.map((d) => ({
+        day_number: d.dayNumber,
+        titles: d.titles,
+      })),
+    },
+    traveler_preferences: {
+      notes: ctx.notes,
+      pace: ctx.pace,
+    },
+    ...(hint ? { generation_hints: { instruction_for_this_day: hint } } : {}),
+  };
+}
+
+export function montarMensagensDoDia(ctx: ContextoDia): { role: 'system' | 'user'; content: string }[] {
+  const dayData = montarDadosDoDia(ctx);
+  const preferencias: string[] = [];
+  if (ctx.notes) preferencias.push(`Notes do viajante: ${ctx.notes}`);
+  if (ctx.pace) preferencias.push(`Ritmo: ${ctx.pace}`);
+  if (ctx.day.isFirstDay) preferencias.push('Este é o primeiro dia: respeite a chegada e não antecipe tours longos.');
+  if (ctx.day.isLastDay) preferencias.push('Este é o último dia: encerre a tempo da partida.');
+  const user = [
+    `Crie atividades para o dia ${ctx.day.dayNumber} de ${ctx.totalDays}.`,
+    preferencias.length ? `PREFERÊNCIAS:\n${preferencias.join('\n')}` : '',
+    'Destinos da viagem (ordenados; VOCÊ escolhe a cidade de cada parada e quando há transição): ' +
+      (ctx.trip.destinations.join(', ') || 'a definir') +
+      '.',
+    'Devolva JSON com activities (time HH:mm, title, city, style, duration, location). ' +
+      'Se mudar de cidade neste dia, inclua uma atividade de transição (style transporte ou type transition) com from_city, to_city, mode e duração.',
+    'Não repita títulos de previous_days_summary. Não inclua place_id.',
+    JSON.stringify(dayData),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  return [{ role: 'user', content: user }];
+}
+
+export function payloadTemDistribuicaoFixa(texto: string): boolean {
+  return /day_distribution_hint|suggested_primary_destination_for_this_day|suggested_primary_destination/i.test(
+    texto,
+  );
+}
+
+export function dicaDisneyland(notes: string, dayNumber: number, totalDays: number): string | null {
+  const notesTrim = notes.trim();
+  if (!notesTrim || totalDays < 1) return null;
+  if (!/\b(disney|disneyland|parque\s*disney|walt\s*disney)\b/iu.test(notesTrim)) return null;
+  if (dayNumber !== diaExcursaoDedicada(totalDays)) return null;
+  return (
+    'FOCO OBRIGATÓRIO DESTE DIA: o viajante pediu dedicar um dia inteiro à Disneyland Paris (Marne-la-Vallée). ' +
+    'Monte o roteiro em torno de deslocamento ida/volta (ex.: RER A até Marne-la-Vallée – Chessy) e permanência no parque com horários e durações realistas. ' +
+    'Não substitua este dia por museus ou roteiro só no centro de Paris.'
+  );
+}
+
+export function diaExcursaoDedicada(totalDays: number): number {
+  if (totalDays <= 1) return 1;
+  if (totalDays === 2) return 2;
+  if (totalDays === 3) return 2;
+  return Math.max(2, Math.min(totalDays - 1, Math.round(totalDays / 2)));
+}
+
+export function fallbackDiaLivre(city: string, destino: string): AtividadeValida[] {
+  const cidade = city || destino || 'o destino';
+  return [
+    {
+      time: '09:00',
+      title: `Dia livre`,
+      description: `Dia livre para explorar ${cidade}.`,
+      city: cidade,
+      style: 'outros',
+      durationMinutes: 180,
+      estimatedCost: 0,
+      tips: [],
+      locationName: null,
+      locationAddress: null,
+      locationLat: null,
+      locationLng: null,
+      transition: false,
+      fromCity: null,
+      toCity: null,
+      transportMode: null,
+    },
+  ];
+}
+
+export function duracaoEmMinutos(valor: unknown): number | null {
+  if (typeof valor === 'number' && Number.isFinite(valor) && valor > 0) return Math.round(valor);
+  const t = texto(valor);
+  if (!t) return null;
+  const h = t.match(/(\d+)\s*h/i);
+  const m = t.match(/(\d+)\s*m/i);
+  const soNumero = t.match(/^(\d+)$/);
+  const minutos = (h ? Number(h[1]) * 60 : 0) + (m ? Number(m[1]) : soNumero && !h ? Number(soNumero[1]) : 0);
+  return minutos > 0 ? minutos : null;
+}
+
+export function datasCorridas(startDate: string | null, totalDias: number): (string | null)[] {
+  return Array.from({ length: totalDias }, (_, i) => (startDate ? somarData(startDate, i) : null));
+}
+
+export function somarData(iso: string, dias: number): string {
+  const data = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
+  data.setUTCDate(data.getUTCDate() + dias);
+  return data.toISOString().slice(0, 10);
+}
+
+function extrairJson(texto: string): string {
+  const aparado = texto.trim();
+  const cercaJson = aparado.match(/```json\s*([\s\S]*?)\s*```/i);
+  if (cercaJson) return cercaJson[1].trim();
+  const cerca = aparado.match(/```\s*([\s\S]*?)\s*```/);
+  if (cerca) return cerca[1].trim();
+  const objeto = aparado.match(/\{[\s\S]*\}/);
+  return objeto ? objeto[0] : aparado;
+}
+
+function eTransicao(item: Record<string, unknown>): boolean {
+  const tipo = texto(item.type ?? item.kind)?.toLowerCase();
+  return tipo === 'transition' || tipo === 'transicao' || tipo === 'transporte';
+}
+
+function normalizarHorario(valor: unknown): string | null {
+  const t = texto(valor);
+  if (!t) return null;
+  const hhmm = t.length >= 5 ? t.slice(0, 5) : t;
+  return HORARIO.test(hhmm) ? hhmm : null;
+}
+
+function coordenadasDe(
+  location: unknown,
+): { lat: number; lng: number } | null | 'invalido' {
+  if (location == null || typeof location !== 'object') return null;
+  const loc = location as Record<string, unknown>;
+  const coords = (loc.coordinates && typeof loc.coordinates === 'object' ? loc.coordinates : loc) as Record<
+    string,
+    unknown
+  >;
+  const lat = coords.lat ?? coords.latitude;
+  const lng = coords.lng ?? coords.lon ?? coords.longitude;
+  if (lat == null && lng == null) return null;
+  const nLat = typeof lat === 'number' ? lat : typeof lat === 'string' && lat.trim() !== '' ? Number(lat) : NaN;
+  const nLng = typeof lng === 'number' ? lng : typeof lng === 'string' && lng.trim() !== '' ? Number(lng) : NaN;
+  if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) return 'invalido';
+  return { lat: nLat, lng: nLng };
+}
+
+function numeroOuZero(valor: unknown): number | null {
+  if (valor == null || valor === '') return 0;
+  const n = typeof valor === 'number' ? valor : Number(valor);
+  return Number.isFinite(n) ? n : null;
+}
+
+function dicasDe(valor: unknown): string[] {
+  if (!Array.isArray(valor)) return [];
+  return valor.map((d) => texto(d)).filter((d): d is string => !!d).slice(0, 8);
+}
+
+function texto(valor: unknown): string | null {
+  if (typeof valor !== 'string') return null;
+  const t = valor.trim();
+  return t ? t : null;
+}
+
+function normalizarTitulo(titulo: string): string {
+  return titulo
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
