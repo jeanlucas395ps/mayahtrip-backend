@@ -138,12 +138,18 @@ describe('ResolucaoLugarService (KAN-192)', () => {
     expect(limpeza).toContain('s.from_city');
     expect(limpeza).toContain('s.to_city');
     const selecao = sqls.find((s) => s.includes('SELECT') && s.includes('itinerary.itinerary_stops'));
-    expect(selecao).toMatch(/AND NOT \(COALESCE\(btrim\(s\.from_city\)/);
+    expect(selecao).toMatch(/AND NOT \(\(COALESCE\(btrim\(s\.from_city\)/);
     expect(google.buscasText + google.buscasNearby).toBe(0);
   });
 
   it('AC-O2: hit no Redis → 0 chamadas ao Google', async () => {
     await cache.set(chaveDe(), JSON.stringify({ placeId: 'p-cache', googlePlaceId: 'ChIJtorre' }), 100);
+    // KAN-192 (retrabalho 10456): o hit do Redis só vale se o place gravado ainda confere com a parada.
+    sql(
+      ['FROM geography.cities', [cidade]],
+      ['FROM catalog.places WHERE id', [{ name: 'Torre de Belém', latitude: 38.6916, longitude: -9.216 }]],
+      ['UPDATE itinerary.itinerary_stops', []],
+    );
     const r = await servico().resolverParada(parada);
     expect(r).toEqual({ stopId: 's1', placeId: 'p-cache', fonte: 'redis', buscasGoogle: 0 });
     expect(google.buscasText + google.buscasNearby).toBe(0);
@@ -295,6 +301,103 @@ describe('ResolucaoLugarService (KAN-192)', () => {
       expect(comChave.googleConfigurado).toBe(true);
       expect(aviso.mock.calls.map((c) => String(c[0])).join(' ')).not.toContain('valor-secreto-teste');
       aviso.mockRestore();
+    });
+  });
+
+  describe('KAN-192 (retrabalho 10456): AC-O4 — relevância do nome e proximidade da cidade', () => {
+    const cidadePorto = { id: 'city-porto', name: 'Porto', latitude: 41.15, longitude: -8.61 };
+    const paradaPorto = {
+      ...parada,
+      id: 's-porto',
+      title: 'Café Progresso',
+      city: 'Porto',
+      location_name: 'Café Progresso',
+      location_lat: null,
+      location_lng: null,
+    };
+
+    it('«Café Progresso» (Porto) não vira «Casa Guedes Oliveiras»: fica not_found, sem upsert e com cache negativo', async () => {
+      google.itemsText = [
+        { placeId: 'g-guedes', name: 'Casa Guedes Oliveiras', lat: 41.146, lng: -8.611, types: ['restaurant', 'establishment'], photoReference: 'f' },
+      ];
+      sql(['FROM geography.cities', [cidadePorto]], ['FROM catalog.places', []], ['UPDATE itinerary.itinerary_stops', []]);
+      const r = await servico().resolverParada(paradaPorto, [{ id: 'city-porto', name: 'Porto', lat: 41.15, lng: -8.61 }]);
+      expect(r).toMatchObject({ stopId: 's-porto', placeId: null, fonte: 'not_found' });
+      expect(catalogo.upserts).toHaveLength(0);
+      const gravados = [...cache.store.values()].map((v) => JSON.parse(v.valor));
+      expect(gravados).toEqual([{ notFound: true }]);
+    });
+
+    it('o Google devolve o certo e o errado juntos: liga só o de nome relevante', async () => {
+      google.itemsText = [
+        { placeId: 'g-guedes', name: 'Casa Guedes Oliveiras', lat: 41.146, lng: -8.611, types: ['restaurant'], photoReference: 'f' },
+        { placeId: 'g-progresso', name: 'Café Progresso', lat: 41.147, lng: -8.612, types: ['cafe', 'establishment'], photoReference: null },
+      ];
+      sql(['FROM geography.cities', [cidadePorto]], ['FROM catalog.places', []], ['UPDATE itinerary.itinerary_stops', []]);
+      const r = await servico().resolverParada(paradaPorto, [{ id: 'city-porto', name: 'Porto', lat: 41.15, lng: -8.61 }]);
+      expect(r.fonte).toBe('google');
+      expect((catalogo.upserts[0] as { externalId: string }).externalId).toBe('g-progresso');
+    });
+
+    it('lugar de nome igual mas em outra cidade/país não casa (proximidade da cidade do dia)', async () => {
+      google.itemsText = [
+        { placeId: 'g-aero', name: 'Torre de Belém', lat: -1.385, lng: -48.481, types: ['tourist_attraction'], photoReference: 'f' },
+      ];
+      const r = await servico().resolverParada({ ...parada, location_lat: null, location_lng: null }, [
+        { id: 'city-lisboa', name: 'Lisboa', lat: 38.7, lng: -9.14 },
+      ]);
+      expect(r.fonte).toBe('not_found');
+      expect(catalogo.upserts).toHaveLength(0);
+    });
+
+    it('«Transição para Belém» (viagem só Lisboa) nunca consulta Redis, catálogo nem Google', async () => {
+      google.itemsText = [{ placeId: 'g-aero', name: 'Aeroporto Internacional de Belém', lat: -1.385, lng: -48.481, types: ['airport'] }];
+      const r = await servico().resolverParada(
+        { ...parada, id: 's-trans', title: 'Transição para Belém', location_name: null, style: 'outros' },
+        [{ id: 'city-lisboa', name: 'Lisboa', lat: 38.7, lng: -9.14 }],
+      );
+      expect(r).toEqual({ stopId: 's-trans', placeId: null, fonte: 'not_found', buscasGoogle: 0 });
+      expect(google.buscasText + google.buscasNearby).toBe(0);
+      expect(catalogo.upserts).toHaveLength(0);
+      expect(cache.store.size).toBe(0);
+      const update = query.mock.calls.map((c) => String(c[0])).find((q) => q.includes('UPDATE itinerary.itinerary_stops'));
+      expect(update).toContain("enrichment_status = 'ready'");
+    });
+
+    it('transições já gravadas (inclusive from = to e só pelo título) são limpas e saem da seleção do Google', async () => {
+      await servico().resolverDoRoteiro('it-1');
+      const sqls = query.mock.calls.map((c) => String(c[0]));
+      const limpeza = sqls.find((q) => q.includes("SET enrichment_status = 'ready', place_id = NULL"))!;
+      expect(limpeza).toContain('transi[cç][aã]o');
+      const selecao = sqls.find((q) => q.includes('SELECT s.id, s.title'))!;
+      expect(selecao).toContain('transi[cç][aã]o');
+      expect(selecao).toMatch(/AND NOT \(\(COALESCE/);
+    });
+
+    it('hit do Redis com place que não confere (nome errado ou longe da cidade) é ignorado', async () => {
+      await cache.set(chaveDe(), JSON.stringify({ placeId: 'p-errado', googlePlaceId: 'g' }), 100);
+      sql(
+        ['FROM geography.cities', [cidade]],
+        ['FROM catalog.places WHERE id', [{ name: 'Casa Guedes Oliveiras', latitude: 38.69, longitude: -9.21 }]],
+        ['UPDATE itinerary.itinerary_stops', []],
+      );
+      const r = await servico().resolverParada(parada);
+      expect(r.fonte).not.toBe('redis');
+      expect(r.placeId).toBeNull();
+    });
+
+    it('hit do catálogo longe da cidade (mesmo nome) é ignorado', async () => {
+      sql(
+        ['FROM geography.cities', [cidade]],
+        ['FROM catalog.places', [{ id: 'p-longe', name: 'Torre de Belém', latitude: -1.385, longitude: -48.481, google_place_id: 'g' }]],
+        ['UPDATE itinerary.itinerary_stops', []],
+      );
+      const r = await servico().resolverParada({ ...parada, location_lat: null, location_lng: null });
+      expect(r.fonte).not.toBe('catalog');
+    });
+
+    it('a chave do cache usa o prefixo v3', async () => {
+      expect(chaveDe()).toContain('roteiro:place:v3:');
     });
   });
 });
