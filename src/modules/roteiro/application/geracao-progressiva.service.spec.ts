@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ErroOpenAiError } from '../../maya/domain/openai.erros';
 import { GeracaoProgressivaService, EventoGeracao } from './geracao-progressiva.service';
 
 type Rota = [string, unknown | (() => unknown)];
@@ -633,10 +634,56 @@ describe('GeracaoProgressivaService', () => {
       expect(eventos.some((e) => e.type === 'done' && e.status === 'completed')).toBe(false);
       expect(eventos.at(-1)).toMatchObject({ type: 'error', code: 'openai_timeout' });
       expect(query.mock.calls.some((c) => String(c[0]).includes('status = $2::itinerary.generation_status') && (c[1] as unknown[])[1] === 'failed')).toBe(true);
-      const titulos = query.mock.calls
-        .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
-        .map((c) => (c[1] as unknown[])[1]);
-      expect(titulos.filter((t) => t === 'Dia livre')).toHaveLength(2);
+      // KAN-194 (QA 10538): falha total não deixa o «Dia livre» de fallback no roteiro.
+      expect(paradasApagadasNoFim()).toBe(true);
+    });
+
+    /** Depois do último INSERT de parada há um DELETE de paradas do roteiro inteiro (por itinerary_id). */
+    const paradasApagadasNoFim = () => {
+      const textos = query.mock.calls.map((c) => String(c[0]));
+      const ultimoInsert = textos.map((t) => t.includes('INSERT INTO itinerary.itinerary_stops')).lastIndexOf(true);
+      const apagou = textos.findIndex(
+        (t, i) => i > ultimoInsert && t.includes('DELETE FROM itinerary.itinerary_stops') && t.includes('itinerary_id = $1'),
+      );
+      const apagouTransf = textos.findIndex(
+        (t, i) => i > ultimoInsert && t.includes('DELETE FROM itinerary.itinerary_transfers') && t.includes('itinerary_id = $1'),
+      );
+      return ultimoInsert >= 0 && apagou > ultimoInsert && apagouTransf > ultimoInsert;
+    };
+
+    it('KAN-194 (QA 10538): OpenAI fora do ar (HTTP 503) em todos os dias → job failed com código claro, sem dia livre e sem done', async () => {
+      const openai = new FakeOpenAi([new ErroOpenAiError(503)]);
+      sql(...contextoPadrao(3).rotas);
+      const s = servicoIa(openai);
+      const eventos = coletar(s);
+      await s.rodar('j', 'v', 'it');
+      expect(eventos.some((e) => e.type === 'done')).toBe(false);
+      expect(eventos.at(-1)).toMatchObject({
+        type: 'error',
+        code: 'openai_unavailable',
+        message: 'A OpenAI está indisponível no momento.',
+      });
+      const falhou = query.mock.calls.find(
+        (c) => String(c[0]).includes('status = $2::itinerary.generation_status') && (c[1] as unknown[])[1] === 'failed',
+      );
+      expect(falhou?.[1]).toEqual(expect.arrayContaining(['failed', 'openai_unavailable']));
+      expect(paradasApagadasNoFim()).toBe(true);
+      // Não chega a resolver lugares de um roteiro sem paradas.
+      expect(eventos.some((e) => e.type === 'stop_ready')).toBe(false);
+    });
+
+    it('KAN-194: só alguns dias falham → continua parcial, com «Dia livre» nos dias que falharam e sem apagar nada', async () => {
+      const openai = new FakeOpenAi([payloadDia('Lisboa', ['Castelo', 'Miradouro', 'Belém']), new ErroOpenAiError(503)]);
+      sql(...contextoPadrao(2).rotas);
+      const s = servicoIa(openai);
+      const eventos = coletar(s);
+      await s.rodar('j', 'v', 'it');
+      expect(eventos.at(-1)).toMatchObject({ type: 'done', status: 'done_partial' });
+      expect(
+        query.mock.calls.some(
+          (c) => String(c[0]).includes('DELETE FROM itinerary.itinerary_stops') && String(c[0]).includes('itinerary_id = $1'),
+        ),
+      ).toBe(false);
     });
 
     it('KAN-193 AC-O2: rehidratar do BD reenvia eventos sem duplicar paradas', async () => {

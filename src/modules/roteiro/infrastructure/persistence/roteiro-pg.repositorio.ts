@@ -438,7 +438,32 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
        LIMIT 1`,
       [viagemId],
     );
-    const generation = activos?.[0] ? { jobId: activos[0].id, status: 'running' as const } : null;
+    if (activos?.[0]) {
+      return { id: roteiros[0].id, days, generation: { jobId: activos[0].id, status: 'running' as const } };
+    }
+    // KAN-194 (QA 10538): sem job em curso e sem nenhuma parada, se o último job falhou o app precisa
+    // do código para mostrar o erro com «Tentar de novo» (e não um roteiro vazio sem explicação).
+    const semParadas = paradas.length === 0;
+    let generation: RoteiroLido['generation'] = null;
+    if (semParadas) {
+      const ultimos = await tx.query<{ id: string; status: string; error_code: string | null; error_message: string | null }[]>(
+        `SELECT id, status::text AS status, error_code, error_message
+         FROM itinerary.itinerary_generation_jobs
+         WHERE trip_id = $1
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [viagemId],
+      );
+      const ultimo = ultimos?.[0];
+      if (ultimo && ultimo.status === 'failed') {
+        generation = {
+          jobId: ultimo.id,
+          status: 'failed',
+          code: ultimo.error_code ?? 'invalid_ai_response',
+          message: ultimo.error_message ?? 'Não foi possível gerar o roteiro.',
+        };
+      }
+    }
     return { id: roteiros[0].id, days, generation };
   }
 }

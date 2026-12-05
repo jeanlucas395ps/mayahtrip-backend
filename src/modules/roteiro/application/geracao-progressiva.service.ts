@@ -690,6 +690,27 @@ export class GeracaoProgressivaService {
         titulosAnteriores.push(...titulos);
       }
 
+      // KAN-194 (QA 10538): todos os dias falharam (ex.: OpenAI fora do ar). O «Dia livre» de fallback só serve
+      // para um dia isolado dentro de um roteiro parcial; numa falha total o roteiro fica sem paradas, o job
+      // falha com o código e o app mostra o erro com «Tentar de novo» (nunca «1 parada · Dia livre» por dia).
+      if (diasFalhos.length === dias.length) {
+        await this.descartarParadasDeFallback(itineraryId);
+        const code = codigoDominante ?? 'invalid_ai_response';
+        const stats = await this.coletarStats(
+          itineraryId,
+          tokensEntrada + tokensSaida,
+          {
+            estimatedCostUsd: custoEstimadoUsd(tokensEntrada, tokensSaida),
+            durationMs: Date.now() - iniciado,
+            missingDayNumbers: diasFalhos,
+          },
+          [],
+        );
+        await this.finalizarJob(jobId, 'failed', stats, code, mensagemDeErroGeracao(code));
+        this.emitir(jobId, { type: 'error', jobId, code, message: mensagemDeErroGeracao(code) });
+        return;
+      }
+
       if (!this.resolucao) {
         this.log.error(`Resolução de lugares ${jobId}: ResolucaoLugarService não injetado; paradas ficam skeleton.`);
       } else {
@@ -742,6 +763,20 @@ export class GeracaoProgressivaService {
       await this.finalizarJob(jobId, 'failed', stats, code, msg);
       this.emitir(jobId, { type: 'error', jobId, code, message: msg });
     }
+  }
+
+  /** Remove paradas e deslocamentos do roteiro (os dias ficam, com o generation_error de cada um). */
+  private async descartarParadasDeFallback(itineraryId: string): Promise<void> {
+    await this.dados.query(
+      `DELETE FROM itinerary.itinerary_transfers
+       WHERE itinerary_day_id IN (SELECT id FROM itinerary.itinerary_days WHERE itinerary_id = $1)`,
+      [itineraryId],
+    );
+    await this.dados.query(
+      `DELETE FROM itinerary.itinerary_stops
+       WHERE itinerary_day_id IN (SELECT id FROM itinerary.itinerary_days WHERE itinerary_id = $1)`,
+      [itineraryId],
+    );
   }
 
   private async carregarContextoViagem(viagemId: string, jobId: string): Promise<Omit<ContextoDia, 'day' | 'totalDays' | 'previousDaysSummary'>> {
