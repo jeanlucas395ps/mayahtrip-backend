@@ -107,6 +107,11 @@ export type OpcoesNormalizacao = {
   destinos: string[];
   /** KAN-153: teto de paradas (que não são transição) por dia, conforme o ritmo. */
   teto?: number;
+  /**
+   * KAN-192 (QA 10545): cidades fora dos destinos que ficam longe demais deles para serem um bate-volta
+   * (ex.: Lisboa numa viagem só do Porto). Paradas e transições nelas saem do dia.
+   */
+  cidadesLonge?: string[];
 };
 
 export type DiaNormalizado = {
@@ -138,9 +143,17 @@ export function limitarParadas(atividades: AtividadeValida[], teto: number): { a
   };
 }
 
-export function normalizarDia(brutas: AtividadeValida[], opcoes: OpcoesNormalizacao): DiaNormalizado {
+export function normalizarDia(brutasTodas: AtividadeValida[], opcoes: OpcoesNormalizacao): DiaNormalizado {
   const { destinos } = opcoes;
   const removidas: string[] = [];
+  const longe = (cidade: string | null | undefined) =>
+    !!cidade && !ehCidadeDoDestino(cidade, destinos) && (opcoes.cidadesLonge ?? []).some((c) => mesmaCidade(c, cidade));
+  const brutas = brutasTodas.filter((a) => {
+    const cidades = a.transition ? [a.fromCity, a.toCity] : [a.city];
+    if (!cidades.some(longe)) return true;
+    removidas.push(a.title);
+    return false;
+  });
   const lista = ordenar(brutas).map((a) => ({
     ...a,
     city: canonica(a.city, destinos) ?? a.city,
@@ -148,7 +161,7 @@ export function normalizarDia(brutas: AtividadeValida[], opcoes: OpcoesNormaliza
     toCity: canonica(a.toCity, destinos),
   }));
   const inicial = canonica(opcoes.cidadeInicial, destinos);
-  const declarada = canonica(opcoes.cidadeDoDia, destinos);
+  const declarada = longe(opcoes.cidadeDoDia) ? null : canonica(opcoes.cidadeDoDia, destinos);
   const reais = lista.filter((a) => !a.transition);
   // Troca de cidade que o roteiro respeita: entre destinos da viagem. Bate-volta (Sintra) e bairros não contam.
   const trocaDeDestino = (a: AtividadeValida) =>

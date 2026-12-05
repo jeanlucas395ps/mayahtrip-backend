@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   PREFIXO_CACHE_LUGAR,
   MAX_BUSCAS_TEXTO,
+  DISTANCIA_BATE_VOLTA_MAX_KM,
+  cidadeLongeDosDestinos,
   consultasDoLugar,
   nucleoDoLugar,
   tokensDistintivos,
@@ -150,5 +152,27 @@ describe('KAN-192 (retrabalho 10456): relevância do nome e proximidade', () => 
     expect(tituloDeTransicao('  transicao de Lisboa para Porto')).toBe(true);
     expect(tituloDeTransicao('Torre de Belém')).toBe(false);
     expect(tituloDeTransicao(null)).toBe(false);
+  });
+
+  it('KAN-192 (QA 10545): o tipo de lugar da parada tem de estar no lugar («Castelo de São Jorge» ≠ padaria «São Jorge»)', () => {
+    expect(lugarERelevante('Castelo de São Jorge', 'São Jorge Padaria e Pastelaria', 'Porto')).toBe(false);
+    expect(lugarERelevante('Castelo de São Jorge', 'Castelo de São Jorge', 'Lisboa')).toBe(true);
+    expect(lugarERelevante('Palácio de Cristal', 'Jardins do Palácio de Cristal', 'Porto')).toBe(true);
+    expect(lugarERelevante('Café Majestic', 'Majestic Café', 'Porto')).toBe(true);
+    expect(lugarERelevante('Miradouro de Santa Catarina', 'Miradouro Santa Catarina', 'Porto')).toBe(true);
+    expect(lugarERelevante('Fundação de Serralves', 'Fundação Serralves', 'Porto')).toBe(true);
+  });
+
+  it('KAN-192 (QA 10545): cidadeLongeDosDestinos — Lisboa está longe do Porto (~274 km); Sintra não; sem coordenadas não mede', () => {
+    const porto = [{ lat: 41.15, lng: -8.61 }];
+    const lisboa = [{ lat: 38.72, lng: -9.14 }];
+    const sintra = [{ lat: 38.8, lng: -9.38 }];
+    expect(cidadeLongeDosDestinos(lisboa, porto)).toBe(true);
+    expect(cidadeLongeDosDestinos(sintra, lisboa)).toBe(false);
+    expect(cidadeLongeDosDestinos(lisboa, [...porto, ...lisboa])).toBe(false); // viagem Porto+Lisboa
+    expect(cidadeLongeDosDestinos([], porto)).toBe(false);
+    expect(cidadeLongeDosDestinos(lisboa, [])).toBe(false);
+    expect(cidadeLongeDosDestinos([{ lat: null, lng: null }], porto)).toBe(false);
+    expect(DISTANCIA_BATE_VOLTA_MAX_KM).toBe(150);
   });
 });
