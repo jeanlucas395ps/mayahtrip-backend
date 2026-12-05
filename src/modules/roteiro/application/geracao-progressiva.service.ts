@@ -41,7 +41,15 @@ import {
   mensagemDeErroGeracao,
   orcamentoTotalMs,
 } from '../domain/progresso-geracao';
-import { ajustarHorarios, chaveCidade, cidadeFinalDoDia, ehCidadeDoDestino, mesmaCidade, normalizarDia } from '../domain/normalizacao-dia';
+import {
+  ajustarHorarios,
+  chaveCidade,
+  cidadeFinalDoDia,
+  ehCidadeDoDestino,
+  garantirTransicoes,
+  mesmaCidade,
+  normalizarDia,
+} from '../domain/normalizacao-dia';
 import { cidadeLongeDosDestinos, comTimeout } from '../domain/resolucao-lugar';
 
 export type { EventoGeracao, StatsGeracao } from '../domain/progresso-geracao';
@@ -593,7 +601,12 @@ export class GeracaoProgressivaService {
           atividades = filtrarTitulosRepetidos(atividades, titulosAnteriores);
           const cidadeDoDia = lido.city || cityAtualOuPadrao(cidadeAtual, cityFallback);
           // KAN-189: cidade coerente, transição só quando a cidade muda, horários sem sobreposição.
-          const normalizar = (lista: AtividadeValida[], cidadesLonge: string[]) => {
+          const normalizar = (listaBruta: AtividadeValida[], cidadesLonge: string[]) => {
+            const fora = paradasForaDaCidadeDeclarada(listaBruta, coordsDestinos);
+            if (fora.length > 0) {
+              this.log.log(JSON.stringify({ jobId, dia: dayNumber, foraDaCidadeDeclarada: fora.map((a) => a.title) }));
+            }
+            const lista = listaBruta.filter((a) => !fora.includes(a));
             const r = normalizarDia(lista, {
               cidadeInicial: cidadeAtual,
               cidadeDoDia: lido.city,
@@ -661,7 +674,8 @@ export class GeracaoProgressivaService {
           if (atividades.length === 0) {
             codigoDoDia = 'invalid_ai_response';
             erroDoDia = mensagemDeErroGeracao(codigoDoDia);
-            const cidadeLivre = lido.city || cityAtualOuPadrao(cidadeAtual, cityFallback);
+            // KAN-153 (QA 10551): o «Dia livre» fica onde o viajante dormiu; trocar de destino sem transição violaria a regra 2.
+            const cidadeLivre = cityAtualOuPadrao(cidadeAtual, lido.city || cityFallback);
             atividades = fallbackDiaLivre(cidadeLivre, cityFallback);
           }
         } catch (erro) {
@@ -673,6 +687,15 @@ export class GeracaoProgressivaService {
           erroDoDia = mensagemDeErroGeracao(codigo);
           this.log.warn(`Geração ${jobId} dia ${dayNumber}: ${erro instanceof Error ? erro.message : String(erro)}`);
           atividades = fallbackDiaLivre(cityAtualOuPadrao(cidadeAtual, cityFallback), cityFallback);
+        }
+        {
+          // KAN-153 (QA 10551): o complemento/mínimo roda depois da normalização; o invariante das
+          // transições é sempre o último passo antes de gravar (inclui o caminho do complemento).
+          const inv = garantirTransicoes(atividades);
+          if (inv.removidas.length > 0) {
+            this.log.log(JSON.stringify({ jobId, dia: dayNumber, transicoesSoltas: inv.removidas }));
+            atividades = inv.atividades;
+          }
         }
         {
           // Só destinos da viagem contam como «cidade onde o viajante está» (bate-volta e bairros não).
@@ -777,16 +800,17 @@ export class GeracaoProgressivaService {
   }
 
   /** Coordenadas das cidades dos destinos da viagem (destino sem cidade do catálogo não entra). */
-  private async coordenadasDosDestinos(viagemId: string): Promise<{ lat: number | null; lng: number | null }[]> {
+  private async coordenadasDosDestinos(viagemId: string): Promise<CoordDestino[]> {
     try {
-      const linhas = await this.dados.query<{ latitude: string | number | null; longitude: string | number | null }[]>(
-        `SELECT c.latitude, c.longitude
+      const linhas = await this.dados.query<{ name?: string | null; latitude: string | number | null; longitude: string | number | null }[]>(
+        `SELECT c.name, c.latitude, c.longitude
          FROM travel.trip_destinations td
          JOIN geography.cities c ON c.id = td.city_id
          WHERE td.trip_id = $1`,
         [viagemId],
       );
       return (linhas ?? []).map((l) => ({
+        name: l.name ?? null,
         lat: l.latitude == null || l.latitude === '' ? null : Number(l.latitude),
         lng: l.longitude == null || l.longitude === '' ? null : Number(l.longitude),
       }));
@@ -920,9 +944,11 @@ export class GeracaoProgressivaService {
 
   private async inserirAtividadesDoDia(
     diaId: string,
-    atividades: AtividadeValida[],
+    atividadesDoDia: AtividadeValida[],
   ): Promise<{ id: string; title: string; time: string | null; city: string | null; isTransition: boolean }[]> {
     const gravadas: { id: string; title: string; time: string | null; city: string | null; isTransition: boolean }[] = [];
+    // KAN-153 (QA 10551): nenhum caminho grava uma transição solta (idempotente se já foi aplicado).
+    const atividades = garantirTransicoes(atividadesDoDia).atividades;
     for (let i = 0; i < atividades.length; i += 1) {
       const a = atividades[i];
       const linhas = await this.dados.query<{ id: string }[]>(
@@ -1234,4 +1260,20 @@ function parseStats(valor: StatsGeracao | string | null | undefined): StatsGerac
 
 function cityAtualOuPadrao(atual: string | null, padrao: string): string {
   return atual || padrao;
+}
+
+type CoordDestino = { name?: string | null; lat: number | null; lng: number | null };
+
+/**
+ * KAN-153/192 (QA 10551): parada cuja cidade é um destino da viagem mas cujas coordenadas (vindas da IA)
+ * ficam longe demais desse destino — ex.: «Cervejaria Ramiro» (Lisboa) com city «Porto». Não é do Porto:
+ * sai do dia em vez de ficar como parada do Porto sem lugar ligado. Sem coordenadas não há como medir.
+ */
+export function paradasForaDaCidadeDeclarada(atividades: AtividadeValida[], coordsDestinos: CoordDestino[]): AtividadeValida[] {
+  return atividades.filter((a) => {
+    if (a.transition || a.locationLat == null || a.locationLng == null) return false;
+    const destino = coordsDestinos.find((d) => d.name && mesmaCidade(d.name, a.city));
+    if (!destino || destino.lat == null || destino.lng == null) return false;
+    return cidadeLongeDosDestinos([{ lat: a.locationLat, lng: a.locationLng }], [destino]);
+  });
 }
