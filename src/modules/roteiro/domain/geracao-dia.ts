@@ -94,7 +94,8 @@ export function validarAtividade(bruta: unknown, cityDoDia: string | null): Ativ
   const style = ESTILOS.has(styleBruto) ? styleBruto : 'atividades';
   const fromCity = texto(item.from_city ?? item.fromCity);
   const toCity = texto(item.to_city ?? item.toCity);
-  const transition = eTransicao(item) || style === 'transporte' && !!(fromCity && toCity);
+  // KAN-194 (retrabalho AC-O2): from_city ≠ to_city já é transição, mesmo sem type/style.
+  const transition = eTransicao(item) || eParadaTransicao({ style, from_city: fromCity, to_city: toCity });
   return {
     time,
     title: title.slice(0, 255),
@@ -383,4 +384,22 @@ export function completarAteMinimo(
     });
   }
   return resultado.sort((a, b) => a.time.localeCompare(b.time));
+}
+
+/**
+ * KAN-194 (retrabalho AC-O2): uma parada é transição quando tem style transporte
+ * com origem e destino, ou quando liga duas cidades diferentes (from_city ≠ to_city).
+ * Usado na validação, no GET, no SSE e para não «resolver» a transição como lugar.
+ */
+export function eParadaTransicao(parada: {
+  style?: string | null;
+  from_city?: string | null;
+  to_city?: string | null;
+}): boolean {
+  const de = (parada.from_city ?? '').trim();
+  const para = (parada.to_city ?? '').trim();
+  if (!de || !para) return false;
+  if ((parada.style ?? '').trim().toLowerCase() === 'transporte') return true;
+  const norma = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  return norma(de) !== norma(para);
 }

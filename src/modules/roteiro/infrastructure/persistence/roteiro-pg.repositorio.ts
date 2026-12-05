@@ -7,6 +7,7 @@ import {
   normalizarRitmo,
   planejarParadasDoCatalogo,
 } from '../../domain/distribuicao-roteiro';
+import { eParadaTransicao } from '../../domain/geracao-dia';
 import {
   DeslocamentoLido,
   DeslocamentoNovo,
@@ -643,7 +644,7 @@ function paradaDe(linha: ParadaLinha): ParadaLida {
     city: linha.city ?? null,
     style,
     description: linha.description ?? null,
-    transition: style === 'transporte' && !!(fromCity && toCity),
+    transition: eParadaTransicao({ style, from_city: fromCity, to_city: toCity }),
     fromCity,
     toCity,
   };
