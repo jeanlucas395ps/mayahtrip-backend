@@ -169,6 +169,7 @@ export function montarMensagensDoDia(ctx: ContextoDia): { role: 'system' | 'user
       '.',
     'Devolva JSON com activities (time HH:mm, title, city, style, duration, location). ' +
       'Se mudar de cidade neste dia, inclua uma atividade de transição (style transporte ou type transition) com from_city, to_city, mode e duração.',
+    `Inclua no mínimo ${MIN_ATIVIDADES_POR_DIA} atividades que não sejam transição, distribuídas pelo dia (manhã, tarde e noite), mesmo no último dia.`,
     'Não repita títulos de previous_days_summary. Não inclua place_id.',
     JSON.stringify(dayData),
   ]
@@ -311,4 +312,75 @@ function normalizarTitulo(titulo: string): string {
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/** KAN-191 AC-O1: mínimo de paradas (não-transição) por dia. */
+export const MIN_ATIVIDADES_POR_DIA = 3;
+
+export function contarAtividadesReais(atividades: AtividadeValida[]): number {
+  return atividades.filter((a) => !a.transition).length;
+}
+
+/** Pedido de complemento quando o dia veio abaixo do mínimo (retry único). */
+export function mensagemDeComplemento(
+  atuais: AtividadeValida[],
+  titulosProibidos: string[],
+  minimo = MIN_ATIVIDADES_POR_DIA,
+): string {
+  const faltam = Math.max(1, minimo - contarAtividadesReais(atuais));
+  const usados = [...new Set([...titulosProibidos, ...atuais.map((a) => a.title)])];
+  return [
+    `O dia ficou com menos de ${minimo} atividades válidas. Devolva JSON com activities contendo pelo menos ${faltam} atividade(s) NOVA(S), não transição, na mesma cidade, com horários livres neste dia.`,
+    `Títulos proibidos (já usados): ${usados.join(' | ') || 'nenhum'}.`,
+  ].join('\n');
+}
+
+/** Junta atividades sem repetir títulos (nem os anteriores) e ordena por horário. */
+export function juntarAtividades(
+  atuais: AtividadeValida[],
+  novas: AtividadeValida[],
+  titulosAnteriores: string[],
+): AtividadeValida[] {
+  const usados = new Set([...titulosAnteriores, ...atuais.map((a) => a.title)].map(normalizarTitulo));
+  const extra: AtividadeValida[] = [];
+  for (const a of novas) {
+    const chave = normalizarTitulo(a.title);
+    if (usados.has(chave)) continue;
+    usados.add(chave);
+    extra.push(a);
+  }
+  return [...atuais, ...extra].sort((a, b) => a.time.localeCompare(b.time));
+}
+
+const HORARIOS_COMPLEMENTO = ['10:00', '15:00', '19:30', '12:30', '17:00'];
+
+/**
+ * Último recurso: completa o dia até o mínimo com blocos livres na cidade do dia,
+ * em horários ainda não usados. Não substitui atividades da IA.
+ */
+export function completarAteMinimo(
+  atividades: AtividadeValida[],
+  city: string,
+  minimo = MIN_ATIVIDADES_POR_DIA,
+): AtividadeValida[] {
+  const cidade = city || 'o destino';
+  const resultado = [...atividades];
+  const horas = new Set(resultado.map((a) => a.time));
+  const rotulos = ['manhã', 'tarde', 'noite', 'fim da manhã', 'fim da tarde'];
+  let i = 0;
+  while (contarAtividadesReais(resultado) < minimo && i < HORARIOS_COMPLEMENTO.length) {
+    const time = HORARIOS_COMPLEMENTO[i];
+    const rotulo = rotulos[i];
+    i += 1;
+    if (horas.has(time)) continue;
+    horas.add(time);
+    resultado.push({
+      ...fallbackDiaLivre(cidade, cidade)[0],
+      time,
+      title: `Tempo livre em ${cidade} (${rotulo})`,
+      description: `Tempo livre para explorar ${cidade} ao seu ritmo.`,
+      durationMinutes: 90,
+    });
+  }
+  return resultado.sort((a, b) => a.time.localeCompare(b.time));
 }
