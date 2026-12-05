@@ -11,6 +11,8 @@ export const TTL_CACHE_NEGATIVO_SEGUNDOS = 24 * 60 * 60;
 export const RAIO_NEARBY_M = 200;
 export const DISTANCIA_BD_MAX_M = 300;
 export const CONCORRENCIA_RESOLUCAO = 4;
+/** KAN-192 (QA 10545): cidade fora dos destinos a mais de N km de todos eles não é bate-volta (Lisboa numa viagem só do Porto). */
+export const DISTANCIA_BATE_VOLTA_MAX_KM = 150;
 export const TIMEOUT_BUSCA_MS = 10_000;
 
 export type CacheLugarPositivo = { placeId: string; googlePlaceId: string | null };
@@ -91,6 +93,10 @@ function relevantePorTexto(nomeAtividade: string, nomeLugar: string, cidade?: st
   if (normalizarChaveLugar(principal).split(/[^a-z0-9]+/).some((tk) => NAO_TURISTICOS.has(tk) && !tokensAtividade.has(tk))) {
     return false;
   }
+  // KAN-192 (QA 10545): a palavra que diz o TIPO do lugar tem de estar no nome do lugar
+  // («Castelo de São Jorge» ≠ «São Jorge Padaria e Pastelaria»: faltam «castelo»).
+  const tiposDaParada = alvo.filter((tk) => TIPOS_DE_LUGAR.has(tk));
+  if (tiposDaParada.some((tk) => !doLugar.some((outro) => tokensEquivalentes(tk, outro)))) return false;
   // Tokens do estabelecimento que a parada não tem: lugar diferente («Café Ribeira» ≠ «Ribeira»).
   const extrasDoLugar = doLugar.filter((tk) => !alvo.some((a) => tokensEquivalentes(a, tk)));
   if (principal !== nomeLugar && extrasDoLugar.length > 0) return false;
@@ -157,6 +163,12 @@ const NAO_TURISTICOS = new Set([
   'clinica', 'hospital', 'farmacia', 'dentista', 'banco', 'seguros', 'advogados', 'escola', 'colegio', 'aeroporto',
   'airport', 'estacionamento', 'ginasio', 'supermercado', 'lavandaria', 'oficina', 'veterinario', 'condominio',
   'imobiliaria', 'escritorio', 'consultorio', 'cartorio', 'transitos', 'transito', 'policia',
+]);
+
+/** Palavras que dizem que tipo de lugar é (monumentos): quando a parada tem uma, o lugar também tem de ter. */
+const TIPOS_DE_LUGAR = new Set([
+  'castelo', 'palacio', 'mosteiro', 'convento', 'torre', 'ponte', 'miradouro', 'capela', 'basilica', 'catedral',
+  'forte', 'farol', 'aqueduto', 'teatro', 'estacao', 'oceanario', 'aquario', 'fundacao',
 ]);
 
 const GENERICOS = new Set([
@@ -297,4 +309,28 @@ function maiorSubstring(a: string, b: string): [number, number, number] {
     }
   }
   return [posA, posB, melhor];
+}
+
+/**
+ * KAN-192 (QA 10545): a cidade (fora dos destinos da viagem) está longe demais de todos os destinos para
+ * ser um bate-volta? Sem coordenadas dos destinos ou da cidade não há como medir: não está longe.
+ * Entre vários homónimos vale o mais próximo de algum destino.
+ */
+export function cidadeLongeDosDestinos(
+  candidatos: { lat: number | null; lng: number | null }[],
+  destinos: { lat: number | null; lng: number | null }[],
+  maxKm = DISTANCIA_BATE_VOLTA_MAX_KM,
+): boolean {
+  const comCoord = <T extends { lat: number | null; lng: number | null }>(lista: T[]) =>
+    lista.filter((p) => p.lat != null && p.lng != null && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng)));
+  const cidades = comCoord(candidatos);
+  const base = comCoord(destinos);
+  if (cidades.length === 0 || base.length === 0) return false;
+  let minimo = Number.POSITIVE_INFINITY;
+  for (const c of cidades) {
+    for (const d of base) {
+      minimo = Math.min(minimo, distanciaMetros(Number(c.lat), Number(c.lng), Number(d.lat), Number(d.lng)));
+    }
+  }
+  return minimo > maxKm * 1000;
 }

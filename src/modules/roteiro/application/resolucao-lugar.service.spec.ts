@@ -396,6 +396,87 @@ describe('ResolucaoLugarService (KAN-192)', () => {
       expect(r.fonte).not.toBe('catalog');
     });
 
+    it('KAN-192 (QA 10545, a): «Café Majestic» acha «Majestic Café» já no BD (0 Google), mesmo sem igualdade exata', async () => {
+      sql(
+        ['FROM geography.cities', [cidade]],
+        ['FROM catalog.places', [{ id: 'p-maj', name: 'Majestic Café', latitude: 38.71, longitude: -9.14, google_place_id: 'ChIJmaj' }]],
+        ['UPDATE itinerary.itinerary_stops', []],
+      );
+      const r = await servico().resolverParada({ ...parada, id: 's-maj', title: 'Café Majestic', location_name: null, location_lat: null, location_lng: null });
+      expect(r).toEqual({ stopId: 's-maj', placeId: 'p-maj', fonte: 'catalog', buscasGoogle: 0 });
+      expect(google.buscasText + google.buscasNearby).toBe(0);
+    });
+
+    it.each([
+      ['Miradouro de Santa Catarina', 'Miradouro Santa Catarina'],
+      ['Palácio de Cristal', 'Jardins do Palácio de Cristal'],
+      ['Fundação de Serralves', 'Fundação Serralves'],
+    ])('KAN-192 (QA 10545, a): «%s» acha «%s» no BD sem ir ao Google', async (titulo, nomeBd) => {
+      sql(
+        ['FROM geography.cities', [cidade]],
+        ['FROM catalog.places', [{ id: 'p-bd', name: nomeBd, latitude: 38.71, longitude: -9.14, google_place_id: 'g' }]],
+        ['UPDATE itinerary.itinerary_stops', []],
+      );
+      const r = await servico().resolverParada({ ...parada, id: 's-x', title: titulo, location_name: null, location_lat: null, location_lng: null });
+      expect(r.fonte).toBe('catalog');
+      expect(google.buscasText + google.buscasNearby).toBe(0);
+    });
+
+    it('KAN-192 (QA 10545, a): sem nome igual, os candidatos vêm da busca por palavra distintiva (não só dos 80 primeiros)', async () => {
+      const rotas: [string, unknown][] = [
+        ['FROM geography.cities', [cidade]],
+        ['LIKE ANY', [{ id: 'p-maj', name: 'Majestic Café', latitude: 38.71, longitude: -9.14, google_place_id: 'g' }]],
+        ['FROM catalog.places', []],
+        ['UPDATE itinerary.itinerary_stops', []],
+      ];
+      sql(...rotas);
+      const r = await servico().resolverParada({ ...parada, id: 's-maj', title: 'Café Majestic', location_name: null, location_lat: null, location_lng: null });
+      expect(r.fonte).toBe('catalog');
+      const porToken = query.mock.calls.find((c) => String(c[0]).includes('LIKE ANY'));
+      expect(porToken?.[1]).toEqual(['city-lisboa', ['%majestic%']]);
+    });
+
+    it('KAN-192 (QA 10545, c): cidade da parada fora dos destinos e não resolvida NÃO herda o destino (Castelo de São Jorge × padaria do Porto)', async () => {
+      google.itemsText = [{ placeId: 'ChIJpad', name: 'São Jorge Padaria e Pastelaria', lat: 41.15, lng: -8.61, types: ['bakery', 'establishment'] }];
+      sql(['FROM geography.cities', []], ['FROM catalog.places', []], ['UPDATE itinerary.itinerary_stops', []]);
+      const porto = { id: 'city-porto', name: 'Porto', lat: 41.15, lng: -8.61 };
+      // Sem coordenadas da parada e sem cidade resolvida: não há viés, não chama o Google e não liga a padaria do Porto.
+      const semCoord = await servico().resolverParada(
+        { ...parada, id: 's-cast', title: 'Castelo de São Jorge', location_name: null, city: 'Lisboa', location_lat: null, location_lng: null },
+        [porto],
+      );
+      expect(semCoord).toMatchObject({ fonte: 'not_found', placeId: null });
+      expect(google.buscasText).toBe(0);
+      expect(catalogo.upserts).toHaveLength(0);
+    });
+
+    it('KAN-192 (QA 10545, c): mesmo com o Google a devolver a padaria, «Castelo de São Jorge» não casa (tipo de lugar ausente)', async () => {
+      google.itemsText = [{ placeId: 'ChIJpad', name: 'São Jorge Padaria e Pastelaria', lat: 38.71, lng: -9.13, types: ['bakery', 'establishment'] }];
+      sql(['FROM geography.cities', []], ['FROM catalog.places', []], ['UPDATE itinerary.itinerary_stops', []]);
+      const r = await servico().resolverParada({
+        ...parada,
+        id: 's-cast',
+        title: 'Castelo de São Jorge',
+        location_name: null,
+        city: 'Lisboa',
+        location_lat: 38.71,
+        location_lng: -9.13,
+      });
+      expect(r.fonte).toBe('not_found');
+      expect(catalogo.upserts).toHaveLength(0);
+    });
+
+    it('KAN-192 (QA 10545, c): a cidade fora dos destinos é procurada em geography.cities por nome (sem LIMIT 500)', async () => {
+      sql(['FROM geography.cities', [cidade]], ['FROM catalog.places', []], ['UPDATE itinerary.itinerary_stops', []]);
+      await servico().resolverParada(
+        { ...parada, id: 's-t', title: 'Castelo de São Jorge', location_name: null, city: 'Lisbon', location_lat: null, location_lng: null },
+        [{ id: 'city-porto', name: 'Porto', lat: 41.15, lng: -8.61 }],
+      );
+      const consulta = query.mock.calls.find((c) => String(c[0]).includes('FROM geography.cities'));
+      expect(String(consulta?.[0])).not.toMatch(/LIMIT 500/);
+      expect(consulta?.[1]).toEqual([['lisbon', 'lisboa']]);
+    });
+
     it('a chave do cache usa o prefixo v3', async () => {
       expect(chaveDe()).toContain('roteiro:place:v3:');
     });
