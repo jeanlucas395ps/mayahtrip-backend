@@ -210,6 +210,7 @@ function httpDe(falha: FalhaViagem): HttpException {
   if (falha === 'modo') return new HttpException({ message: 'Viagens com mais de 14 dias começam do zero.' }, HttpStatus.BAD_REQUEST);
   if (falha === 'moeda') return new HttpException({ message: 'Escolha uma moeda ativa.' }, HttpStatus.BAD_REQUEST);
   if (falha === 'orcamento') return new HttpException({ message: 'Informe o valor e a moeda do orçamento.' }, HttpStatus.BAD_REQUEST);
+  if (falha === 'nomeVazio') return new HttpException({ message: 'O nome da viagem é obrigatório.' }, HttpStatus.BAD_REQUEST);
   if (falha === 'nome') return new HttpException({ message: 'O nome da viagem passou de 255 caracteres.' }, HttpStatus.BAD_REQUEST);
   if (falha === 'capa') return new HttpException({ message: 'Envie uma imagem JPG, PNG ou WebP.' }, HttpStatus.BAD_REQUEST);
   if (falha === 'proibido') return new HttpException({ message: 'Você não pode editar esta viagem.' }, HttpStatus.FORBIDDEN);
