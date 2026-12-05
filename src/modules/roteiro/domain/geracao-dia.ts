@@ -1,3 +1,5 @@
+import { cidadeNoHorario } from './normalizacao-dia';
+
 export type AtividadeValida = {
   time: string;
   title: string;
@@ -22,7 +24,7 @@ export type DiaParseado = {
   activities: unknown[];
 };
 
-export type ResumoDiaAnterior = { dayNumber: number; titles: string[] };
+export type ResumoDiaAnterior = { dayNumber: number; titles: string[]; city?: string | null };
 
 export type ContextoDia = {
   trip: {
@@ -34,7 +36,14 @@ export type ContextoDia = {
     budget: number | null;
     budgetCurrency: string | null;
   };
-  day: { dayNumber: number; date: string | null; isFirstDay: boolean; isLastDay: boolean };
+  day: {
+    dayNumber: number;
+    date: string | null;
+    isFirstDay: boolean;
+    isLastDay: boolean;
+    /** KAN-189: cidade em que o viajante termina o dia anterior (null no dia 1). */
+    startingCity?: string | null;
+  };
   totalDays: number;
   previousDaysSummary: ResumoDiaAnterior[];
   notes: string;
@@ -139,11 +148,13 @@ export function montarDadosDoDia(ctx: ContextoDia): Record<string, unknown> {
       date: ctx.day.date,
       is_first_day: ctx.day.isFirstDay,
       is_last_day: ctx.day.isLastDay,
+      ...(ctx.day.startingCity ? { starting_city: ctx.day.startingCity } : {}),
     },
     context: {
       total_days: ctx.totalDays,
       previous_days_summary: ctx.previousDaysSummary.map((d) => ({
         day_number: d.dayNumber,
+        ...(d.city ? { city: d.city } : {}),
         titles: d.titles,
       })),
     },
@@ -170,6 +181,13 @@ export function montarMensagensDoDia(ctx: ContextoDia): { role: 'system' | 'user
       '.',
     'Devolva JSON com activities (time HH:mm, title, city, style, duration, location). ' +
       'Se mudar de cidade neste dia, inclua uma atividade de transição (style transporte ou type transition) com from_city, to_city, mode e duração.',
+    // KAN-189 (retrabalho): cidade coerente por dia; a troca de cidade só existe com transição.
+    (ctx.day.startingCity
+      ? `O viajante começa este dia em ${ctx.day.startingCity}. `
+      : '') +
+      'Cada dia acontece em UMA cidade: todas as paradas do dia são nessa cidade e cada location.name é um lugar que existe nela. ' +
+      'Só mude de cidade dentro do dia com UMA atividade de transição (from_city, to_city), e depois dela todas as paradas ficam na nova cidade. ' +
+      'Não alterne entre cidades no mesmo dia e não use o mesmo horário para duas atividades; deixe tempo de deslocamento entre elas.',
     `Inclua no mínimo ${MIN_ATIVIDADES_POR_DIA} atividades que não sejam transição, distribuídas pelo dia (manhã, tarde e noite), mesmo no último dia.`,
     // KAN-192 (retrabalho AC-O5): sem nome real o Google não acha foto nem coordenadas.
     'Em cada atividade que não seja transição, location.name é o nome próprio e real de um lugar que existe no Google Maps ' +
@@ -379,11 +397,13 @@ export function completarAteMinimo(
     i += 1;
     if (horas.has(time)) continue;
     horas.add(time);
+    // KAN-189: o bloco livre fica na cidade em que o viajante está naquele horário.
+    const cidadeDoBloco = cidadeNoHorario(resultado, time, cidade);
     resultado.push({
-      ...fallbackDiaLivre(cidade, cidade)[0],
+      ...fallbackDiaLivre(cidadeDoBloco, cidadeDoBloco)[0],
       time,
-      title: `Tempo livre em ${cidade} (${rotulo})`,
-      description: `Tempo livre para explorar ${cidade} ao seu ritmo.`,
+      title: `Tempo livre em ${cidadeDoBloco} (${rotulo})`,
+      description: `Tempo livre para explorar ${cidadeDoBloco} ao seu ritmo.`,
       durationMinutes: 90,
     });
   }
