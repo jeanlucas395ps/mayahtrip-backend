@@ -183,7 +183,9 @@ describe('ViagemUseCase', () => {
     });
 
     it('valida título, datas e destinos', async () => {
-      expect(await uc.atualizar('u', 'v', { title: '  ' })).toBe('nome');
+      // KAN-177: título vazio tem falha própria (não é «passou de 255»).
+      expect(await uc.atualizar('u', 'v', { title: '  ' })).toBe('nomeVazio');
+      expect(await uc.atualizar('u', 'v', { title: '' })).toBe('nomeVazio');
       expect(await uc.atualizar('u', 'v', { title: 'x'.repeat(256) })).toBe('nome');
       expect(await uc.atualizar('u', 'v', { startDate: '2026-02-01' })).toBe('data');
       expect(await uc.atualizar('u', 'v', { destinations: [] })).toBe('destino');

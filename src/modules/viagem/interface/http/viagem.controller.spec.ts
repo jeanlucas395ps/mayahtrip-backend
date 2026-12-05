@@ -34,6 +34,7 @@ describe('ViagemController e ConviteController (HTTP)', () => {
       ['moeda', 400, 'Escolha uma moeda ativa.'],
       ['orcamento', 400, 'Informe o valor e a moeda do orçamento.'],
       ['nome', 400, 'O nome da viagem passou de 255 caracteres.'],
+      ['nomeVazio', 400, 'O nome da viagem é obrigatório.'],
       ['capa', 400, 'Envie uma imagem JPG, PNG ou WebP.'],
       ['proibido', 403, 'Você não pode editar esta viagem.'],
       ['duplicado', 409, 'Já existe alguém com esse nome nesta viagem.'],
@@ -119,6 +120,15 @@ describe('ViagemController e ConviteController (HTTP)', () => {
       expect(viagens.atualizar).toHaveBeenCalledWith(CONTA_DE_TESTE, V, expect.objectContaining({ title: 'Nova', durationDays: 3 }));
       await http().patch(`/v1/trips/${V}`).send({ durationDays: 0 }).expect(400);
     });
+
+    it('KAN-177 AC-O2: título com 256 caracteres devolve a mensagem em português, não o inglês do DTO', async () => {
+      viagens.atualizar.mockResolvedValue('nome');
+      const r = await http().patch(`/v1/trips/${V}`).send({ title: 'x'.repeat(256) }).expect(400);
+      const mensagem = Array.isArray(r.body.message) ? r.body.message.join(' ') : r.body.message;
+      expect(mensagem).toBe('O nome da viagem passou de 255 caracteres.');
+      expect(mensagem).not.toMatch(/must be shorter/i);
+    });
+
 
     it('KAN-176: PATCH com destinations (cityId e customName) e rejeita item inválido', async () => {
       await http()

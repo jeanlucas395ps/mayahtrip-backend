@@ -81,7 +81,9 @@ export class ViagemUseCase {
     const patch: AtualizarViagem = {};
     if (entrada.title !== undefined && entrada.title !== null) {
       const titulo = entrada.title.trim();
-      if (!titulo || titulo.length > 255) return 'nome';
+      // KAN-177: vazio tem mensagem própria; só o excesso é «passou de 255».
+      if (!titulo) return 'nomeVazio';
+      if (titulo.length > 255) return 'nome';
       patch.title = titulo;
     }
 

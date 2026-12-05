@@ -13,6 +13,7 @@ export type FalhaViagem =
   | 'moeda'
   | 'orcamento'
   | 'nome'
+  | 'nomeVazio'
   | 'duplicado'
   | 'config'
   | 'capa'
