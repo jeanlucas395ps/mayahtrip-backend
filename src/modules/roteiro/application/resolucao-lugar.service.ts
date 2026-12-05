@@ -16,6 +16,7 @@ import {
   TTL_CACHE_NEGATIVO_SEGUNDOS,
   chaveCacheRoteiroLugar,
   comTimeout,
+  consultasDoLugar,
   distanciaMetros,
   ehCacheNegativo,
   lugarERelevante,
@@ -184,7 +185,13 @@ export class ResolucaoLugarService {
       return { stopId: parada.id, placeId: doBd.placeId, fonte: 'catalog', buscasGoogle: 0 };
     }
 
-    const google = await this.buscarNoGoogle(nome, lat, lng, cidade);
+    const consultas = consultasDoLugar({
+      locationName: parada.location_name,
+      title: parada.title,
+      cidade: cidade?.name ?? parada.city,
+    });
+    const alvos = [nome, parada.title ?? ''].filter((s) => s.trim());
+    const google = await this.buscarNoGoogle(consultas, alvos, lat, lng, cidade, parada.city);
     if (google.lugar && this.catalogo) {
       try {
         const placeId = await this.persistirDoGoogle(google.lugar, cidade?.id ?? null);
@@ -259,49 +266,66 @@ export class ResolucaoLugarService {
     return this.dados.query(`${sqlBase} ORDER BY p.name LIMIT 80`, []);
   }
 
+  /**
+   * KAN-192 (retrabalho AC-O5): até [MAX_BUSCAS_TEXTO] textSearch (nome do lugar,
+   * núcleo + cidade, título). O nearby de 200 m só entra quando a 1.ª busca vem vazia.
+   * Entre os relevantes prefere o que tem foto.
+   */
   private async buscarNoGoogle(
-    nome: string,
+    consultas: string[],
+    alvos: string[],
     lat: number | null,
     lng: number | null,
     cidade: CidadeRef | null,
+    cidadeDaParada: string | null,
   ): Promise<{ lugar: ResultadoGooglePlace | null; buscas: number }> {
-    if (!this.google) return { lugar: null, buscas: 0 };
+    if (!this.google || consultas.length === 0) return { lugar: null, buscas: 0 };
     const biasLat = lat ?? cidade?.lat ?? null;
     const biasLng = lng ?? cidade?.lng ?? null;
     if (biasLat == null || biasLng == null) return { lugar: null, buscas: 0 };
+    const nomeCidade = cidade?.name ?? cidadeDaParada;
+    const escolher = (items: ResultadoGooglePlace[]): ResultadoGooglePlace | null => {
+      const relevantes = items
+        .filter((item) => !resultadoSoLocalidade(item.types))
+        .filter((item) => alvos.some((alvo) => lugarERelevante(alvo, item.name, nomeCidade)));
+      return relevantes.find((item) => item.photoReference) ?? relevantes[0] ?? null;
+    };
 
     let buscas = 0;
-    buscas += 1;
-    const texto = await comTimeout(
-      this.google.textSearch({
-        query: nome,
-        lat: biasLat,
-        lng: biasLng,
-        idioma: this.idioma,
-        page: 1,
-        pageSize: 5,
-      }),
-      TIMEOUT_BUSCA_MS,
-    );
-    let items = texto?.items ?? [];
-    if (items.length === 0) {
+    for (const [indice, query] of consultas.entries()) {
       buscas += 1;
-      const perto = await comTimeout(
-        this.google.nearby({
+      const texto = await comTimeout(
+        this.google.textSearch({
+          query,
           lat: biasLat,
           lng: biasLng,
           idioma: this.idioma,
           page: 1,
           pageSize: 5,
-          radiusM: RAIO_NEARBY_M,
         }),
         TIMEOUT_BUSCA_MS,
       );
-      items = perto?.items ?? [];
+      const items = (texto?.items ?? []) as ResultadoGooglePlace[];
+      const achado = escolher(items);
+      if (achado) return { lugar: achado, buscas };
+      if (indice === 0 && items.length === 0) {
+        buscas += 1;
+        const perto = await comTimeout(
+          this.google.nearby({
+            lat: biasLat,
+            lng: biasLng,
+            idioma: this.idioma,
+            page: 1,
+            pageSize: 5,
+            radiusM: RAIO_NEARBY_M,
+          }),
+          TIMEOUT_BUSCA_MS,
+        );
+        const pertoAchado = escolher((perto?.items ?? []) as ResultadoGooglePlace[]);
+        if (pertoAchado) return { lugar: pertoAchado, buscas };
+      }
     }
-    const candidatos = items.filter((item) => !resultadoSoLocalidade(item.types));
-    const relevante = candidatos.find((item) => lugarERelevante(nome, item.name)) ?? null;
-    return { lugar: relevante, buscas };
+    return { lugar: null, buscas };
   }
 
   private async persistirDoGoogle(hit: ResultadoGooglePlace, cityId: string | null): Promise<string> {

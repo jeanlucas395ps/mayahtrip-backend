@@ -153,6 +153,12 @@ describe('geracao-dia', () => {
     expect(t).toMatchObject({ transition: true, style: 'transporte', fromCity: 'Paris', toCity: 'Roma', city: 'Paris' });
   });
 
+  it('KAN-192 retrabalho: prompt pede location.name real e proíbe atividades genéricas', () => {
+    const texto = montarMensagensDoDia(ctx())[0].content;
+    expect(texto).toContain('location.name é o nome próprio e real');
+    expect(texto).toContain('Não crie atividades genéricas');
+  });
+
   describe('transição (KAN-194 retrabalho AC-O2)', () => {
     it('from_city ≠ to_city vira transição mesmo sem type e com style de passeio', () => {
       const t = validarAtividade(
