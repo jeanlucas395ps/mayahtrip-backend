@@ -55,6 +55,21 @@ describe('RoteiroUseCase', () => {
       expect(geracao.rodar).not.toHaveBeenCalled();
     });
 
+    it('KAN-153: job já activo (app aberto + novo POST) devolve o mesmo jobId sem rodar outro worker', async () => {
+      repo.gerar.mockResolvedValue({ status: 'running', jobId: 'j1', itineraryId: 'i1', reaproveitado: true });
+      const r = await uc.gerar('u', 'v', pedido);
+      expect(r).toEqual({ status: 'running', jobId: 'j1', itineraryId: 'i1' });
+      expect(geracao.rodar).not.toHaveBeenCalled();
+      expect(geracao.emitirCatalogoPronto).not.toHaveBeenCalled();
+    });
+
+    it('KAN-153: resposta nova não expõe o campo interno reaproveitado', async () => {
+      repo.gerar.mockResolvedValue({ status: 'running', jobId: 'j3', itineraryId: 'i3' });
+      const r = await uc.gerar('u', 'v', pedido);
+      expect(r).not.toHaveProperty('reaproveitado');
+      expect(geracao.rodar).toHaveBeenCalledTimes(1);
+    });
+
     it('falha do repositório volta como está e não dispara nada', async () => {
       repo.gerar.mockResolvedValue('limite');
       expect(await uc.gerar('u', 'v', pedido)).toBe('limite');

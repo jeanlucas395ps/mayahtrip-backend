@@ -207,7 +207,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
             `SELECT response_body FROM platform.idempotency_keys WHERE idempotency_key = $1 AND scope = 'itinerary.generate'`,
             [chave],
           );
-          if (guardadas[0]) return guardadas[0].response_body;
+          if (guardadas[0]) return { ...guardadas[0].response_body, reaproveitado: true };
         }
         const viagens = await tx.query<{ dias: number; start_date: string | null }[]>(
           `SELECT CASE WHEN start_date IS NOT NULL THEN (end_date - start_date + 1) ELSE duration_days END AS dias,
@@ -244,7 +244,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
               [chave, JSON.stringify(respostaActiva)],
             );
           }
-          return respostaActiva;
+          return { ...respostaActiva, reaproveitado: true };
         }
 
         // Nova geração substitui paradas sugeridas anteriores (não acumula).

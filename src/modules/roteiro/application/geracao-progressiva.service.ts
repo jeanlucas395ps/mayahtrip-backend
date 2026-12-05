@@ -96,6 +96,25 @@ export class GeracaoProgressivaService {
    * ou catálogo. Idempotente o suficiente para um job.
    */
   async rodar(jobId: string, viagemId: string, itineraryId: string): Promise<void> {
+    // KAN-153 (retrabalho 10400): um único worker por job neste processo.
+    if (this.emCurso.has(jobId)) return;
+    this.emCurso.add(jobId);
+    try {
+      await this.rodarJob(jobId, viagemId, itineraryId);
+    } finally {
+      this.emCurso.delete(jobId);
+    }
+  }
+
+  /** Jobs com worker a correr neste processo. */
+  private readonly emCurso = new Set<string>();
+
+  /** `true` enquanto o worker do job corre neste processo (testes e diagnóstico). */
+  estaEmCurso(jobId: string): boolean {
+    return this.emCurso.has(jobId);
+  }
+
+  private async rodarJob(jobId: string, viagemId: string, itineraryId: string): Promise<void> {
     const iniciado = Date.now();
     const TIMEOUT_MS = 90_000;
     if (this.openai) {

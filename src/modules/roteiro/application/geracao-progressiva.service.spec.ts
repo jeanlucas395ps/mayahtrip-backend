@@ -307,6 +307,47 @@ describe('GeracaoProgressivaService', () => {
     const servicoIa = (openai: FakeOpenAi) =>
       new GeracaoProgressivaService({ query } as never, avisos as never, openai as never);
 
+    it('KAN-153 (retrabalho 10400): dois rodar do mesmo job em paralelo gravam cada parada uma vez só', async () => {
+      // Referência: uma execução única do mesmo job.
+      const sozinho = new FakeOpenAi([payloadDia('Lisboa', ['Castelo', 'Miradouro', 'Pastéis de Belém'])]);
+      sql(...contextoPadrao(3).rotas);
+      await servicoIa(sozinho).rodar('j0', 'v', 'it');
+      const insertsSozinho = query.mock.calls.filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops')).length;
+      query.mockReset();
+
+      const openai = new FakeOpenAi([payloadDia('Lisboa', ['Castelo', 'Miradouro', 'Pastéis de Belém'])]);
+      sql(...contextoPadrao(3).rotas);
+      const s = servicoIa(openai);
+      const primeiro = s.rodar('j', 'v', 'it');
+      expect(s.estaEmCurso('j')).toBe(true);
+      const segundo = s.rodar('j', 'v', 'it');
+      await Promise.all([primeiro, segundo]);
+      expect(s.estaEmCurso('j')).toBe(false);
+
+      expect(openai.pedidos).toHaveLength(sozinho.pedidos.length);
+      const inserts = query.mock.calls.filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'));
+      const porDia = new Map<string, string[]>();
+      for (const c of inserts) {
+        const args = c[1] as unknown[];
+        const chave = String(args[0]);
+        porDia.set(chave, [...(porDia.get(chave) ?? []), JSON.stringify(args.slice(1, 4))]);
+      }
+      expect(inserts).toHaveLength(insertsSozinho);
+      expect(porDia.size).toBe(3);
+      for (const linhas of porDia.values()) expect(new Set(linhas).size).toBe(linhas.length);
+    });
+
+    it('KAN-153: depois de o job terminar, o guard liberta o jobId', async () => {
+      const openai = new FakeOpenAi([payloadDia('Lisboa', ['Castelo'])]);
+      sql(...contextoPadrao(1).rotas);
+      const s = servicoIa(openai);
+      await s.rodar('j2', 'v', 'it');
+      const depoisDoPrimeiro = openai.pedidos.length;
+      expect(s.estaEmCurso('j2')).toBe(false);
+      await s.rodar('j2', 'v', 'it');
+      expect(openai.pedidos).toHaveLength(depoisDoPrimeiro * 2);
+    });
+
     it('AC-O3: aceita JSON em cerca e marca só o dia inválido, sem derrubar os outros', async () => {
       const openai = new FakeOpenAi([
         payloadDia('Lisboa', ['Castelo', 'Miradouro', 'Pastéis de Belém']),
