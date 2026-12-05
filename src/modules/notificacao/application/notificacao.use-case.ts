@@ -48,7 +48,7 @@ export class NotificacaoUseCase {
       `SELECT to_char(t.start_date, 'YYYY-MM-DD') AS start_date,
               to_char(t.end_date, 'YYYY-MM-DD') AS end_date,
               (SELECT count(*) FROM travel.trip_participants p
-                WHERE p.trip_id = t.id AND p.removed_at IS NULL) AS participants
+                WHERE p.trip_id = t.id AND p.removed_at IS NULL AND p.joined_at IS NOT NULL) AS participants
          FROM travel.trips t
         WHERE t.id = $1`,
       [tripId],
