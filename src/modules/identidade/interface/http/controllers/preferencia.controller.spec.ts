@@ -21,12 +21,19 @@ describe('PreferenciaController (HTTP)', () => {
   it('lê a preferência passando o IP do cliente sem o prefixo IPv4-mapeado', async () => {
     const res = await http().get('/v1/me/preferences');
     expect(res.body).toEqual({ idioma: 'pt-BR' });
-    expect(preferencias.ver).toHaveBeenCalledWith(CONTA_DE_TESTE, expect.stringMatching(/^(127\.0\.0\.1|::1)$/));
+    expect(preferencias.ver).toHaveBeenCalledWith(CONTA_DE_TESTE, expect.stringMatching(/^(127\.0\.0\.1|::1)$/), undefined);
+  });
+
+  it('KAN-166: ?idioma válido chega ao use case para traduzir cidade e país; inválido é ignorado', async () => {
+    await http().get('/v1/me/preferences?idioma=pt-BR').expect(200);
+    expect(preferencias.ver).toHaveBeenLastCalledWith(CONTA_DE_TESTE, expect.any(String), 'pt-BR');
+    await http().get('/v1/me/preferences?idioma=fr').expect(200);
+    expect(preferencias.ver).toHaveBeenLastCalledWith(CONTA_DE_TESTE, expect.any(String), undefined);
   });
 
   it('edita com o corpo validado e recusa campos desconhecidos', async () => {
     await http().patch('/v1/me/preferences').send({ idioma: 'en', moeda: 'USD' }).expect(200);
-    expect(preferencias.editar).toHaveBeenCalledWith(CONTA_DE_TESTE, { idioma: 'en', moeda: 'USD' }, expect.any(String));
+    expect(preferencias.editar).toHaveBeenCalledWith(CONTA_DE_TESTE, { idioma: 'en', moeda: 'USD' }, expect.any(String), undefined);
     await http().patch('/v1/me/preferences').send({ fuso: 'x' }).expect(400);
   });
 

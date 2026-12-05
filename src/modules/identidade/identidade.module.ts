@@ -30,6 +30,8 @@ import { VISITA_REPOSITORIO } from './domain/ports/visita-repositorio.port';
 import { HASH_DE_SENHA } from './domain/ports/hash-de-senha.port';
 import { LISTA_DE_REVOGACAO } from './domain/ports/lista-de-revogacao.port';
 import { LOCALIZADOR } from './domain/ports/localizador.port';
+import { TRADUTOR_LUGAR } from './domain/ports/tradutor-lugar.port';
+import { GeografiaTradutorDeLugar } from './infrastructure/location/geografia-tradutor-lugar';
 import { PERFIL_REPOSITORIO } from './domain/ports/perfil-repositorio.port';
 import { PREFERENCIA_REPOSITORIO } from './domain/ports/preferencia-repositorio.port';
 import { PREPARADOR_DE_AVATAR } from './domain/ports/preparador-de-avatar.port';
@@ -104,6 +106,7 @@ import { AccessTokenGuard, AccessTokenOpcionalGuard } from './interface/http/gua
     { provide: DOCUMENTO_REPOSITORIO, useClass: DocumentoTypeOrmRepositorio },
     { provide: VISITA_REPOSITORIO, useClass: VisitaTypeOrmRepositorio },
     { provide: LOCALIZADOR, useClass: IpapiLocalizador },
+    { provide: TRADUTOR_LUGAR, useClass: GeografiaTradutorDeLugar },
     {
       provide: ARMAZENAMENTO,
       inject: [storageConfig.KEY],
