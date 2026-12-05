@@ -1,5 +1,6 @@
 import sharp from 'sharp';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CatalogoUseCase } from '../../catalogo/application/catalogo.use-case';
 import { ComunidadeUseCase } from './comunidade.use-case';
 
 const foto = (extra: Record<string, unknown> = {}) => ({ bytes: Buffer.from('x'), mime: 'image/png', width: 100, height: 100, ...extra });
@@ -21,6 +22,14 @@ describe('ComunidadeUseCase', () => {
     repo.nomeDe.mockResolvedValue('Ana');
     catalogo.garantirNoBanco.mockResolvedValue(true);
     uc = new ComunidadeUseCase(repo as never, arquivos as never, avisos as never, catalogo as never);
+  });
+
+  it('declara @Inject explícito para todas as dependências (tsx/esbuild não emite design:paramtypes) — KAN-185', () => {
+    // Sem o token explícito o Nest injeta undefined em runtime e avaliar() quebra com
+    // "Cannot read properties of undefined (reading 'garantirNoBanco')" → 500.
+    const explicitos = (Reflect.getMetadata('self:paramtypes', ComunidadeUseCase) ?? []) as { index: number; param: unknown }[];
+    expect(explicitos.map((p) => p.index).sort()).toEqual([0, 1, 2, 3]);
+    expect(explicitos.find((p) => p.index === 3)?.param).toBe(CatalogoUseCase);
   });
 
   it('delega operações simples ao repositório', async () => {
