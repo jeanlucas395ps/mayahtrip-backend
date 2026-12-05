@@ -8,7 +8,13 @@ export interface ParadaLida {
   startTime: string | null;
   durationMinutes: number | null;
   done: boolean;
-  enrichmentStatus?: 'skeleton' | 'ready';
+  enrichmentStatus?: 'skeleton' | 'ready' | 'not_found';
+  city?: string | null;
+  style?: string | null;
+  description?: string | null;
+  transition?: boolean;
+  fromCity?: string | null;
+  toCity?: string | null;
 }
 
 export interface DeslocamentoLido {
@@ -25,6 +31,7 @@ export interface DiaLido {
   date: string | null;
   title: string | null;
   destinationId: string | null;
+  generationError?: string | null;
   stops: ParadaLida[];
   transfers: DeslocamentoLido[];
 }
@@ -56,7 +63,7 @@ export interface DeslocamentoNovo {
   durationSeconds?: number;
 }
 
-export type FalhaRoteiro = 'ausente' | 'semEdicao' | 'dia' | 'parada' | 'destino' | 'longa' | 'roteiro';
+export type FalhaRoteiro = 'ausente' | 'semEdicao' | 'dia' | 'parada' | 'destino' | 'longa' | 'roteiro' | 'agenteAusente';
 
 export interface PedidoDeGeracao {
   interests?: string[];

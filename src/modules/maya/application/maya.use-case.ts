@@ -1,5 +1,18 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { OpenAiCliente, AgenteOpenAi, MensagemOpenAi } from '../infrastructure/openai/openai.cliente';
+import { ErroOpenAiError } from '../domain/openai.erros';
+import {
+  DadosViagemMaya,
+  MAX_HISTORICO,
+  MensagemHistorico,
+  boasVindas,
+  historicoNoTeto,
+  montarSystemPrompt,
+  temPlaceholders,
+} from '../domain/contexto-maya';
+import { normalizarRitmo } from '../../roteiro/domain/distribuicao-roteiro';
+import { TIMEOUT_MAYA_DRAWER_S } from '../../admin/infrastructure/persistence/seeds/agente-maya-drawer';
 
 export interface Agente {
   id: string;
@@ -27,11 +40,30 @@ export interface AgenteNovo {
   sortOrder: number;
 }
 
-const RESPOSTA_FALLBACK: Record<string, string> = {
-  'pt-BR': 'Posso tirar a dúvida. Eu não crio viagem, não lanço gasto e não mudo o roteiro.',
-  en: 'I can answer the question. I do not create a trip, add an expense, or change the itinerary.',
-  es: 'Puedo resolver la duda. No creo el viaje, no cargo un gasto y no cambio el itinerario.',
+/**
+ * KAN-196: desculpa explícita do PHP (TripChatController L296) quando a OpenAI
+ * falha. Vai no corpo do 503 maya_unavailable; nunca é gravada como resposta.
+ */
+export const DESCULPA_MAYA: Record<string, string> = {
+  'pt-BR': 'Desculpe, estou com dificuldades para responder no momento. Pode tentar novamente?',
+  en: "Sorry, I'm having trouble answering right now. Could you try again?",
+  es: 'Lo siento, tengo dificultades para responder en este momento. ¿Puedes intentarlo de nuevo?',
 };
+
+export function desculpaMaya(locale: string | null | undefined): string {
+  const chave = (locale ?? '').trim();
+  return DESCULPA_MAYA[chave] ?? DESCULPA_MAYA[chave.split(/[-_]/)[0]] ?? DESCULPA_MAYA['pt-BR'];
+}
+
+/** Resultado de falha da OpenAI: o controller devolve 503 com code maya_unavailable. */
+export type MayaIndisponivel = { erro: 'maya_unavailable'; message: string; conversationId: string | null };
+
+export function eIndisponivel(valor: unknown): valor is MayaIndisponivel {
+  return !!valor && typeof valor === 'object' && (valor as { erro?: string }).erro === 'maya_unavailable';
+}
+
+/** Timeout do chat da Maya, como no PHP (MayaBDrawerAgenteService, 30 s). */
+const TIMEOUT_MAYA_MS = TIMEOUT_MAYA_DRAWER_S * 1000;
 
 /** Prompt estilo Maya B drawer do myiatrip legado — conselheira de viagem, sem mutar dados. */
 const PROMPT_DRAWER = `Você é Maya, assistente de viagem do MayahTrip (como o antigo Maya B drawer).
@@ -46,7 +78,12 @@ const COTA_PRO_DIA = Number(process.env.MAYA_PRO_DAILY_LIMIT || 1000);
 
 @Injectable()
 export class MayaUseCase {
-  constructor(@Inject(DataSource) private readonly dados: DataSource) {}
+  private readonly log = new Logger(MayaUseCase.name);
+
+  constructor(
+    @Inject(DataSource) private readonly dados: DataSource,
+    @Inject(OpenAiCliente) private readonly openai: OpenAiCliente,
+  ) {}
 
   async listarConversas(
     userId: string,
@@ -82,7 +119,14 @@ export class MayaUseCase {
     conversationId: string | null,
     content: string,
     tripId: string | null = null,
-  ): Promise<{ conversationId: string; messageId: string; answer: string; plan: 'free' | 'pro' } | 'ausente' | 'sem-agente' | 'cota' | 'viagem'> {
+  ): Promise<
+    | { conversationId: string; messageId: string; answer: string; plan: 'free' | 'pro' }
+    | MayaIndisponivel
+    | 'ausente'
+    | 'sem-agente'
+    | 'cota'
+    | 'viagem'
+  > {
     const agente = await this.agenteAtivo();
     if (!agente) return 'sem-agente';
     const locale = await this.localeDe(userId);
@@ -91,12 +135,19 @@ export class MayaUseCase {
     let conversa = conversationId;
     let tripDaConversa: string | null = tripId;
     if (!conversa) {
+      // KAN-197 AC-O5: viagem alheia → 404 sem gravar nada.
       if (tripId && !(await this.participaDaViagem(userId, tripId))) return 'viagem';
-      const criadas = await this.dados.query<{ id: string }[]>(
-        `INSERT INTO maya.maya_conversations (user_id, trip_id, title) VALUES ($1, $2, $3) RETURNING id`,
-        [userId, tripId, content.slice(0, 80)],
-      );
-      conversa = criadas[0].id;
+      // KAN-197: 1 conversa por (usuário, viagem), reaproveitada como no PHP.
+      const existente = tripId ? await this.conversaIdDaViagem(userId, tripId) : null;
+      if (existente) {
+        conversa = existente;
+      } else {
+        const criadas = await this.dados.query<{ id: string }[]>(
+          `INSERT INTO maya.maya_conversations (user_id, trip_id, title) VALUES ($1, $2, $3) RETURNING id`,
+          [userId, tripId, content.slice(0, 80)],
+        );
+        conversa = criadas[0].id;
+      }
     } else {
       const donas = await this.dados.query<{ trip_id: string | null }[]>(
         `SELECT trip_id FROM maya.maya_conversations WHERE id = $1 AND user_id = $2`,
@@ -105,6 +156,16 @@ export class MayaUseCase {
       if (donas.length === 0) return 'ausente';
       tripDaConversa = donas[0].trip_id ?? tripId;
     }
+
+    // Histórico anterior à mensagem atual (no máx. 10): a atual entra uma vez só, no fim.
+    const anteriores = await this.dados.query<{ role: string; content: string }[]>(
+      `SELECT role, content FROM maya.maya_messages WHERE conversation_id = $1 ORDER BY created_at DESC, id DESC LIMIT ${MAX_HISTORICO}`,
+      [conversa],
+    );
+    const historico: MensagemHistorico[] = anteriores
+      .reverse()
+      .map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));
+
     await this.dados.query(
       `INSERT INTO maya.maya_messages (conversation_id, role, content) VALUES ($1, 'user', $2)`,
       [conversa, content],
@@ -114,33 +175,27 @@ export class MayaUseCase {
       [conversa],
     );
 
-    const historico = await this.dados.query<{ role: string; content: string }[]>(
-      `SELECT role, content FROM maya.maya_messages WHERE conversation_id = $1 ORDER BY created_at DESC, id DESC LIMIT 10`,
-      [conversa],
-    );
-    const contexto = tripDaConversa ? await this.contextoDaViagem(userId, tripDaConversa) : null;
-    const system = [agente.prompts?.trim() || PROMPT_DRAWER, contexto].filter(Boolean).join('\n\n');
-    const mensagensOpenAi = [
-      { role: 'system', content: system },
-      ...historico.reverse().map((m) => ({
-        role: m.role === 'assistant' ? 'assistant' : 'user',
-        content: m.content,
-      })),
-    ];
+    const dadosViagem = tripDaConversa ? await this.contextoDaViagem(userId, tripDaConversa) : null;
+    const promptAgente = agente.prompts?.trim() || PROMPT_DRAWER;
+    const system = montarSystemPrompt(promptAgente, dadosViagem, historico, locale);
+    const recente = historicoNoTeto(system, historico, content);
+    const mensagensOpenAi = [{ role: 'system', content: system }, ...recente, { role: 'user', content }];
+    this.registarContexto(conversa, dadosViagem, promptAgente, historico.length, recente.length, locale);
 
-    const resposta =
-      (await this.chamarOpenAi(agente.modelName, agente.maxTokens, agente.temperature, mensagensOpenAi)) ??
-      RESPOSTA_FALLBACK[locale] ??
-      RESPOSTA_FALLBACK['pt-BR'];
+    const chamada = await this.chamarOpenAi(agente.modelName, agente.maxTokens, agente.temperature, mensagensOpenAi);
+    // KAN-196: sem resposta falsa. A mensagem do usuário fica gravada para reenviar;
+    // nada de linha assistant nem de maya_usage (a cota não é consumida).
+    if (!chamada) return { erro: 'maya_unavailable', message: desculpaMaya(locale), conversationId: conversa };
+    const resposta = chamada.conteudo;
 
     const assistente = await this.dados.query<{ id: string }[]>(
       `INSERT INTO maya.maya_messages (conversation_id, role, content, model) VALUES ($1, 'assistant', $2, $3) RETURNING id`,
-      [conversa, resposta, agente.modelName],
+      [conversa, resposta, chamada.modelo || agente.modelName],
     );
     await this.dados.query(
       `INSERT INTO maya.maya_usage (user_id, conversation_id, model, input_tokens, output_tokens)
        VALUES ($1, $2, $3, $4, $5)`,
-      [userId, conversa, agente.modelName, content.length, resposta.length],
+      [userId, conversa, chamada.modelo || agente.modelName, chamada.tokensEntrada, chamada.tokensSaida],
     );
     return { conversationId: conversa, messageId: assistente[0].id, answer: resposta, plan: plano };
   }
@@ -247,15 +302,15 @@ export class MayaUseCase {
     return this.listarAgentes();
   }
 
-  async sandbox(id: string, question: string): Promise<{ answer: string } | 'ausente'> {
+  async sandbox(id: string, question: string): Promise<{ answer: string } | MayaIndisponivel | 'ausente'> {
     const agente = await this.porId(id);
     if (!agente) return 'ausente';
-    const resposta =
-      (await this.chamarOpenAi(agente.modelName, agente.maxTokens, agente.temperature, [
-        { role: 'system', content: agente.prompts?.trim() || PROMPT_DRAWER },
-        { role: 'user', content: question || 'Olá' },
-      ])) ?? `${agente.name}: ${RESPOSTA_FALLBACK['pt-BR']}`;
-    return { answer: resposta };
+    const chamada = await this.chamarOpenAi(agente.modelName, agente.maxTokens, agente.temperature, [
+      { role: 'system', content: agente.prompts?.trim() || PROMPT_DRAWER },
+      { role: 'user', content: question || 'Olá' },
+    ]);
+    if (!chamada) return { erro: 'maya_unavailable', message: desculpaMaya('pt-BR'), conversationId: null };
+    return { answer: chamada.conteudo };
   }
 
   private async participaDaViagem(userId: string, tripId: string): Promise<boolean> {
@@ -271,16 +326,35 @@ export class MayaUseCase {
     return linhas.length > 0;
   }
 
-  private async contextoDaViagem(userId: string, tripId: string): Promise<string | null> {
+  /** KAN-197: campos do prompt do PHP a partir do modelo do api-v2 (só leitura). */
+  private async contextoDaViagem(userId: string, tripId: string): Promise<DadosViagemMaya | null> {
     if (!(await this.participaDaViagem(userId, tripId))) return null;
-    const viagens = await this.dados.query<{ title: string; start_date: string | null; end_date: string | null; duration_days: number | null }[]>(
-      `SELECT title, start_date::text AS start_date, end_date::text AS end_date, duration_days
-       FROM travel.trips WHERE id = $1`,
-      [tripId],
+    const viagens = await this.dados.query<{
+      title: string;
+      start_date: string | null;
+      end_date: string | null;
+      duration_days: number | null;
+      adult_count: number | null;
+      child_count: number | null;
+      budget_amount: string | number | null;
+      budget_currency: string | null;
+      pace: string | null;
+      origem: string | null;
+      pais_usuario: string | null;
+    }[]>(
+      `SELECT viagem.title, viagem.start_date::text AS start_date, viagem.end_date::text AS end_date, viagem.duration_days,
+              viagem.adult_count, viagem.child_count, viagem.budget_amount, viagem.budget_currency,
+              (SELECT job.input_data->>'pace' FROM itinerary.itinerary_generation_jobs job
+                WHERE job.trip_id = viagem.id ORDER BY job.created_at DESC LIMIT 1) AS pace,
+              perfil.home_city_label AS origem, perfil.country_id::text AS pais_usuario
+       FROM travel.trips viagem
+       LEFT JOIN identity.user_profiles perfil ON perfil.user_id = $2
+       WHERE viagem.id = $1`,
+      [tripId, userId],
     );
     if (!viagens[0]) return null;
-    const destinos = await this.dados.query<{ nome: string }[]>(
-      `SELECT COALESCE(cidade.name, destino.custom_name, 'Destino') AS nome
+    const destinos = await this.dados.query<{ nome: string; pais: string | null }[]>(
+      `SELECT COALESCE(cidade.name, destino.custom_name, 'Destino') AS nome, cidade.country_id::text AS pais
        FROM travel.trip_destinations destino
        LEFT JOIN geography.cities cidade ON cidade.id = destino.city_id
        WHERE destino.trip_id = $1
@@ -300,20 +374,139 @@ export class MayaUseCase {
       [tripId],
     );
     const viagem = viagens[0];
-    const datas =
-      viagem.start_date && viagem.end_date
-        ? `${viagem.start_date} → ${viagem.end_date}`
-        : viagem.duration_days
-          ? `${viagem.duration_days} dia(s) flexíveis`
-          : 'datas a definir';
-    const linhas = [
-      'Contexto da viagem do usuário (somente leitura; não altere dados):',
-      `- Título: ${viagem.title}`,
-      `- Datas: ${datas}`,
-      destinos.length > 0 ? `- Destinos: ${destinos.map((d) => d.nome).join(', ')}` : null,
-      paradas.length > 0 ? `- Paradas do roteiro: ${paradas.map((p) => p.titulo).join('; ')}` : '- Roteiro ainda sem paradas.',
-    ];
-    return linhas.filter(Boolean).join('\n');
+    const orcamento = viagem.budget_amount === null || viagem.budget_amount === undefined ? null : Number(viagem.budget_amount);
+    return {
+      titulo: viagem.title,
+      destinos: destinos.map((d) => d.nome),
+      origem: viagem.origem,
+      inicio: viagem.start_date,
+      fim: viagem.end_date,
+      duracaoDias: viagem.duration_days,
+      adultos: viagem.adult_count,
+      criancas: viagem.child_count,
+      orcamento: Number.isFinite(orcamento) ? orcamento : null,
+      moeda: viagem.budget_currency,
+      estilo: viagem.pace ? `ritmo ${normalizarRitmo(viagem.pace)}` : null,
+      transporte: null,
+      objetivo: null,
+      tipo: tipoDaViagem(viagem.pais_usuario, destinos.map((d) => d.pais)),
+      paradas: paradas.map((p) => p.titulo),
+    };
+  }
+
+  /** Log do contexto sem dados pessoais: só quais campos foram preenchidos e tamanhos (KAN-197 AC-O1). */
+  private registarContexto(
+    conversa: string,
+    dados: DadosViagemMaya | null,
+    prompt: string,
+    historico: number,
+    enviados: number,
+    locale: string,
+  ): void {
+    const campos = dados
+      ? Object.fromEntries(
+          Object.entries(dados).map(([k, v]) => [k, Array.isArray(v) ? v.length : v === null || v === '' ? 'vazio' : 'ok']),
+        )
+      : null;
+    this.log.log(
+      JSON.stringify({
+        evento: 'maya_contexto',
+        conversa,
+        locale,
+        promptComPlaceholders: temPlaceholders(prompt),
+        campos,
+        historico,
+        historicoEnviado: enviados,
+      }),
+    );
+  }
+
+  private async conversaIdDaViagem(userId: string, tripId: string): Promise<string | null> {
+    const linhas = await this.dados.query<{ id: string }[]>(
+      `SELECT id FROM maya.maya_conversations WHERE user_id = $1 AND trip_id = $2 ORDER BY updated_at DESC, id DESC LIMIT 1`,
+      [userId, tripId],
+    );
+    return linhas[0]?.id ?? null;
+  }
+
+  /**
+   * KAN-197: conversa da viagem (paridade com GET /trip-chat/{id}/history).
+   * Sem mensagens devolve as boas-vindas traduzidas (não gravadas).
+   */
+  async conversaDaViagem(
+    userId: string,
+    tripId: string,
+  ): Promise<
+    | {
+        conversationId: string | null;
+        tripId: string;
+        plan: 'free' | 'pro';
+        welcome: boolean;
+        messages: { id: string | null; role: string; content: string; createdAt: string | null }[];
+      }
+    | 'viagem'
+  > {
+    if (!(await this.participaDaViagem(userId, tripId))) return 'viagem';
+    const conversa = await this.conversaIdDaViagem(userId, tripId);
+    const plano = await this.planoDe(userId);
+    const mensagens = conversa
+      ? await this.dados.query<{ id: string; role: string; content: string; created_at: Date }[]>(
+          `SELECT id, role, content, created_at FROM maya.maya_messages WHERE conversation_id = $1 ORDER BY created_at, id`,
+          [conversa],
+        )
+      : [];
+    if (mensagens.length === 0) {
+      const locale = await this.localeDe(userId);
+      const nome = await this.nomeDe(userId);
+      return {
+        conversationId: conversa,
+        tripId,
+        plan: plano,
+        welcome: true,
+        messages: [{ id: null, role: 'assistant', content: boasVindas(locale, nome), createdAt: null }],
+      };
+    }
+    return {
+      conversationId: conversa,
+      tripId,
+      plan: plano,
+      welcome: false,
+      messages: mensagens.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        createdAt: new Date(m.created_at).toISOString(),
+      })),
+    };
+  }
+
+  /** KAN-197: limpa o histórico da conversa da viagem (paridade com DELETE /trip-chat/{id}/clear). */
+  async limparDaViagem(userId: string, tripId: string): Promise<{ tripId: string; cleared: number } | 'viagem'> {
+    if (!(await this.participaDaViagem(userId, tripId))) return 'viagem';
+    const conversas = await this.dados.query<{ id: string }[]>(
+      `SELECT id FROM maya.maya_conversations WHERE user_id = $1 AND trip_id = $2`,
+      [userId, tripId],
+    );
+    const ids = conversas.map((c) => c.id);
+    if (ids.length === 0) return { tripId, cleared: 0 };
+    await this.dados.query(`DELETE FROM maya.maya_feedback WHERE conversation_id = ANY($1::uuid[])`, [ids]);
+    const apagadas = await this.dados.query(
+      `DELETE FROM maya.maya_messages WHERE conversation_id = ANY($1::uuid[]) RETURNING id`,
+      [ids],
+    );
+    await this.dados.query(
+      `UPDATE maya.maya_conversations SET updated_at = clock_timestamp() WHERE id = ANY($1::uuid[])`,
+      [ids],
+    );
+    return { tripId, cleared: linhasRetornadas(apagadas).length };
+  }
+
+  private async nomeDe(userId: string): Promise<string | null> {
+    const linhas = await this.dados.query<{ display_name: string | null }[]>(
+      `SELECT display_name FROM identity.user_profiles WHERE user_id = $1`,
+      [userId],
+    );
+    return linhas[0]?.display_name ?? null;
   }
 
   private async agenteAtivo(): Promise<{
@@ -322,16 +515,13 @@ export class MayaUseCase {
     maxTokens: number;
     temperature: number;
   } | null> {
-    const linhas = await this.dados.query<{ model_name: string; configuration: Record<string, unknown> }[]>(
-      `SELECT model_name, configuration FROM maya.maya_model_configs WHERE is_active ORDER BY (configuration->>'sortOrder')::int NULLS LAST, created_at LIMIT 1`,
-    );
-    if (!linhas[0]) return null;
-    const config = linhas[0].configuration ?? {};
+    const agente = await this.openai.buscarAgente('trip_advisor');
+    if (!agente) return null;
     return {
-      modelName: linhas[0].model_name,
-      prompts: String(config.prompts ?? PROMPT_DRAWER),
-      maxTokens: Number(config.maxTokens ?? 1000),
-      temperature: Number(config.temperature ?? 0.2),
+      modelName: agente.modelName,
+      prompts: agente.prompts?.trim() ? agente.prompts : PROMPT_DRAWER,
+      maxTokens: Number.isFinite(agente.maxTokens) ? agente.maxTokens : 1000,
+      temperature: Number.isFinite(agente.temperature) ? agente.temperature : 0.2,
     };
   }
 
@@ -340,31 +530,43 @@ export class MayaUseCase {
     maxTokens: number,
     temperature: number,
     messages: { role: string; content: string }[],
-  ): Promise<string | null> {
-    const key = (process.env.OPENAI_API_KEY ?? '').trim();
-    if (!key) return null;
+  ): Promise<{ conteudo: string; modelo: string; tokensEntrada: number; tokensSaida: number } | null> {
+    const agente: AgenteOpenAi = {
+      modelName: model || 'gpt-4o-mini',
+      prompts: '',
+      maxTokens: Math.min(Math.max(maxTokens || 800, 64), 4000),
+      temperature: Number.isFinite(temperature) ? temperature : 0.2,
+      timeoutMs: TIMEOUT_MAYA_MS,
+      responseFormat: 'text',
+      conversationType: 'trip_advisor',
+    };
+    const inicio = Date.now();
     try {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${key}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: model || 'gpt-4o-mini',
-          messages,
-          max_tokens: Math.min(Math.max(maxTokens || 800, 64), 4000),
-          temperature: Number.isFinite(temperature) ? temperature : 0.2,
-        }),
-        signal: AbortSignal.timeout(60_000),
+      const resposta = await this.openai.completar({
+        tipoAgente: 'trip_advisor',
+        agente,
+        mensagens: messages.map((m) => ({
+          role: m.role === 'assistant' ? 'assistant' : m.role === 'system' ? 'system' : 'user',
+          content: m.content,
+        })) as MensagemOpenAi[],
       });
-      if (!res.ok) return null;
-      const json = (await res.json()) as {
-        choices?: { message?: { content?: string } }[];
+      return {
+        conteudo: resposta.conteudo,
+        modelo: resposta.modelo,
+        tokensEntrada: resposta.tokensEntrada,
+        tokensSaida: resposta.tokensSaida,
       };
-      const texto = json.choices?.[0]?.message?.content?.trim();
-      return texto || null;
-    } catch {
+    } catch (erro) {
+      // Log estruturado sem o texto do usuário nem a chave (KAN-196).
+      this.log.warn(
+        JSON.stringify({
+          evento: 'maya_openai_falha',
+          modelo: agente.modelName,
+          motivo: (erro as { code?: string })?.code ?? (erro instanceof Error ? erro.name : 'desconhecido'),
+          status: erro instanceof ErroOpenAiError ? (erro.status ?? null) : null,
+          latenciaMs: Date.now() - inicio,
+        }),
+      );
       return null;
     }
   }
@@ -442,4 +644,13 @@ function agenteDe(linha: { id: string; provider: string; model_name: string; is_
 
 function linhasRetornadas<T>(resultado: T[] | [T[], number]): T[] {
   return Array.isArray(resultado[0]) ? resultado[0] : (resultado as T[]);
+}
+
+/** Nacional se todos os destinos com país conhecido estão no país do usuário; internacional se algum difere. */
+export function tipoDaViagem(paisUsuario: string | null, paisesDestino: (string | null)[]): 'nacional' | 'internacional' | null {
+  if (!paisUsuario) return null;
+  const conhecidos = paisesDestino.filter((p): p is string => !!p);
+  if (conhecidos.some((p) => p !== paisUsuario)) return 'internacional';
+  if (conhecidos.length > 0 && conhecidos.length === paisesDestino.length) return 'nacional';
+  return null;
 }
