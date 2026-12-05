@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { currentLocale } from '../../../../common/i18n/locale-context';
 import { escolherJanelaEmAlta, viewDentroDe24h } from '../../domain/em-alta';
+import { resumoLugarNoFeed } from '../../domain/lugar-no-feed';
 import {
   AbaDoFeed,
   AvaliacaoNova,
@@ -675,13 +676,32 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
     const ids = linhas.map((linha) => linha.id);
     const idioma = currentLocale();
     const lugares = await this.dados.query<
-      { post_id: string; id: string; name: string; city_id: string | null; city_name: string | null }[]
+      {
+        post_id: string;
+        id: string;
+        name: string;
+        city_id: string | null;
+        city_name: string | null;
+        average_rating: string | null;
+        total_reviews: string | null;
+        category_slugs: string[] | null;
+      }[]
     >(
       `SELECT marca.post_id, lugar.id, lugar.name,
               c.id AS city_id,
-              COALESCE(tc.translated_name, c.name) AS city_name
+              COALESCE(tc.translated_name, c.name) AS city_name,
+              rs.average_rating::text AS average_rating,
+              rs.total_reviews::text AS total_reviews,
+              ARRAY(
+                SELECT cat.slug
+                FROM catalog.place_category_relations r
+                JOIN catalog.place_categories cat ON cat.id = r.category_id
+                WHERE r.place_id = lugar.id
+                ORDER BY cat.slug
+              ) AS category_slugs
        FROM community.post_places marca
        JOIN catalog.places lugar ON lugar.id = marca.place_id
+       LEFT JOIN catalog.place_ratings_summary rs ON rs.place_id = lugar.id
        LEFT JOIN geography.cities c ON c.id = lugar.city_id
        LEFT JOIN geography.geographic_translations tc
          ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $2
@@ -720,6 +740,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
           name: lugar.name,
           cityId: lugar.city_id,
           cityName: lugar.city_name,
+          ...resumoLugarNoFeed(lugar, idioma),
         })),
       mentions: mencoes.filter((mencao) => mencao.post_id === linha.id).map((mencao) => ({ userId: mencao.user_id, username: mencao.username })),
       cover: capas.filter((capa) => capa.post_id === linha.id).map((capa) => ({ id: capa.id, width: capa.width, height: capa.height }))[0] ?? null,
