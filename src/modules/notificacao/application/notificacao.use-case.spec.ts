@@ -140,6 +140,14 @@ describe('NotificacaoUseCase', () => {
       expect(JSON.parse(parametros[4] as string)).toEqual({ inviteId: 'i1', tripId: 't1', tripTitle: 'Rio', participantCount: '2' });
     });
 
+    it('KAN-174 retrabalho: a consulta de participantes exige joined_at (exclui convite pendente)', async () => {
+      rotasConvite([{ start_date: '2027-05-03', end_date: '2027-05-07', participants: '3' }]);
+      await uc.publicarConviteViagem(convite);
+      expect(banco.executadas('FROM travel.trips')[0].sql).toMatch(/joined_at IS NOT NULL/i);
+      const parametros = banco.executadas('INSERT INTO notification.notifications')[0].parametros;
+      expect(JSON.parse(parametros[4] as string).participantCount).toBe('3');
+    });
+
     it('KAN-174: sem tripId não consulta a viagem', async () => {
       rotasConvite([]);
       await uc.publicarConviteViagem({ ...convite, tripId: '' });
