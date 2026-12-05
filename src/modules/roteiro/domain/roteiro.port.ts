@@ -8,7 +8,13 @@ export interface ParadaLida {
   startTime: string | null;
   durationMinutes: number | null;
   done: boolean;
-  enrichmentStatus?: 'skeleton' | 'ready';
+  enrichmentStatus?: 'skeleton' | 'ready' | 'not_found';
+  city?: string | null;
+  style?: string | null;
+  description?: string | null;
+  transition?: boolean;
+  fromCity?: string | null;
+  toCity?: string | null;
 }
 
 export interface DeslocamentoLido {
@@ -25,6 +31,7 @@ export interface DiaLido {
   date: string | null;
   title: string | null;
   destinationId: string | null;
+  generationError?: string | null;
   stops: ParadaLida[];
   transfers: DeslocamentoLido[];
 }
@@ -32,6 +39,11 @@ export interface DiaLido {
 export interface RoteiroLido {
   id: string | null;
   days: DiaLido[];
+  /**
+   * KAN-194 (QA 10538): o último job falhou e o roteiro não tem paradas → o app mostra o erro e «Tentar de novo».
+   * (Na stage o mesmo campo também expõe o job em curso, `status: 'running'`, que é da KAN-170 e não vai neste grupo.)
+   */
+  generation?: { jobId: string; status: 'failed'; code: string; message: string } | null;
 }
 
 export interface DiaNovo {
@@ -56,7 +68,7 @@ export interface DeslocamentoNovo {
   durationSeconds?: number;
 }
 
-export type FalhaRoteiro = 'ausente' | 'semEdicao' | 'dia' | 'parada' | 'destino' | 'longa' | 'roteiro';
+export type FalhaRoteiro = 'ausente' | 'semEdicao' | 'dia' | 'parada' | 'destino' | 'longa' | 'roteiro' | 'agenteAusente';
 
 export interface PedidoDeGeracao {
   interests?: string[];
@@ -68,6 +80,11 @@ export interface GeracaoLida {
   /** `running` = app deve abrir SSE; `completed` = já preenchido (fallback sync). */
   status: 'running' | 'completed';
   itineraryId: string;
+  /**
+   * Interno (não vai na resposta HTTP): o job já existia (job activo ou Idempotency-Key).
+   * O worker não volta a rodar — senão cada dia era gravado em dobro (KAN-153 retrabalho).
+   */
+  reaproveitado?: boolean;
 }
 
 export interface RoteiroRepositorio {

@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { config } from 'dotenv';
 import { DataSource } from 'typeorm';
+import { arquivosDeMigration } from './config/arquivos-de-migration';
 
 config();
 
@@ -17,6 +18,7 @@ export const dataSource = new DataSource({
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,
   entities: ['src/modules/**/infrastructure/persistence/entities/*.entity.ts'],
-  migrations: ['src/modules/**/infrastructure/persistence/migrations/*.ts'],
+  // KAN-190: lista sem *.spec.ts / *.test.ts (o glob do TypeORM não aceita negação).
+  migrations: arquivosDeMigration(),
   synchronize: false,
 });

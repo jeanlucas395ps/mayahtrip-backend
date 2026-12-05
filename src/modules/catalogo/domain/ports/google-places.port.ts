@@ -44,6 +44,8 @@ export interface GooglePlacesCliente {
     idioma: string;
     page: number;
     pageSize: number;
+    /** Sobrepõe o raio padrão (ex.: fallback 200 m no roteiro). */
+    radiusM?: number;
   }): Promise<{ items: ResultadoGooglePlace[]; total: number; temMais: boolean }>;
 
   /**

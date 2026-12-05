@@ -126,5 +126,9 @@ describe('MayaAdminController (HTTP)', () => {
     expect((await http().post('/v1/admin/maya/models/a1/sandbox').send({ question: 'a'.repeat(2001) })).status).toBe(400);
     maya.sandbox.mockResolvedValueOnce('ausente');
     expect((await http().post('/v1/admin/maya/models/x/sandbox').send({ question: 'oi' })).status).toBe(404);
+    maya.sandbox.mockResolvedValueOnce({ erro: 'maya_unavailable', message: 'Desculpe…', conversationId: null });
+    const indisponivel = await http().post('/v1/admin/maya/models/a1/sandbox').send({ question: 'oi' });
+    expect(indisponivel.status).toBe(503);
+    expect(indisponivel.body).toMatchObject({ code: 'maya_unavailable', message: 'Desculpe…' });
   });
 });
