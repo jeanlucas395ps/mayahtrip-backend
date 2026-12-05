@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { normalizarChaveLugar } from './distribuicao-roteiro';
 
-/** v2 (KAN-192 retrabalho): novas consultas/relevância — ignora o cache negativo da v1. */
-export const PREFIXO_CACHE_LUGAR = 'roteiro:place:v2:';
+/** v3 (KAN-192 retrabalho 10456): relevância do nome + proximidade da cidade — descarta os casamentos errados da v2. */
+export const PREFIXO_CACHE_LUGAR = 'roteiro:place:v3:';
+/** Distância máxima entre o lugar e o centro da cidade do dia (cobre bate-voltas como Sintra; exclui Belém do Pará). */
+export const DISTANCIA_CIDADE_MAX_M = 50_000;
 /** Máximo de textSearch por parada (nome do lugar, núcleo + cidade, título). */
 export const MAX_BUSCAS_TEXTO = 3;
 export const TTL_CACHE_NEGATIVO_SEGUNDOS = 24 * 60 * 60;
@@ -61,28 +63,64 @@ export function similaridadePercentual(a: string, b: string): number {
 }
 
 /**
- * Regra PHP findAndSetPlaceId: contém um ao outro, ou
- * similar_text(place, atividade) > 0,4 * strlen(atividade).
+ * KAN-192 (retrabalho 10456): o lugar só casa se o NOME for relevante — pelo menos um token
+ * distintivo em comum e a maior parte dos tokens distintivos da parada presentes no lugar
+ * (2/3; com 1 ou 2 tokens, todos). Sem similaridade solta de caracteres («Café Progresso» ≠ «Casa Guedes
+ * Oliveiras»; «Palácio da Bolsa» ≠ «Restaurante O Comercial - Palácio…»). Na dúvida, não casa.
  */
 export function lugarERelevante(nomeAtividade: string, nomeLugar: string, cidade?: string | null): boolean {
-  if (relevantePorTexto(nomeAtividade, nomeLugar)) return true;
-  // KAN-192 (retrabalho AC-O5): «Jantar no Restaurante Ramiro» → núcleo «Restaurante Ramiro».
+  if (relevantePorTexto(nomeAtividade, nomeLugar, cidade)) return true;
+  // «Jantar no Restaurante Ramiro» → núcleo «Restaurante Ramiro».
   const nucleo = nucleoDoLugar(nomeAtividade);
-  if (nucleo && nucleo !== nomeAtividade.trim() && relevantePorTexto(nucleo, nomeLugar)) return true;
-  // Tokens distintivos (sem genéricos nem a cidade): «Ramiro» casa «Cervejaria Ramiro».
-  const alvo = tokensDistintivos(nucleo || nomeAtividade, cidade);
-  if (alvo.length === 0) return false;
-  const doLugar = new Set(tokensDistintivos(nomeLugar, null));
-  const comuns = alvo.filter((tk) => doLugar.has(tk)).length;
-  return comuns >= 1 && comuns * 2 >= alvo.length;
+  if (nucleo && nucleo !== nomeAtividade.trim() && relevantePorTexto(nucleo, nomeLugar, cidade)) return true;
+  return false;
 }
 
-function relevantePorTexto(nomeAtividade: string, nomeLugar: string): boolean {
+function relevantePorTexto(nomeAtividade: string, nomeLugar: string, cidade?: string | null): boolean {
   const atividade = normalizarChaveLugar(nomeAtividade);
   const lugar = normalizarChaveLugar(nomeLugar);
   if (!atividade || !lugar) return false;
-  if (lugar.includes(atividade) || atividade.includes(lugar)) return true;
-  return similarText(lugar, atividade) > atividade.length * 0.4;
+  // «Restaurante O Comercial - Palácio da Bolsa»: o nome do estabelecimento vem antes do « - ».
+  // Se a parte do estabelecimento não é a parada, o lugar é outro (um negócio dentro do local).
+  const principal = nomeLugar.split(/\s[-–|]\s/)[0] ?? nomeLugar;
+  const alvo = tokensDistintivos(nomeAtividade, cidade);
+  const doLugar = tokensDistintivos(principal, null);
+  if (alvo.length === 0 || doLugar.length === 0) return false;
+  // Negócio sem relação com turismo («Clínica Palácio de Cristal», «Aeroporto de Belém») que a parada não pede.
+  const tokensAtividade = new Set(normalizarChaveLugar(nomeAtividade).split(/[^a-z0-9]+/).filter(Boolean));
+  if (normalizarChaveLugar(principal).split(/[^a-z0-9]+/).some((tk) => NAO_TURISTICOS.has(tk) && !tokensAtividade.has(tk))) {
+    return false;
+  }
+  // Tokens do estabelecimento que a parada não tem: lugar diferente («Café Ribeira» ≠ «Ribeira»).
+  const extrasDoLugar = doLugar.filter((tk) => !alvo.some((a) => tokensEquivalentes(a, tk)));
+  if (principal !== nomeLugar && extrasDoLugar.length > 0) return false;
+  const comuns = alvo.filter((tk) => doLugar.some((outro) => tokensEquivalentes(tk, outro))).length;
+  if (comuns === 0) return false;
+  return comuns * 3 >= alvo.length * 2;
+}
+
+/** Iguais, ou variação mínima de palavras longas (plural/acentuação): «jeronimos» ≈ «jeronimo». */
+function tokensEquivalentes(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a.length < 5 || b.length < 5) return false;
+  const [curto, longo] = a.length <= b.length ? [a, b] : [b, a];
+  return longo.startsWith(curto) && longo.length - curto.length <= 2;
+}
+
+/** O lugar está na cidade do dia (ou no raio de busca da parada): longe demais não casa. */
+export function lugarPertoDaCidade(
+  referencia: { lat: number | null; lng: number | null } | null,
+  lugar: { lat: number | null; lng: number | null },
+  maxM = DISTANCIA_CIDADE_MAX_M,
+): boolean {
+  if (!referencia || referencia.lat == null || referencia.lng == null) return true; // sem referência não há como medir
+  if (lugar.lat == null || lugar.lng == null) return false; // na dúvida, não vincula
+  return distanciaMetros(referencia.lat, referencia.lng, lugar.lat, lugar.lng) <= maxM;
+}
+
+/** «Transição para X» não é um lugar (nunca vai ao Google nem ao catálogo). */
+export function tituloDeTransicao(titulo: string | null | undefined): boolean {
+  return /^transi[cç][aã]o\s+(para|de|entre)\b/i.test((titulo ?? '').trim());
 }
 
 /** Verbos/refeições que a IA põe antes do nome do lugar (pt, en, es). */
@@ -113,6 +151,13 @@ export function nucleoDoLugar(titulo: string): string {
   }
   return atual;
 }
+
+/** Negócios/serviços que nunca são a parada de um roteiro turístico, a menos que o nome da parada os cite. */
+const NAO_TURISTICOS = new Set([
+  'clinica', 'hospital', 'farmacia', 'dentista', 'banco', 'seguros', 'advogados', 'escola', 'colegio', 'aeroporto',
+  'airport', 'estacionamento', 'ginasio', 'supermercado', 'lavandaria', 'oficina', 'veterinario', 'condominio',
+  'imobiliaria', 'escritorio', 'consultorio', 'cartorio', 'transitos', 'transito', 'policia',
+]);
 
 const GENERICOS = new Set([
   'restaurante', 'restaurant', 'cafe', 'cafeteria', 'bar', 'tasca', 'taberna', 'cervejaria', 'pastelaria', 'padaria',

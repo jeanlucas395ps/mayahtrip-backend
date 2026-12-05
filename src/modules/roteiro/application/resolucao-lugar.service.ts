@@ -8,6 +8,7 @@ import { CATALOGO, CatalogoRepositorio, PayloadUpsertOsm } from '../../catalogo/
 import { GOOGLE_PLACES, GooglePlacesCliente, ResultadoGooglePlace } from '../../catalogo/domain/ports/google-places.port';
 import { CACHE_ROTEIRO_LUGAR, CacheRoteiroLugar } from '../domain/cache-roteiro-lugar.port';
 import { normalizarChaveLugar } from '../domain/distribuicao-roteiro';
+import { mesmaCidade } from '../domain/normalizacao-dia';
 import {
   CONCORRENCIA_RESOLUCAO,
   DISTANCIA_BD_MAX_M,
@@ -20,6 +21,8 @@ import {
   distanciaMetros,
   ehCacheNegativo,
   lugarERelevante,
+  lugarPertoDaCidade,
+  tituloDeTransicao,
   mapearComLimite,
   parseCacheLugar,
   resultadoSoLocalidade,
@@ -48,8 +51,10 @@ type ParadaAlvo = {
 };
 
 /** Mesmo critério de eParadaTransicao (geracao-dia.ts), em SQL. */
-const SQL_E_TRANSICAO = `(COALESCE(btrim(s.from_city), '') <> '' AND COALESCE(btrim(s.to_city), '') <> ''
-            AND (lower(COALESCE(s.style, '')) = 'transporte' OR lower(btrim(s.from_city)) <> lower(btrim(s.to_city))))`;
+// KAN-192 (retrabalho 10456): também «Transição para…» com from = to ou sem origem/destino.
+const SQL_E_TRANSICAO = `((COALESCE(btrim(s.from_city), '') <> '' AND COALESCE(btrim(s.to_city), '') <> ''
+            AND (lower(COALESCE(s.style, '')) = 'transporte' OR lower(btrim(s.from_city)) <> lower(btrim(s.to_city))))
+            OR COALESCE(s.title, '') ~* '^[[:space:]]*transi[cç][aã]o[[:space:]]+(para|de|entre)([^[:alnum:]]|$)')`;
 
 type CidadeRef = { id: string; name: string; lat: number | null; lng: number | null };
 
@@ -153,6 +158,15 @@ export class ResolucaoLugarService {
   async resolverParada(parada: ParadaAlvo, destinos: CidadeRef[] = []): Promise<ResultadoResolucao> {
     const nome = (parada.location_name || parada.title || '').trim();
     if (!nome) return this.marcarNaoEncontrada(parada, 0, 'sem nome');
+    // KAN-192 (retrabalho 10456): transição não é lugar — nunca consulta Redis, catálogo nem Google.
+    if (tituloDeTransicao(parada.title)) {
+      this.loggar(parada.id, 'not_found', 0, false);
+      await this.dados.query(
+        `UPDATE itinerary.itinerary_stops SET place_id = NULL, enrichment_status = 'ready' WHERE id = $1`,
+        [parada.id],
+      );
+      return { stopId: parada.id, placeId: null, fonte: 'not_found', buscasGoogle: 0 };
+    }
 
     const lat = numero(parada.location_lat);
     const lng = numero(parada.location_lng);
@@ -165,6 +179,11 @@ export class ResolucaoLugarService {
       idioma: this.idioma,
     });
 
+    // Centro da cidade do dia (ou, sem ela, as coordenadas da própria parada): referência de proximidade.
+    const referencia = cidade && cidade.lat != null && cidade.lng != null ? { lat: cidade.lat, lng: cidade.lng } : lat != null && lng != null ? { lat, lng } : null;
+    const nomeCidade = cidade?.name ?? parada.city;
+    const alvosNome = [nome, parada.title ?? ''].filter((s) => s.trim());
+
     const doCache = parseCacheLugar(await this.lerCache(chave));
     if (doCache) {
       if (ehCacheNegativo(doCache)) {
@@ -172,12 +191,16 @@ export class ResolucaoLugarService {
         await this.atualizarParada(parada.id, null, 'not_found');
         return { stopId: parada.id, placeId: null, fonte: 'not_found', buscasGoogle: 0 };
       }
-      this.loggar(parada.id, 'redis', 0, true);
-      await this.atualizarParada(parada.id, doCache.placeId, 'ready');
-      return { stopId: parada.id, placeId: doCache.placeId, fonte: 'redis', buscasGoogle: 0 };
+      // A mesma exigência do Google vale para o hit do Redis: nome relevante e na cidade do dia.
+      if (await this.lugarConfere(doCache.placeId, alvosNome, nomeCidade, referencia)) {
+        this.loggar(parada.id, 'redis', 0, true);
+        await this.atualizarParada(parada.id, doCache.placeId, 'ready');
+        return { stopId: parada.id, placeId: doCache.placeId, fonte: 'redis', buscasGoogle: 0 };
+      }
+      this.log.warn(`Cache de lugar ${parada.id}: place ${doCache.placeId} não confere com «${nome}»; ignorado.`);
     }
 
-    const doBd = await this.buscarNoCatalogo(nome, cidade?.id ?? null, lat, lng);
+    const doBd = await this.buscarNoCatalogo(nome, cidade?.id ?? null, lat, lng, referencia, nomeCidade);
     if (doBd) {
       await this.gravarCache(chave, { placeId: doBd.placeId, googlePlaceId: doBd.googlePlaceId }, this.ttlPositivoSegundos);
       this.loggar(parada.id, 'catalog', 0, false);
@@ -190,8 +213,8 @@ export class ResolucaoLugarService {
       title: parada.title,
       cidade: cidade?.name ?? parada.city,
     });
-    const alvos = [nome, parada.title ?? ''].filter((s) => s.trim());
-    const google = await this.buscarNoGoogle(consultas, alvos, lat, lng, cidade, parada.city);
+    const alvos = alvosNome;
+    const google = await this.buscarNoGoogle(consultas, alvos, lat, lng, cidade, parada.city, referencia);
     if (google.lugar && this.catalogo) {
       try {
         const placeId = await this.persistirDoGoogle(google.lugar, cidade?.id ?? null);
@@ -210,16 +233,44 @@ export class ResolucaoLugarService {
     return { stopId: parada.id, placeId: null, fonte: 'not_found', buscasGoogle: google.buscas };
   }
 
+  /** O place gravado (cache) ainda é um bom casamento para esta parada? Lugar inexistente → não. */
+  private async lugarConfere(
+    placeId: string,
+    alvos: string[],
+    nomeCidade: string | null,
+    referencia: { lat: number | null; lng: number | null } | null,
+  ): Promise<boolean> {
+    try {
+      const linhas = await this.dados.query<{ name: string; latitude: string | number | null; longitude: string | number | null }[]>(
+        `SELECT name, latitude, longitude FROM catalog.places WHERE id = $1`,
+        [placeId],
+      );
+      const lugar = linhas?.[0];
+      if (!lugar) return false;
+      return (
+        alvos.some((alvo) => lugarERelevante(alvo, lugar.name, nomeCidade)) &&
+        lugarPertoDaCidade(referencia, { lat: numero(lugar.latitude), lng: numero(lugar.longitude) })
+      );
+    } catch {
+      return false;
+    }
+  }
+
   private async buscarNoCatalogo(
     nome: string,
     cityId: string | null,
     lat: number | null,
     lng: number | null,
+    referencia: { lat: number | null; lng: number | null } | null = null,
+    nomeCidade: string | null = null,
   ): Promise<{ placeId: string; googlePlaceId: string | null } | null> {
     const chaveNome = normalizarChaveLugar(nome);
     if (!chaveNome) return null;
     const linhas = await this.listarCandidatosCatalogo(nome, cityId);
-    const equivalentes = linhas.filter((l) => normalizarChaveLugar(l.name) === chaveNome);
+    const equivalentes = linhas
+      .filter((l) => normalizarChaveLugar(l.name) === chaveNome)
+      .filter((l) => lugarERelevante(nome, l.name, nomeCidade))
+      .filter((l) => lugarPertoDaCidade(referencia, { lat: numero(l.latitude), lng: numero(l.longitude) }));
     const comDistancia = equivalentes.filter((l) => {
       if (lat == null || lng == null) return true;
       const plat = numero(l.latitude);
@@ -278,6 +329,7 @@ export class ResolucaoLugarService {
     lng: number | null,
     cidade: CidadeRef | null,
     cidadeDaParada: string | null,
+    referencia: { lat: number | null; lng: number | null } | null = null,
   ): Promise<{ lugar: ResultadoGooglePlace | null; buscas: number }> {
     if (!this.google || consultas.length === 0) return { lugar: null, buscas: 0 };
     const biasLat = lat ?? cidade?.lat ?? null;
@@ -287,7 +339,9 @@ export class ResolucaoLugarService {
     const escolher = (items: ResultadoGooglePlace[]): ResultadoGooglePlace | null => {
       const relevantes = items
         .filter((item) => !resultadoSoLocalidade(item.types))
-        .filter((item) => alvos.some((alvo) => lugarERelevante(alvo, item.name, nomeCidade)));
+        .filter((item) => alvos.some((alvo) => lugarERelevante(alvo, item.name, nomeCidade)))
+        // KAN-192 (retrabalho 10456): na cidade do dia (exclui «Aeroporto de Belém» do Pará).
+        .filter((item) => lugarPertoDaCidade(referencia, { lat: item.lat ?? null, lng: item.lng ?? null }));
       return relevantes.find((item) => item.photoReference) ?? relevantes[0] ?? null;
     };
 
@@ -368,7 +422,7 @@ export class ResolucaoLugarService {
 
   private async resolverCidade(nome: string | null, destinos: CidadeRef[] = []): Promise<CidadeRef | null> {
     const chave = normalizarChaveLugar(nome ?? '');
-    const doDestino = chave ? destinos.find((d) => normalizarChaveLugar(d.name) === chave) : undefined;
+    const doDestino = chave ? destinos.find((d) => normalizarChaveLugar(d.name) === chave || mesmaCidade(d.name, nome)) : undefined;
     if (doDestino) return doDestino;
     // KAN-192 (retrabalho): o modelo pode devolver a cidade noutro idioma («Lisbon»);
     // sem casar, usa o destino da viagem para o viés da busca em vez de desistir do Google.
