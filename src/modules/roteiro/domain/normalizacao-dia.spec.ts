@@ -4,6 +4,8 @@ import {
   ajustarHorarios,
   cidadeFinalDoDia,
   cidadeNoHorario,
+  ehCidadeDoDestino,
+  limitarParadas,
   mesmaCidade,
   normalizarDia,
 } from './normalizacao-dia';
@@ -191,5 +193,92 @@ describe('cidadeNoHorario / cidadeFinalDoDia', () => {
   it('a cidade final é a da última parada ou o destino da última transição', () => {
     expect(cidadeFinalDoDia(dia, null)).toBe('Porto');
     expect(cidadeFinalDoDia([], 'Lisboa')).toBe('Lisboa');
+  });
+});
+
+describe('KAN-153 (retrabalho 10455): teto por ritmo e transição só com troca de cidade', () => {
+  const visitas = (n: number, city = 'Lisboa') =>
+    Array.from({ length: n }, (_, i) => parada(`Lugar ${i + 1}`, city, `${String(8 + i).padStart(2, '0')}:00`));
+
+  it('QA Tranquilo: dia com 9 paradas (4 «Transição para…» internas + 5 visitas) fica com no máximo 3', () => {
+    const internas = ['Bairro Alto', 'Parque das Nações', 'Aeroporto', 'Belém'].map((l, i) =>
+      transicao('Lisboa', 'Lisboa', `${String(8 + i * 2).padStart(2, '0')}:30`, 30),
+    );
+    internas.forEach((t, i) => (t.title = `Transição para ${['o Bairro Alto', 'o Parque das Nações', 'o Aeroporto', 'Belém'][i]}`));
+    const r = normalizarDia([...visitas(5), ...internas], {
+      cidadeInicial: 'Lisboa',
+      cidadeDoDia: 'Lisboa',
+      destinos: ['Lisboa'],
+      teto: 3,
+    });
+    expect(r.atividades.filter((a) => a.transition)).toHaveLength(0);
+    expect(r.atividades).toHaveLength(3);
+    expect(r.removidas).toHaveLength(4 + 2);
+  });
+
+  it('QA Equilibrado: nenhum dia passa de 6 paradas', () => {
+    const r = normalizarDia(visitas(7), { cidadeInicial: null, cidadeDoDia: 'Lisboa', destinos: ['Lisboa'], teto: 6 });
+    expect(r.atividades).toHaveLength(6);
+  });
+
+  it('o teto não conta a transição real entre cidades', () => {
+    const r = normalizarDia(
+      [parada('A', 'Lisboa', '08:00'), parada('B', 'Lisboa', '09:30'), transicao('Lisboa', 'Porto', '12:00'), parada('C', 'Porto', '16:00')],
+      { cidadeInicial: 'Lisboa', cidadeDoDia: 'Lisboa', destinos, teto: 3 },
+    );
+    expect(r.atividades.map((a) => a.title)).toEqual(['A', 'B', 'Transição para Porto', 'C']);
+  });
+
+  it('transição com origem = destino é removida; título «Transição para…» sem lugar também', () => {
+    const r = normalizarDia(
+      [
+        parada('Alfama', 'Lisboa', '09:00'),
+        transicao('Lisbon', 'Lisboa', '11:00', 20),
+        parada('Transição para o Chiado', 'Lisboa', '12:00', { locationName: null }),
+        parada('Chiado', 'Lisboa', '14:00'),
+      ],
+      { cidadeInicial: 'Lisboa', cidadeDoDia: 'Lisboa', destinos: ['Lisboa'] },
+    );
+    expect(r.atividades.map((a) => a.title)).toEqual(['Alfama', 'Chiado']);
+  });
+
+  it('bate-volta para fora dos destinos (Sintra) é mantido e não faz as paradas de Lisboa saírem', () => {
+    const r = normalizarDia(
+      [
+        parada('Pastéis de Belém', 'Lisboa', '09:00'),
+        transicao('Lisboa', 'Sintra', '10:00', 60),
+        parada('Palácio da Pena', 'Sintra', '11:30'),
+        parada('Quinta da Regaleira', 'Sintra', '14:00'),
+        transicao('Sintra', 'Lisboa', '16:00', 60),
+        parada('Time Out Market', 'Lisboa', '19:00'),
+      ],
+      { cidadeInicial: 'Lisboa', cidadeDoDia: 'Lisboa', destinos: ['Lisboa', 'Porto'] },
+    );
+    expect(r.atividades.map((a) => a.title)).toEqual([
+      'Pastéis de Belém',
+      'Transição para Sintra',
+      'Palácio da Pena',
+      'Quinta da Regaleira',
+      'Transição para Lisboa',
+      'Time Out Market',
+    ]);
+    expect(r.cidadeFinal).toBe('Lisboa');
+  });
+
+  it('limitarParadas prefere lugares nomeados e, entre eles, os mais cedo', () => {
+    const lista = [
+      parada('Livre', 'X', '09:00', { locationName: null }),
+      parada('A', 'X', '10:00'),
+      parada('B', 'X', '12:00'),
+      parada('C', 'X', '15:00'),
+    ];
+    const r = limitarParadas(lista, 2);
+    expect(r.atividades.map((a) => a.title)).toEqual(['A', 'B']);
+    expect(r.removidas).toEqual(['Livre', 'C']);
+  });
+
+  it('ehCidadeDoDestino', () => {
+    expect(ehCidadeDoDestino('Lisbon', ['Lisboa'])).toBe(true);
+    expect(ehCidadeDoDestino('Sintra', ['Lisboa'])).toBe(false);
   });
 });

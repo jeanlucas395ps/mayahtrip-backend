@@ -12,6 +12,7 @@ import {
   normalizarChaveLugar,
   normalizarRitmo,
   redistribuirParadasSugeridas,
+  tetoParadasPorDia,
 } from '../domain/distribuicao-roteiro';
 import {
   AtividadeValida,
@@ -40,7 +41,7 @@ import {
   mensagemDeErroGeracao,
   orcamentoTotalMs,
 } from '../domain/progresso-geracao';
-import { ajustarHorarios, cidadeFinalDoDia, normalizarDia } from '../domain/normalizacao-dia';
+import { ajustarHorarios, cidadeFinalDoDia, ehCidadeDoDestino, normalizarDia } from '../domain/normalizacao-dia';
 import { comTimeout } from '../domain/resolucao-lugar';
 
 export type { EventoGeracao, StatsGeracao } from '../domain/progresso-geracao';
@@ -594,6 +595,7 @@ export class GeracaoProgressivaService {
               cidadeInicial: cidadeAtual,
               cidadeDoDia: lido.city,
               destinos: contexto.trip.destinations,
+              teto: tetoParadasPorDia(normalizarRitmo(contexto.pace)),
             });
             if (r.removidas.length > 0 || r.transicaoInserida) {
               this.log.log(
@@ -661,7 +663,11 @@ export class GeracaoProgressivaService {
           this.log.warn(`Geração ${jobId} dia ${dayNumber}: ${erro instanceof Error ? erro.message : String(erro)}`);
           atividades = fallbackDiaLivre(cityAtualOuPadrao(cidadeAtual, cityFallback), cityFallback);
         }
-        cidadeAtual = cidadeFinalDoDia(atividades, cidadeAtual);
+        {
+          // Só destinos da viagem contam como «cidade onde o viajante está» (bate-volta e bairros não).
+          const fim = cidadeFinalDoDia(atividades, cidadeAtual);
+          if (fim && ehCidadeDoDestino(fim, contexto.trip.destinations)) cidadeAtual = fim;
+        }
 
         await this.dados.query(`DELETE FROM itinerary.itinerary_transfers WHERE itinerary_day_id = $1`, [dia.id]);
         await this.dados.query(`DELETE FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1`, [dia.id]);
