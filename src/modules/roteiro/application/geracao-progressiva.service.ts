@@ -53,7 +53,9 @@ export class GeracaoProgressivaService {
     @Inject(DataSource) private readonly dados: DataSource,
     @Optional() @Inject(NotificacaoUseCase) private readonly avisos?: NotificacaoUseCase,
     @Optional() @Inject(OpenAiCliente) private readonly openai?: OpenAiCliente,
-    @Optional() private readonly resolucao?: ResolucaoLugarService,
+    // KAN-192 (retrabalho): @Inject explícito. Sem emitDecoratorMetadata (esbuild/tsx)
+    // o Nest não resolve pelo tipo e, com @Optional, injetava undefined em silêncio.
+    @Optional() @Inject(ResolucaoLugarService) private readonly resolucao?: ResolucaoLugarService,
   ) {
     this.bus.setMaxListeners(50);
   }
@@ -593,7 +595,9 @@ export class GeracaoProgressivaService {
         titulosAnteriores.push(...titulos);
       }
 
-      if (this.resolucao) {
+      if (!this.resolucao) {
+        this.log.error(`Resolução de lugares ${jobId}: ResolucaoLugarService não injetado; paradas ficam skeleton.`);
+      } else {
         try {
           await this.resolucao.resolverDoRoteiro(itineraryId);
         } catch (erro) {
