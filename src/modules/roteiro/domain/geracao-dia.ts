@@ -1,3 +1,4 @@
+import { normalizarRitmo, tetoParadasPorDia } from './distribuicao-roteiro';
 import { cidadeNoHorario } from './normalizacao-dia';
 
 export type AtividadeValida = {
@@ -188,6 +189,9 @@ export function montarMensagensDoDia(ctx: ContextoDia): { role: 'system' | 'user
       'Cada dia acontece em UMA cidade: todas as paradas do dia são nessa cidade e cada location.name é um lugar que existe nela. ' +
       'Só mude de cidade dentro do dia com UMA atividade de transição (from_city, to_city), e depois dela todas as paradas ficam na nova cidade. ' +
       'Não alterne entre cidades no mesmo dia e não use o mesmo horário para duas atividades; deixe tempo de deslocamento entre elas.',
+    // KAN-153 (retrabalho): teto por ritmo, imposto também no pós-processamento.
+    `Ritmo ${normalizarRitmo(ctx.pace)}: no máximo ${tetoParadasPorDia(normalizarRitmo(ctx.pace))} atividades por dia que não sejam transição. ` +
+      'Não crie transição dentro da mesma cidade: transição só existe quando from_city e to_city são cidades diferentes.',
     `Inclua no mínimo ${MIN_ATIVIDADES_POR_DIA} atividades que não sejam transição, distribuídas pelo dia (manhã, tarde e noite), mesmo no último dia.`,
     // KAN-192 (retrabalho AC-O5): sem nome real o Google não acha foto nem coordenadas.
     'Em cada atividade que não seja transição, location.name é o nome próprio e real de um lugar que existe no Google Maps ' +

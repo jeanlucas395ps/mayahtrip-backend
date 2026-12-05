@@ -400,6 +400,48 @@ describe('GeracaoProgressivaService', () => {
       expect(gravadas.map((g) => g.title)).not.toContain('Cervejaria Ramiro');
     });
 
+    it('KAN-153 (retrabalho 10455): teto por ritmo — Tranquilo ≤ 3 e Equilibrado ≤ 6 por dia, sem «Transição» dentro da mesma cidade', async () => {
+      const diaCheio = () => {
+        const visitas = Array.from({ length: 8 }, (_, i) =>
+          atividade(`Lugar ${i + 1}`, 'Lisboa', { time: `${String(8 + i).padStart(2, '0')}:00` }),
+        );
+        const internas = ['Bairro Alto', 'Parque das Nações', 'Aeroporto', 'Belém'].map((l, i) => ({
+          time: `${String(8 + i * 2).padStart(2, '0')}:30`,
+          title: `Transição para ${l}`,
+          city: 'Lisbon',
+          style: 'transporte',
+          duration: '30m',
+          from_city: 'Lisbon',
+          to_city: 'Lisbon',
+        }));
+        return JSON.stringify({ city: 'Lisboa', activities: [...visitas, ...internas] });
+      };
+      const contar = () => {
+        const porDia = new Map<string, { title: string; transicao: boolean }[]>();
+        for (const c of query.mock.calls.filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))) {
+          const a = c[1] as string[];
+          porDia.set(a[0], [...(porDia.get(a[0]) ?? []), { title: a[1], transicao: a[14] != null && a[15] != null }]);
+        }
+        return porDia;
+      };
+      for (const [ritmo, teto] of [['tranquilo', 3], ['equilibrado', 6]] as const) {
+        query.mockReset();
+        const openai = new FakeOpenAi([diaCheio()]);
+        const ctx = contextoPadrao(4, '', [{ nome: 'Lisboa' }]);
+        sql(['FROM itinerary.itinerary_generation_jobs WHERE id', [{ pace: ritmo, notes: '' }]], ...ctx.rotas);
+        await servicoIa(openai).rodar(`j-${ritmo}`, 'v', 'it');
+        const porDia = contar();
+        expect(porDia.size).toBe(4);
+        for (const paradas of porDia.values()) {
+          expect(paradas.length).toBeLessThanOrEqual(teto);
+          expect(paradas.length).toBeGreaterThanOrEqual(1);
+          expect(paradas.filter((p) => p.transicao)).toHaveLength(0);
+        }
+        // o prompt informa o teto do ritmo
+        expect(openai.pedidos[0].mensagens[0].content).toContain(`no máximo ${teto} atividades por dia`);
+      }
+    });
+
     it('KAN-189: o prompt de cada dia informa a cidade onde o viajante começa e exige uma cidade por dia', async () => {
       const openai = new FakeOpenAi([
         payloadDia('Lisboa', ['Castelo', 'Miradouro', 'Pastéis de Belém']),

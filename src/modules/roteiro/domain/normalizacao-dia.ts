@@ -25,6 +25,7 @@ const ALIASES: Record<string, string> = {
   london: 'londres',
 };
 
+const TITULO_DE_TRANSICAO = /^transi[cç][aã]o\s+(para|de|entre)\b/i;
 const INTERVALO_MINIMO_MIN = 30;
 const DURACAO_MAXIMA_MIN = 480;
 
@@ -104,6 +105,8 @@ export type OpcoesNormalizacao = {
   /** Cidade declarada pela IA para o dia (campo `city` da resposta). */
   cidadeDoDia: string | null;
   destinos: string[];
+  /** KAN-153: teto de paradas (que não são transição) por dia, conforme o ritmo. */
+  teto?: number;
 };
 
 export type DiaNormalizado = {
@@ -112,6 +115,28 @@ export type DiaNormalizado = {
   removidas: string[];
   transicaoInserida: boolean;
 };
+
+/** A cidade é um dos destinos da viagem (Lisboa, Porto…), não um bairro ou passeio de um dia. */
+export function ehCidadeDoDestino(cidade: string | null | undefined, destinos: string[]): boolean {
+  return destinos.some((d) => mesmaCidade(d, cidade));
+}
+
+/**
+ * Teto por ritmo (KAN-153): fica com as paradas de lugar nomeado primeiro e, entre elas, as mais cedo.
+ * Transições não contam como parada.
+ */
+export function limitarParadas(atividades: AtividadeValida[], teto: number): { atividades: AtividadeValida[]; removidas: string[] } {
+  const reais = atividades.filter((a) => !a.transition);
+  if (reais.length <= teto) return { atividades, removidas: [] };
+  const ranking = reais
+    .map((a, i) => ({ a, i }))
+    .sort((x, y) => Number(!!y.a.locationName) - Number(!!x.a.locationName) || x.i - y.i);
+  const manter = new Set(ranking.slice(0, teto).map((r) => r.a));
+  return {
+    atividades: atividades.filter((a) => a.transition || manter.has(a)),
+    removidas: reais.filter((a) => !manter.has(a)).map((a) => a.title),
+  };
+}
 
 export function normalizarDia(brutas: AtividadeValida[], opcoes: OpcoesNormalizacao): DiaNormalizado {
   const { destinos } = opcoes;
@@ -125,15 +150,26 @@ export function normalizarDia(brutas: AtividadeValida[], opcoes: OpcoesNormaliza
   const inicial = canonica(opcoes.cidadeInicial, destinos);
   const declarada = canonica(opcoes.cidadeDoDia, destinos);
   const reais = lista.filter((a) => !a.transition);
-  const temTransicao = lista.some(mudaDeCidade);
+  // Troca de cidade que o roteiro respeita: entre destinos da viagem. Bate-volta (Sintra) e bairros não contam.
+  const trocaDeDestino = (a: AtividadeValida) =>
+    mudaDeCidade(a) && ehCidadeDoDestino(a.toCity, destinos) && ehCidadeDoDestino(a.fromCity, destinos);
+  const temTransicao = lista.some(trocaDeDestino);
 
   let cidade: string | null;
   let inserir: string | null = null;
   if (temTransicao) {
-    cidade = inicial ?? lista.find(mudaDeCidade)!.fromCity;
+    cidade = inicial ?? lista.find(trocaDeDestino)!.fromCity;
   } else {
     cidade = cidadeDoDiaSemTransicao(reais, inicial, declarada, destinos);
-    if (inicial && cidade && !mesmaCidade(inicial, cidade)) inserir = cidade;
+    if (
+      inicial &&
+      cidade &&
+      !mesmaCidade(inicial, cidade) &&
+      ehCidadeDoDestino(inicial, destinos) &&
+      ehCidadeDoDestino(cidade, destinos)
+    ) {
+      inserir = cidade;
+    }
   }
 
   const resultado: AtividadeValida[] = [];
@@ -143,29 +179,47 @@ export function normalizarDia(brutas: AtividadeValida[], opcoes: OpcoesNormaliza
     atual = inserir;
   }
   for (const a of lista) {
-    if (mudaDeCidade(a)) {
-      const de = atual ?? a.fromCity!;
-      if (mesmaCidade(de, a.toCity)) {
-        // Já estamos no destino: a transição não muda nada, fica como a IA mandou.
-        resultado.push(a);
-        continue;
-      }
-      resultado.push({ ...a, fromCity: de });
-      atual = a.toCity;
+    if (!a.transition && TITULO_DE_TRANSICAO.test(a.title) && !a.locationName) {
+      // «Transição para X» sem lugar e sem troca de cidade é só deslocamento dentro da cidade.
+      removidas.push(a.title);
       continue;
     }
     if (a.transition) {
-      resultado.push(a);
+      if (trocaDeDestino(a)) {
+        const de = atual ?? a.fromCity!;
+        if (!mesmaCidade(de, a.toCity)) {
+          resultado.push({ ...a, fromCity: de });
+          atual = a.toCity;
+        } else {
+          // Já estamos no destino: a transição não muda nada, fica como a IA mandou.
+          resultado.push(a);
+        }
+        continue;
+      }
+      // «Transição para X» dentro da mesma cidade (from = to ou sem origem/destino) não é transição.
+      if (!mudaDeCidade(a)) {
+        removidas.push(a.title);
+        continue;
+      }
+      resultado.push(a); // bate-volta para fora dos destinos (ex.: Sintra): mantém
       continue;
     }
     if (!atual || mesmaCidade(a.city, atual)) {
       resultado.push({ ...a, city: atual ?? a.city });
+    } else if (!ehCidadeDoDestino(a.city, destinos)) {
+      resultado.push(a); // bairro/passeio fora dos destinos: não é outra cidade da viagem
     } else {
       removidas.push(a.title);
     }
   }
 
-  const ajustadas = ajustarHorarios(resultado);
+  let finais = resultado;
+  if (opcoes.teto && opcoes.teto > 0) {
+    const limitado = limitarParadas(resultado, opcoes.teto);
+    finais = limitado.atividades;
+    removidas.push(...limitado.removidas);
+  }
+  const ajustadas = ajustarHorarios(finais);
   return {
     atividades: ajustadas,
     cidadeFinal: cidadeFinalDoDia(ajustadas, atual),
