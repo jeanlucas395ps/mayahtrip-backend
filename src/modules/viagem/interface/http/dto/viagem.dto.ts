@@ -59,7 +59,8 @@ export class DestinoDto {
 export class AtualizarViagemDto {
   @IsOptional()
   @IsString()
-  @MaxLength(255)
+  // KAN-177 retrabalho: o teto de 255 fica no use case, com a mensagem em português.
+  // O @MaxLength do class-validator respondia em inglês antes de chegar lá.
   title?: string | null;
 
   @IsOptional()
