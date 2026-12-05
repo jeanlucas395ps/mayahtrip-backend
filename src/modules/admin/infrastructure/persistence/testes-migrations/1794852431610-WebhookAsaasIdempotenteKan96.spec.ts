@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { WebhookAsaasIdempotenteKan961794852431610 as Migracao } from './1794852431610-WebhookAsaasIdempotenteKan96';
+import { WebhookAsaasIdempotenteKan961794852431610 as Migracao } from '../migrations/1794852431610-WebhookAsaasIdempotenteKan96';
 
 describe('KAN-96 migration do webhook Asaas', () => {
   it('up: coluna do pagamento, move ids legados e cria índice único parcial', async () => {
