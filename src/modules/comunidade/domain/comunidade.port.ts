@@ -19,7 +19,18 @@ export interface PublicacaoLida {
   /** Contador vitalício de views (KAN-147). */
   viewCount: number;
   /** KAN-159: cityId/cityName localizados; null quando o lugar não tem cidade. */
-  places: { id: string; name: string; cityId: string | null; cityName: string | null }[];
+  places: {
+    id: string;
+    name: string;
+    cityId: string | null;
+    cityName: string | null;
+    /** KAN-164: média do catálogo; null sem avaliações. */
+    averageRating: number | null;
+    totalReviews: number;
+    /** KAN-164: categoria oficial (slug) e nome no idioma do pedido; null se desconhecida. */
+    categorySlug: string | null;
+    categoryName: string | null;
+  }[];
   mentions: { userId: string; username: string }[];
   cover: { id: string; width: number; height: number } | null;
 }

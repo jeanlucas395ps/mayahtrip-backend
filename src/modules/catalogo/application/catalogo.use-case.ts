@@ -206,7 +206,7 @@ export class CatalogoUseCase {
     if (!UUID.test(id)) throw new LugarAusenteError();
     const idiomaOk = idiomaDe(idioma);
     const lugar = await this.catalogo.lugar(id, idiomaOk);
-    if (lugar) return this.enriquecerFicha(lugar);
+    if (lugar) return this.enriquecerFicha(await this.comCidade(lugar, idiomaOk));
 
     const pendente = await this.cache.lerPendente(id);
     if (pendente) {
@@ -232,6 +232,28 @@ export class CatalogoUseCase {
     }
 
     throw new LugarAusenteError();
+  }
+
+  /**
+   * KAN-179: lugar gravado sem `city_id` (seed/Google/OSM) vinha com cityName/cityId
+   * nulos no detalhe, enquanto a lista mostrava a cidade. Resolve pela coordenada
+   * (cidade mais próxima da geografia), sem gravar e sem inventar quando não há.
+   */
+  private async comCidade(lugar: LugarLido, idioma: IdiomaCatalogo): Promise<LugarLido> {
+    if (lugar.cityId || lugar.latitude == null || lugar.longitude == null || !this.catalogo.cidadeMaisProxima) return lugar;
+    let cidade: { id: string; name: string } | null = null;
+    try {
+      cidade = await this.catalogo.cidadeMaisProxima(lugar.latitude, lugar.longitude, idioma);
+    } catch (erro) {
+      this.log.warn(`cidadeMaisProxima falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
+    }
+    if (!cidade) return lugar;
+    return {
+      ...lugar,
+      cityId: cidade.id,
+      cityName: cidade.name,
+      addresses: (lugar.addresses ?? []).map((e) => (e.cityId ? e : { ...e, cityId: cidade.id })),
+    };
   }
 
   /** Completa ficha com reviews/horários Google em metadata + galeria conforme reviews locais. */

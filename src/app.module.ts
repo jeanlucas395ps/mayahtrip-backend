@@ -21,6 +21,7 @@ import { validationSchema } from './config/validation.schema';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { CorrelationIdMiddleware } from './common/logging/correlation-id.middleware';
 import { MetricsInterceptor } from './common/logging/metrics.interceptor';
+import { HealthModule } from './common/health/health.module';
 import { MetricsModule } from './common/logging/metrics.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { AssinaturaModule } from './modules/assinatura/assinatura.module';
@@ -85,6 +86,7 @@ import { ViagemModule } from './modules/viagem/viagem.module';
       ],
     }),
     MetricsModule,
+    HealthModule,
     IdentidadeModule,
     AdminModule,
     GeografiaModule,

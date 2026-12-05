@@ -66,6 +66,7 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
     idioma: string;
     page: number;
     pageSize: number;
+    radiusM?: number;
   }): Promise<{ items: ResultadoGooglePlace[]; total: number; temMais: boolean }> {
     if (!this.cfg.apiKey) return { items: [], total: 0, temMais: false };
     const lote = await this.loteCompleto({
@@ -73,6 +74,7 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
       lat: opcoes.lat,
       lng: opcoes.lng,
       idioma: opcoes.idioma,
+      radiusM: opcoes.radiusM,
     });
     return fatiar(lote, opcoes.page, opcoes.pageSize);
   }
@@ -218,6 +220,7 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
     lat: number;
     lng: number;
     idioma: string;
+    radiusM?: number;
   }): Promise<ResultadoGooglePlace[]> {
     const hash = createHash('sha1')
       .update(
@@ -229,6 +232,8 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
           lang: opcoes.idioma,
           // Nearby inicial: filtro de tipos (restaurante / atração / histórico).
           tipos: opcoes.modo === 'nearby' ? TIPOS_NEARBY_INICIAL.join(',') : '',
+          // Só entra no hash quando o chamador pede um raio explícito (ex.: 200 m).
+          r: opcoes.radiusM,
         }),
       )
       .digest('hex')
@@ -325,6 +330,7 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
     lat: number;
     lng: number;
     idioma: string;
+    radiusM?: number;
     pageToken?: string;
   }): Promise<PaginaNova | null> {
     const languageCode = opcoes.idioma || this.cfg.language;
@@ -344,7 +350,7 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
       corpo.locationRestriction = {
         circle: {
           center: { latitude: opcoes.lat, longitude: opcoes.lng },
-          radius: this.cfg.nearbyRadiusM,
+          radius: opcoes.radiusM ?? this.cfg.nearbyRadiusM,
         },
       };
     } else {

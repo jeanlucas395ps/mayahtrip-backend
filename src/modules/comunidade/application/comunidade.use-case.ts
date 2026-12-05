@@ -54,7 +54,7 @@ export class ComunidadeUseCase {
     @Inject(COMUNIDADE) private readonly comunidade: ComunidadeRepositorio,
     @Inject(ARMAZENAMENTO) private readonly arquivos: ArmazenamentoDeArquivo,
     @Inject(NotificacaoUseCase) private readonly avisos: NotificacaoUseCase,
-    private readonly catalogo: CatalogoUseCase,
+    @Inject(CatalogoUseCase) private readonly catalogo: CatalogoUseCase,
   ) {}
 
   feed(userId: string | null, aba: AbaDoFeed, page?: string | number, pageSize?: string | number): Promise<FeedResposta> {

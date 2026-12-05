@@ -13,7 +13,7 @@ export class PreferenciaController {
 
   @Get()
   async ver(@Req() request: RequestComConta, @Query('idioma') idioma?: string): Promise<PreferenciaVisivel> {
-    return executar(() => this.preferencias.ver(request.contaId, ipDe(request)), localeDe(idioma));
+    return executar(() => this.preferencias.ver(request.contaId, ipDe(request), idiomaPedido(idioma)), localeDe(idioma));
   }
 
   @Patch()
@@ -22,7 +22,7 @@ export class PreferenciaController {
     @Body(corpo(EditarPreferenciaDto)) dto: EditarPreferenciaDto,
     @Query('idioma') idioma?: string,
   ): Promise<PreferenciaVisivel> {
-    return executar(() => this.preferencias.editar(request.contaId, dto, ipDe(request)), localeDe(idioma));
+    return executar(() => this.preferencias.editar(request.contaId, dto, ipDe(request), idiomaPedido(idioma)), localeDe(idioma));
   }
 }
 
@@ -49,6 +49,11 @@ async function executar<T>(acao: () => Promise<T>, locale: LocaleOficial): Promi
 function localeDe(valor: string | undefined): LocaleOficial {
   if (valor === 'pt-BR' || valor === 'en' || valor === 'es') return valor;
   return 'pt-BR';
+}
+
+/** KAN-166: só traduz cidade/país quando o app manda `?idioma=` válido. */
+function idiomaPedido(valor: string | undefined): LocaleOficial | undefined {
+  return valor === 'pt-BR' || valor === 'en' || valor === 'es' ? valor : undefined;
 }
 
 function ipDe(request: RequestComConta): string {

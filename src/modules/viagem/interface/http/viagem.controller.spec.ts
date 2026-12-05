@@ -34,6 +34,7 @@ describe('ViagemController e ConviteController (HTTP)', () => {
       ['moeda', 400, 'Escolha uma moeda ativa.'],
       ['orcamento', 400, 'Informe o valor e a moeda do orçamento.'],
       ['nome', 400, 'O nome da viagem passou de 255 caracteres.'],
+      ['nomeVazio', 400, 'O nome da viagem é obrigatório.'],
       ['capa', 400, 'Envie uma imagem JPG, PNG ou WebP.'],
       ['proibido', 403, 'Você não pode editar esta viagem.'],
       ['duplicado', 409, 'Já existe alguém com esse nome nesta viagem.'],
