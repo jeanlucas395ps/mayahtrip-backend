@@ -44,7 +44,11 @@ export interface RoteiroLido {
    * O app usa para mostrar «Gerando…» e seguir o SSE mesmo sem ter feito o POST
    * (reload, outro dispositivo, POST externo) — KAN-170 retrabalho.
    */
-  generation?: { jobId: string; status: 'running' } | null;
+  generation?:
+    | { jobId: string; status: 'running' }
+    // KAN-194 (QA 10538): o último job falhou e o roteiro não tem paradas → o app mostra o erro e «Tentar de novo».
+    | { jobId: string; status: 'failed'; code: string; message: string }
+    | null;
 }
 
 export interface DiaNovo {

@@ -5,6 +5,7 @@ export const CODIGOS_ERRO_GERACAO = [
   'openai_key_missing',
   'openai_timeout',
   'openai_rate_limited',
+  'openai_unavailable',
   'invalid_ai_response',
   'places_unavailable',
 ] as const;
@@ -44,6 +45,7 @@ const MENSAGENS: Record<CodigoErroGeracao, string> = {
   openai_key_missing: 'A chave da OpenAI não está configurada.',
   openai_timeout: 'A geração do roteiro excedeu o tempo limite.',
   openai_rate_limited: 'A OpenAI está temporariamente indisponível (limite de pedidos).',
+  openai_unavailable: 'A OpenAI está indisponível no momento.',
   invalid_ai_response: 'A resposta da IA foi inválida neste dia.',
   places_unavailable: 'Não foi possível resolver os lugares agora.',
 };
@@ -60,6 +62,8 @@ export function codigoDeErroGeracao(erro: unknown): CodigoErroGeracao {
   if (nome === 'AgenteAusente' || codigo === 'agent_missing') return 'agent_missing';
   if (nome === 'Timeout' || codigo === 'openai_timeout') return 'openai_timeout';
   if (nome === 'LimiteOpenAi' || codigo === 'openai_rate_limit') return 'openai_rate_limited';
+  // KAN-194 (QA 10538): OpenAI fora do ar / chave recusada (HTTP != 429) não é «resposta inválida».
+  if (nome === 'ErroOpenAi' || codigo === 'openai_error') return 'openai_unavailable';
   if (codigo === 'places_unavailable') return 'places_unavailable';
   return 'invalid_ai_response';
 }
