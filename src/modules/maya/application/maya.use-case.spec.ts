@@ -1,7 +1,8 @@
+import { Logger } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BancoFalso } from '../../../testing/banco-falso';
 import { OpenAiCliente } from '../infrastructure/openai/openai.cliente';
-import { AgenteNovo, MayaUseCase } from './maya.use-case';
+import { AgenteNovo, DESCULPA_MAYA, MayaUseCase, desculpaMaya } from './maya.use-case';
 
 const USER = 'user-1';
 const TRIP = 'trip-1';
@@ -68,7 +69,10 @@ describe('MayaUseCase', () => {
         { role: 'user', content: 'pergunta antiga' },
       ])
       .quando('INSERT INTO maya.maya_messages (conversation_id, role, content, model)', [{ id: 'msg-9' }])
-      .quando('INSERT INTO maya.maya_usage', []);
+      .quando('INSERT INTO maya.maya_usage', [])
+      .quando('LEFT JOIN identity.user_profiles perfil', [])
+      .quando('SELECT id FROM maya.maya_conversations WHERE user_id = $1 AND trip_id = $2', [])
+      .quando('SELECT display_name FROM identity.user_profiles', []);
     uc = new MayaUseCase(banco as never, new OpenAiCliente(banco as never, async () => undefined));
   });
 
@@ -96,6 +100,8 @@ describe('MayaUseCase', () => {
     });
 
     it('bloqueia no limite diário do plano free (20) mas libera o PRO', async () => {
+      process.env.OPENAI_API_KEY = 'sk';
+      fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
       banco.quando('FROM maya.maya_usage', [{ total: '20' }]);
       expect(await uc.conversar(USER, null, 'oi')).toBe('cota');
       expect(banco.executadas('INSERT INTO maya.maya_messages')).toHaveLength(0);
@@ -106,6 +112,8 @@ describe('MayaUseCase', () => {
     });
 
     it('conta uso fora de número como zero (não bloqueia)', async () => {
+      process.env.OPENAI_API_KEY = 'sk';
+      fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
       banco.quando('FROM maya.maya_usage', []);
       expect(await uc.conversar(USER, null, 'oi')).toMatchObject({ plan: 'free' });
     });
@@ -122,28 +130,35 @@ describe('MayaUseCase', () => {
       expect(banco.executadas('INSERT INTO maya.maya_messages')).toHaveLength(0);
     });
 
-    it('sem chave da OpenAI responde o fallback no idioma da pessoa e registra mensagens e uso', async () => {
+    it('KAN-196 AC-O2: sem chave da OpenAI → maya_unavailable com a desculpa no idioma; guarda só a mensagem do usuário', async () => {
       const r = await uc.conversar(USER, null, 'Qual o melhor bairro?');
       expect(r).toEqual({
+        erro: 'maya_unavailable',
         conversationId: 'conv-1',
-        messageId: 'msg-9',
-        plan: 'free',
-        answer: 'I can answer the question. I do not create a trip, add an expense, or change the itinerary.',
+        message: "Sorry, I'm having trouble answering right now. Could you try again?",
       });
       expect(fetchFalso).not.toHaveBeenCalled();
       expect(banco.executadas('INSERT INTO maya.maya_conversations')[0].parametros).toEqual([USER, null, 'Qual o melhor bairro?']);
       expect(banco.executadas('INSERT INTO maya.maya_messages (conversation_id, role, content) VALUES')[0].parametros).toEqual(['conv-1', 'Qual o melhor bairro?']);
-      expect(banco.executadas('INSERT INTO maya.maya_messages (conversation_id, role, content, model)')[0].parametros).toEqual(['conv-1', (r as { answer: string }).answer, 'gpt-4o-mini']);
-      expect(banco.executadas('INSERT INTO maya.maya_usage')[0].parametros[2]).toBe('gpt-4o-mini');
+      expect(banco.executadas('INSERT INTO maya.maya_messages (conversation_id, role, content, model)')).toHaveLength(0);
+      expect(banco.executadas('INSERT INTO maya.maya_usage')).toHaveLength(0);
     });
 
-    it('usa o idioma pt-BR quando a pessoa não tem preferência e quando o idioma não tem fallback', async () => {
+    it('KAN-196: desculpa em pt-BR sem preferência ou com idioma desconhecido; es e en traduzidos', async () => {
       banco.quando('FROM identity.user_preferences', []);
-      expect(await uc.conversar(USER, null, 'oi')).toMatchObject({ answer: expect.stringContaining('Posso tirar a dúvida') });
+      expect(await uc.conversar(USER, null, 'oi')).toMatchObject({ message: expect.stringContaining('Desculpe, estou com dificuldades') });
       banco.quando('FROM identity.user_preferences', [{ locale: 'es' }]);
-      expect(await uc.conversar(USER, null, 'oi')).toMatchObject({ answer: expect.stringContaining('Puedo resolver la duda') });
+      expect(await uc.conversar(USER, null, 'oi')).toMatchObject({ message: expect.stringContaining('Lo siento') });
       banco.quando('FROM identity.user_preferences', [{ locale: 'fr' }]);
-      expect(await uc.conversar(USER, null, 'oi')).toMatchObject({ answer: expect.stringContaining('Posso tirar a dúvida') });
+      expect(await uc.conversar(USER, null, 'oi')).toMatchObject({ message: expect.stringContaining('Desculpe, estou com dificuldades') });
+      expect(desculpaMaya('en-US')).toBe(DESCULPA_MAYA.en);
+      expect(desculpaMaya('pt')).toBe(DESCULPA_MAYA['pt-BR']);
+    });
+
+    it('KAN-196: nenhum caminho grava a antiga RESPOSTA_FALLBACK', async () => {
+      await uc.conversar(USER, null, 'oi');
+      const textos = banco.executadas('INSERT INTO maya.maya_messages').flatMap((q) => q.parametros.map(String));
+      expect(textos.join(' ')).not.toMatch(/Posso tirar a dúvida|I can answer the question|Puedo resolver la duda/);
     });
 
     it('trunca o título da conversa em 80 caracteres', async () => {
@@ -166,10 +181,15 @@ describe('MayaUseCase', () => {
         expect(init.headers.Authorization).toBe('Bearer sk-teste');
         const corpo = JSON.parse(init.body);
         expect(corpo).toMatchObject({ model: 'gpt-4o-mini', max_tokens: 500, temperature: 0.5 });
-        expect(corpo.messages).toEqual([
-          { role: 'system', content: 'Seja breve.' },
+        expect(corpo.messages).toHaveLength(4);
+        expect(corpo.messages[0].role).toBe('system');
+        expect(corpo.messages[0].content).toMatch(/^Seja breve\./);
+        expect(corpo.messages[0].content).toContain('Resumo da conversa recente:');
+        expect(corpo.messages[0].content).toContain('IDIOMA: responda sempre em inglês');
+        expect(corpo.messages.slice(1)).toEqual([
           { role: 'user', content: 'pergunta antiga' },
           { role: 'assistant', content: 'resposta antiga' },
+          { role: 'user', content: 'Onde ir?' },
         ]);
         expect(banco.executadas('INSERT INTO maya.maya_messages (conversation_id, role, content, model)')[0].parametros[1]).toBe('Vá ao Alfama.');
         expect(banco.executadas('INSERT INTO maya.maya_usage')[0].parametros.slice(3)).toEqual([21, 13]);
@@ -211,53 +231,155 @@ describe('MayaUseCase', () => {
       });
 
       it.each([
-        ['HTTP de erro', () => fetchFalso.mockResolvedValue(respostaOpenAi('x', false))],
-        ['rede fora', () => fetchFalso.mockRejectedValue(new Error('rede'))],
-        ['resposta sem texto', () => fetchFalso.mockResolvedValue(respostaOpenAi('   '))],
-        ['resposta sem choices', () => fetchFalso.mockResolvedValue({ ok: true, json: async () => ({}) })],
-      ])('%s: responde o fallback e o fluxo segue', async (_nome, preparar) => {
+        ['HTTP 401 (chave inválida)', () => fetchFalso.mockResolvedValue({ ...respostaOpenAi('x', false), status: 401 }), 'openai_error', 401],
+        ['HTTP 429', () => fetchFalso.mockResolvedValue({ ...respostaOpenAi('x', false), status: 429 }), 'openai_rate_limit', null],
+        ['HTTP 503', () => fetchFalso.mockResolvedValue({ ...respostaOpenAi('x', false), status: 503 }), 'openai_error', 503],
+        ['rede fora', () => fetchFalso.mockRejectedValue(new Error('rede')), 'openai_error', null],
+        ['timeout', () => fetchFalso.mockRejectedValue(Object.assign(new Error('x'), { name: 'TimeoutError' })), 'openai_timeout', null],
+        ['resposta sem texto', () => fetchFalso.mockResolvedValue(respostaOpenAi('   ')), 'openai_invalid_response', null],
+        ['resposta sem choices', () => fetchFalso.mockResolvedValue({ ok: true, json: async () => ({}) }), 'openai_invalid_response', null],
+      ])('KAN-196 AC-O2: %s → maya_unavailable, sem assistant nem uso, log sem texto nem chave', async (_nome, preparar, motivo, status) => {
         preparar();
-        const r = await uc.conversar(USER, null, 'oi');
-        expect(r).toMatchObject({ answer: expect.stringContaining('I can answer the question') });
-        expect(banco.executadas('INSERT INTO maya.maya_usage')).toHaveLength(1);
+        const avisos: string[] = [];
+        const espiao = vi.spyOn(Logger.prototype, 'warn').mockImplementation((m: unknown) => {
+          avisos.push(String(m));
+        });
+        const r = await uc.conversar(USER, null, 'segredo pessoal do viajante');
+        espiao.mockRestore();
+        expect(r).toMatchObject({ erro: 'maya_unavailable', conversationId: 'conv-1' });
+        expect(banco.executadas('INSERT INTO maya.maya_usage')).toHaveLength(0);
+        expect(banco.executadas('INSERT INTO maya.maya_messages (conversation_id, role, content, model)')).toHaveLength(0);
+        const log = avisos.map((a) => JSON.parse(a)).find((a) => a.evento === 'maya_openai_falha');
+        expect(log).toMatchObject({ evento: 'maya_openai_falha', modelo: 'gpt-4o-mini', motivo, status });
+        expect(typeof log.latenciaMs).toBe('number');
+        expect(avisos.join(' ')).not.toContain('segredo pessoal');
+        expect(avisos.join(' ')).not.toContain('sk-teste');
       });
 
-      it('injeta o contexto da viagem (datas, destinos e paradas) no prompt de sistema', async () => {
+      it('KAN-196: chamada usa timeout de 30 s (como no PHP)', async () => {
+        const espiao = vi.spyOn(AbortSignal, 'timeout');
+        fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
+        await uc.conversar(USER, null, 'oi');
+        expect(espiao).toHaveBeenCalledWith(30_000);
+        espiao.mockRestore();
+      });
+
+      const VIAGEM_LISBOA = {
+        title: 'Lisboa com a Ana',
+        start_date: '2027-03-12',
+        end_date: '2027-03-16',
+        duration_days: null,
+        adult_count: 2,
+        child_count: 0,
+        budget_amount: '1500.00',
+        budget_currency: 'EUR',
+        pace: 'calmo',
+        origem: 'São Paulo',
+        pais_usuario: 'br',
+      };
+
+      it('KAN-197 AC-O1: system prompt tem destino, datas dd/mm/aaaa, duração, 2 pessoas, orçamento com moeda, tipo e paradas', async () => {
         banco
-          .quando('FROM travel.trips WHERE id = $1', [{ title: 'Portugal', start_date: '2026-05-01', end_date: '2026-05-08', duration_days: 7 }])
-          .quando('FROM travel.trip_destinations', [{ nome: 'Lisboa' }, { nome: 'Porto' }])
+          .quando('LEFT JOIN identity.user_profiles perfil', [VIAGEM_LISBOA])
+          .quando('FROM travel.trip_destinations', [{ nome: 'Lisboa', pais: 'pt' }])
           .quando('FROM itinerary.trip_itineraries', [{ titulo: 'Torre de Belém' }, { titulo: 'Pastéis' }]);
         fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
-        await uc.conversar(USER, null, 'oi', TRIP);
+        await uc.conversar(USER, null, 'para onde vou, quando e com quantas pessoas?', TRIP);
         const sistema = JSON.parse(fetchFalso.mock.calls[0][1].body).messages[0].content as string;
-        expect(sistema).toContain('Seja breve.');
-        expect(sistema).toContain('- Título: Portugal');
-        expect(sistema).toContain('- Datas: 2026-05-01 → 2026-05-08');
-        expect(sistema).toContain('- Destinos: Lisboa, Porto');
+        expect(sistema).toMatch(/^Seja breve\./);
+        expect(sistema).toContain('- Nome da viagem: Lisboa com a Ana');
+        expect(sistema).toContain('- Destino: Lisboa');
+        expect(sistema).toContain('- Origem: São Paulo');
+        expect(sistema).toContain('- Data de ida: 12/03/2027');
+        expect(sistema).toContain('- Data de volta: 16/03/2027');
+        expect(sistema).toContain('- Duração: 5 dias');
+        expect(sistema).toContain('- Companhia: 2 adultos (2 pessoas no total)');
+        expect(sistema).toMatch(/- Orçamento: €\s?1\.500,00/);
+        expect(sistema).toContain('- Estilo de viagem: ritmo tranquilo');
+        expect(sistema).toContain('- Tipo: internacional');
+        expect(sistema).toContain('- Objetivo: Não informado');
+        expect(sistema).toContain('- Transporte: Não informado');
         expect(sistema).toContain('- Paradas do roteiro: Torre de Belém; Pastéis');
+        expect(sistema).toContain('IDIOMA: responda sempre em inglês');
       });
 
-      it('viagem de datas flexíveis e sem destinos nem paradas', async () => {
+      it('KAN-197 AC-O1: log do contexto sem dados pessoais (só campos preenchidos/vazios e contagens)', async () => {
         banco
-          .quando('FROM travel.trips WHERE id = $1', [{ title: 'Sem data', start_date: null, end_date: null, duration_days: 5 }])
-          .quando('FROM travel.trip_destinations', [])
+          .quando('LEFT JOIN identity.user_profiles perfil', [VIAGEM_LISBOA])
+          .quando('FROM travel.trip_destinations', [{ nome: 'Lisboa', pais: 'pt' }])
+          .quando('FROM itinerary.trip_itineraries', []);
+        fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
+        const logs: string[] = [];
+        const espiao = vi.spyOn(Logger.prototype, 'log').mockImplementation((m: unknown) => {
+          logs.push(String(m));
+        });
+        await uc.conversar(USER, null, 'pergunta íntima', TRIP);
+        espiao.mockRestore();
+        const ctx = logs.map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((l) => l?.evento === 'maya_contexto');
+        expect(ctx).toMatchObject({ locale: 'en', historico: 2, historicoEnviado: 2, campos: { titulo: 'ok', destinos: 1, objetivo: 'vazio' } });
+        const tudo = logs.join(' ');
+        for (const sensivel of ['Lisboa', 'São Paulo', 'Ana', 'pergunta íntima', '1500']) expect(tudo).not.toContain(sensivel);
+      });
+
+      it('KAN-197: prompt do admin com placeholders do PHP é preenchido; campo vazio = «Não informado»', async () => {
+        banco
+          .quando('FROM maya.maya_model_configs', [{ model_name: 'gpt-4o-mini', configuration: { conversationType: 'trip_advisor', prompts: 'Viagem {trip_name} para {destination} de {departure_date} a {return_date} ({duration_days} dias), {companions}, orçamento {budget}, objetivo {purpose}.\n{conversation_summary}' } }])
+          .quando('LEFT JOIN identity.user_profiles perfil', [{ ...VIAGEM_LISBOA, budget_amount: null, budget_currency: null }])
+          .quando('FROM travel.trip_destinations', [{ nome: 'Lisboa', pais: 'pt' }])
           .quando('FROM itinerary.trip_itineraries', []);
         fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
         await uc.conversar(USER, null, 'oi', TRIP);
         const sistema = JSON.parse(fetchFalso.mock.calls[0][1].body).messages[0].content as string;
-        expect(sistema).toContain('- Datas: 5 dia(s) flexíveis');
-        expect(sistema).not.toContain('Destinos:');
-        expect(sistema).toContain('Roteiro ainda sem paradas.');
+        expect(sistema).toContain('Viagem Lisboa com a Ana para Lisboa de 12/03/2027 a 16/03/2027 (5 dias), 2 adultos (2 pessoas no total), orçamento Não informado, objetivo Não informado.');
+        expect(sistema).toContain('- Maya: resposta antiga...');
+        expect(sistema).not.toMatch(/\{[a-z_]+\}/);
+        expect(sistema).not.toContain('INFORMAÇÕES DA VIAGEM');
       });
 
-      it('viagem sem datas nem duração fica "datas a definir"', async () => {
-        banco
-          .quando('FROM travel.trips WHERE id = $1', [{ title: 'Ideia', start_date: null, end_date: null, duration_days: null }])
-          .quando('FROM travel.trip_destinations', [])
-          .quando('FROM itinerary.trip_itineraries', []);
+      it('KAN-197 AC-O2: com 3+ trocas manda no máx. 10 de histórico, em ordem, e a atual uma vez só', async () => {
+        const antigas = Array.from({ length: 10 }, (_, k) => ({ role: k % 2 ? 'user' : 'assistant', content: `m${9 - k}` }));
+        banco.quando('FROM maya.maya_messages WHERE conversation_id = $1 ORDER BY created_at DESC', antigas);
+        fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
+        await uc.conversar(USER, null, 'e no dia 2?', TRIP);
+        const msgs = JSON.parse(fetchFalso.mock.calls[0][1].body).messages as { role: string; content: string }[];
+        expect(msgs).toHaveLength(12);
+        expect(msgs.slice(1, 11).map((m) => m.content)).toEqual(['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9']);
+        expect(msgs.filter((m) => m.content === 'e no dia 2?')).toHaveLength(1);
+        expect(msgs.at(-1)).toEqual({ role: 'user', content: 'e no dia 2?' });
+        // o histórico é lido antes de gravar a mensagem atual (não duplica)
+        const ordem = banco.executadas('maya.maya_messages').map((q) => q.sql);
+        expect(ordem.findIndex((s) => s.includes('ORDER BY created_at DESC'))).toBeLessThan(ordem.findIndex((s) => s.includes("VALUES ($1, 'user', $2)")));
+        expect(banco.executadas('ORDER BY created_at DESC')[0].sql).toContain('LIMIT 10');
+      });
+
+      it('KAN-197 AC-D1: histórico longo é cortado do mais antigo até caber no teto de 10000 tokens', async () => {
+        const grande = 'x'.repeat(12_000); // ~3000 tokens cada
+        const antigas = Array.from({ length: 10 }, (_, k) => ({ role: k % 2 ? 'user' : 'assistant', content: `${9 - k}:${grande}` }));
+        banco.quando('FROM maya.maya_messages WHERE conversation_id = $1 ORDER BY created_at DESC', antigas);
         fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
         await uc.conversar(USER, null, 'oi', TRIP);
-        expect(JSON.parse(fetchFalso.mock.calls[0][1].body).messages[0].content).toContain('datas a definir');
+        const msgs = JSON.parse(fetchFalso.mock.calls[0][1].body).messages as { content: string }[];
+        const tokens = msgs.reduce((s, m) => s + Math.ceil(m.content.length / 4), 0);
+        expect(tokens).toBeLessThanOrEqual(10_000);
+        expect(msgs.at(-2)!.content.startsWith('9:')).toBe(true); // mais recente fica
+        expect(msgs.some((m) => m.content.startsWith('0:'))).toBe(false); // mais antiga sai
+        expect(msgs.at(-1)!.content).toBe('oi');
+      });
+
+      it('KAN-197: reaproveita a conversa da viagem (1 por usuário e viagem)', async () => {
+        banco.quando('SELECT id FROM maya.maya_conversations WHERE user_id = $1 AND trip_id = $2', [{ id: 'conv-trip' }]);
+        fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
+        const r = await uc.conversar(USER, null, 'oi', TRIP);
+        expect(r).toMatchObject({ conversationId: 'conv-trip' });
+        expect(banco.executadas('INSERT INTO maya.maya_conversations')).toHaveLength(0);
+        expect(banco.executadas("VALUES ($1, 'user', $2)")[0].parametros).toEqual(['conv-trip', 'oi']);
+      });
+
+      it('KAN-197 AC-O5: viagem de outra pessoa → viagem (404) e nenhuma linha gravada', async () => {
+        banco.quando('SELECT 1 FROM travel.trips viagem', []);
+        expect(await uc.conversar(USER, null, 'oi', TRIP)).toBe('viagem');
+        expect(banco.executadas('INSERT')).toHaveLength(0);
+        expect(fetchFalso).not.toHaveBeenCalled();
       });
 
       it('conversa existente usa a viagem dela e ignora contexto se a pessoa saiu da viagem', async () => {
@@ -265,17 +387,72 @@ describe('MayaUseCase', () => {
         banco.quando('SELECT 1 FROM travel.trips viagem', []);
         fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
         await uc.conversar(USER, 'conv-1', 'oi');
-        expect(banco.executadas('FROM travel.trips WHERE id = $1')).toHaveLength(0);
-        expect(JSON.parse(fetchFalso.mock.calls[0][1].body).messages[0].content).toBe('Seja breve.');
+        expect(banco.executadas('LEFT JOIN identity.user_profiles')).toHaveLength(0);
+        const sistema = JSON.parse(fetchFalso.mock.calls[0][1].body).messages[0].content as string;
+        expect(sistema).toMatch(/^Seja breve\./);
+        expect(sistema).not.toContain('INFORMAÇÕES DA VIAGEM');
       });
+    });
+  });
 
-      it('conversa sem viagem própria herda a viagem informada na mensagem; viagem apagada não gera contexto', async () => {
-        banco.quando('FROM travel.trips WHERE id = $1', []);
-        fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
-        await uc.conversar(USER, 'conv-1', 'oi', TRIP);
-        expect(banco.executadas('FROM travel.trips WHERE id = $1')[0].parametros).toEqual([TRIP]);
-        expect(JSON.parse(fetchFalso.mock.calls[0][1].body).messages[0].content).toBe('Seja breve.');
+  describe('conversaDaViagem e limparDaViagem (KAN-197)', () => {
+    it.each([
+      ['pt-BR', 'Olá! Que legal que sua viagem está saindo do papel!', 'Conte comigo, Ana!'],
+      ['en', 'Hi! How great that your trip is getting off the ground!', 'Count on me, Ana!'],
+      ['es', '¡Hola! ¡Qué bueno que tu viaje está saliendo del papel!', '¡Cuenta conmigo, Ana!'],
+    ])('AC-O3: viagem sem mensagens devolve boas-vindas em %s com o primeiro nome, sem gravar', async (locale, inicio, fim) => {
+      banco
+        .quando('FROM identity.user_preferences', [{ locale }])
+        .quando('SELECT display_name FROM identity.user_profiles', [{ display_name: 'Ana Maria Souza' }])
+        .quando('SELECT id FROM maya.maya_conversations WHERE user_id = $1 AND trip_id = $2', []);
+      const r = await uc.conversaDaViagem(USER, TRIP);
+      expect(r).toMatchObject({ conversationId: null, tripId: TRIP, welcome: true, plan: 'free' });
+      const texto = (r as { messages: { content: string; role: string; id: string | null }[] }).messages[0];
+      expect(texto).toMatchObject({ role: 'assistant', id: null });
+      expect(texto.content.startsWith(inicio)).toBe(true);
+      expect(texto.content.endsWith(fim)).toBe(true);
+      expect(texto.content).not.toMatch(/alterações|changes to your trip|cambios/i);
+      expect(banco.executadas('INSERT')).toHaveLength(0);
+    });
+
+    it('devolve o histórico da conversa da viagem em ordem quando existe', async () => {
+      banco
+        .quando('SELECT id FROM maya.maya_conversations WHERE user_id = $1 AND trip_id = $2', [{ id: 'conv-trip' }])
+        .quando('SELECT id, role, content, created_at FROM maya.maya_messages', [
+          { id: 'm1', role: 'user', content: 'oi', created_at: new Date('2026-12-05T10:00:00Z') },
+        ]);
+      expect(await uc.conversaDaViagem(USER, TRIP)).toEqual({
+        conversationId: 'conv-trip',
+        tripId: TRIP,
+        plan: 'free',
+        welcome: false,
+        messages: [{ id: 'm1', role: 'user', content: 'oi', createdAt: '2026-12-05T10:00:00.000Z' }],
       });
+    });
+
+    it('AC-O5: GET e limpar em viagem alheia → viagem, sem apagar nada', async () => {
+      banco.quando('SELECT 1 FROM travel.trips viagem', []);
+      expect(await uc.conversaDaViagem(USER, TRIP)).toBe('viagem');
+      expect(await uc.limparDaViagem(USER, TRIP)).toBe('viagem');
+      expect(banco.executadas('DELETE')).toHaveLength(0);
+    });
+
+    it('AC-O6: limpar apaga feedback e mensagens só das conversas da pessoa naquela viagem', async () => {
+      banco
+        .quando('SELECT id FROM maya.maya_conversations WHERE user_id = $1 AND trip_id = $2', [{ id: 'conv-trip' }])
+        .quando('DELETE FROM maya.maya_feedback', [])
+        .quando('DELETE FROM maya.maya_messages', [[{ id: 'm1' }, { id: 'm2' }], 2])
+        .quando('UPDATE maya.maya_conversations SET updated_at = clock_timestamp() WHERE id = ANY', []);
+      expect(await uc.limparDaViagem(USER, TRIP)).toEqual({ tripId: TRIP, cleared: 2 });
+      expect(banco.executadas('SELECT id FROM maya.maya_conversations WHERE user_id = $1 AND trip_id = $2')[0].parametros).toEqual([USER, TRIP]);
+      expect(banco.executadas('DELETE FROM maya.maya_messages')[0].parametros).toEqual([['conv-trip']]);
+      expect(banco.executadas('maya_usage')).toHaveLength(0);
+    });
+
+    it('limpar sem conversa não apaga nada', async () => {
+      banco.quando('SELECT id FROM maya.maya_conversations WHERE user_id = $1 AND trip_id = $2', []);
+      expect(await uc.limparDaViagem(USER, TRIP)).toEqual({ tripId: TRIP, cleared: 0 });
+      expect(banco.executadas('DELETE')).toHaveLength(0);
     });
   });
 
@@ -382,9 +559,9 @@ describe('MayaUseCase', () => {
         expect(await uc.sandbox('x', 'oi')).toBe('ausente');
       });
 
-      it('sem chave devolve o fallback com o nome do agente e não grava nada', async () => {
+      it('KAN-196: sem chave devolve maya_unavailable (sem resposta falsa) e não grava nada', async () => {
         const r = await uc.sandbox('a1', 'oi');
-        expect(r).toEqual({ answer: 'Maya drawer: Posso tirar a dúvida. Eu não crio viagem, não lanço gasto e não mudo o roteiro.' });
+        expect(r).toEqual({ erro: 'maya_unavailable', conversationId: null, message: DESCULPA_MAYA['pt-BR'] });
         expect(banco.executadas('INSERT')).toHaveLength(0);
       });
 
