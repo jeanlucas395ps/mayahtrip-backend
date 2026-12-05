@@ -350,6 +350,47 @@ describe('ResolucaoLugarService (KAN-192)', () => {
       expect(catalogo.upserts).toHaveLength(0);
     });
 
+    describe('KAN-153 (QA 10564): parada sem lugar cujo nome só existe longe da cidade declarada', () => {
+      const paradaRamiro = { ...paradaPorto, id: 's-ramiro-porto', title: 'Cervejaria Ramiro', location_name: 'Cervejaria Ramiro' };
+      const destinosPorto = [{ id: 'city-porto', name: 'Porto', lat: 41.15, lng: -8.61 }];
+      const rotas = (): Rota[] => [
+        ['FROM geography.cities', [cidadePorto]],
+        ['FROM catalog.places', []],
+        ['UPDATE itinerary.itinerary_stops', []],
+        ['DELETE FROM itinerary.itinerary_transfers', []],
+        ['DELETE FROM itinerary.itinerary_stops', []],
+      ];
+      const deletes = () => query.mock.calls.filter((c) => String(c[0]).startsWith('DELETE')).map((c) => [String(c[0]), c[1]]);
+
+      it('«Cervejaria Ramiro» marcada como Porto e o Google só a acha em Lisboa (274 km) → a parada é apagada (com as transferências)', async () => {
+        google.itemsText = [
+          { placeId: 'g-ramiro', name: 'Cervejaria Ramiro', lat: 38.7206, lng: -9.1356, types: ['restaurant', 'establishment'], photoReference: 'f' },
+        ];
+        sql(...rotas());
+        const r = await servico().resolverParada(paradaRamiro, destinosPorto);
+        expect(r).toMatchObject({ stopId: 's-ramiro-porto', placeId: null, fonte: 'not_found', removida: true });
+        expect(catalogo.upserts).toHaveLength(0);
+        expect(deletes()).toEqual([
+          ['DELETE FROM itinerary.itinerary_transfers WHERE from_stop_id = $1 OR to_stop_id = $1', ['s-ramiro-porto']],
+          ['DELETE FROM itinerary.itinerary_stops WHERE id = $1', ['s-ramiro-porto']],
+        ]);
+      });
+
+      it('na dúvida mantém: nada relevante no Google, ou homónimo longe mas a menos de 150 km, ou parada com coordenadas', async () => {
+        sql(...rotas());
+        google.itemsText = [];
+        expect((await servico().resolverParada(paradaRamiro, destinosPorto)).removida).toBeUndefined();
+        cache.store.clear();
+        // Braga (~50 km do Porto): fora do raio da cidade, mas é um bate-volta possível.
+        google.itemsText = [{ placeId: 'g-braga', name: 'Cervejaria Ramiro', lat: 41.5454, lng: -8.4265, types: ['restaurant'] }];
+        expect((await servico().resolverParada(paradaRamiro, destinosPorto)).removida).toBeUndefined();
+        cache.store.clear();
+        google.itemsText = [{ placeId: 'g-ramiro', name: 'Cervejaria Ramiro', lat: 38.7206, lng: -9.1356, types: ['restaurant'] }];
+        expect((await servico().resolverParada({ ...paradaRamiro, location_lat: 41.14, location_lng: -8.61 }, destinosPorto)).removida).toBeUndefined();
+        expect(deletes()).toEqual([]);
+      });
+    });
+
     it('«Transição para Belém» (viagem só Lisboa) nunca consulta Redis, catálogo nem Google', async () => {
       google.itemsText = [{ placeId: 'g-aero', name: 'Aeroporto Internacional de Belém', lat: -1.385, lng: -48.481, types: ['airport'] }];
       const r = await servico().resolverParada(

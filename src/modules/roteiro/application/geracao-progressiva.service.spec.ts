@@ -702,7 +702,8 @@ describe('GeracaoProgressivaService', () => {
       const openai = new FakeOpenAi([dia]);
       sql(
         ['JOIN geography.cities c ON c.id = td.city_id', [{ latitude: '41.15', longitude: '-8.61' }]],
-        ['FROM geography.cities WHERE', [{ name: 'Lisboa', latitude: '38.72', longitude: '-9.14' }]],
+        // geography.cities usa o nome GeoNames («Lisbon»); «Lisboa» casa pela tradução (KAN-153, QA 10564).
+        ['geographic_translations', [{ name: 'Lisbon', latitude: '38.72', longitude: '-9.14' }]],
         ...contextoPadrao(1, 'calmo', [{ nome: 'Porto' }]).rotas,
       );
       const s = servicoIa(openai);
@@ -717,7 +718,34 @@ describe('GeracaoProgressivaService', () => {
       expect(eventos.at(-1)).toMatchObject({ type: 'done' });
     });
 
-    it('KAN-192 (QA 10545, b): sem coordenadas (cidade desconhecida no catálogo) a regra não age', async () => {
+    it('KAN-153 (QA 10564): cidade fora dos destinos que não se resolve (sem cidade no catálogo nem coordenadas) não entra no roteiro', async () => {
+      const dia = JSON.stringify({
+        city: 'Porto',
+        activities: [
+          atividade('Livraria Lello', 'Porto', { time: '09:00' }),
+          atividade('Ribeira', 'Porto', { time: '11:00' }),
+          atividade('Café Majestic', 'Porto', { time: '12:30' }),
+          atividade('Transição para Lisboa', 'Porto', {
+            time: '13:00', style: 'transporte', transition: true, fromCity: 'Porto', toCity: 'Lisboa', duration: '180m',
+          }),
+          atividade('Castelo de São Jorge', 'Lisboa', { time: '18:00' }),
+        ],
+      });
+      const openai = new FakeOpenAi([dia]);
+      sql(
+        ['JOIN geography.cities c ON c.id = td.city_id', [{ latitude: '41.15', longitude: '-8.61' }]],
+        ...contextoPadrao(1, 'calmo', [{ nome: 'Porto' }]).rotas,
+      );
+      await servicoIa(openai).rodar('j', 'v', 'it');
+      const inseridas = query.mock.calls
+        .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
+        .map((c) => String((c[1] as unknown[])[1]));
+      expect(inseridas).toEqual(expect.arrayContaining(['Livraria Lello', 'Ribeira', 'Café Majestic']));
+      expect(inseridas).not.toContain('Castelo de São Jorge');
+      expect(inseridas).not.toContain('Transição para Lisboa');
+    });
+
+    it('KAN-192 (QA 10545, b): sem coordenadas dos destinos não há como medir — a regra de distância não age', async () => {
       const dia = JSON.stringify({
         city: 'Porto',
         activities: [
@@ -730,10 +758,7 @@ describe('GeracaoProgressivaService', () => {
         ],
       });
       const openai = new FakeOpenAi([dia]);
-      sql(
-        ['JOIN geography.cities c ON c.id = td.city_id', [{ latitude: '41.15', longitude: '-8.61' }]],
-        ...contextoPadrao(1, 'calmo', [{ nome: 'Porto' }]).rotas,
-      );
+      sql(...contextoPadrao(1, 'calmo', [{ nome: 'Porto' }]).rotas);
       await servicoIa(openai).rodar('j', 'v', 'it');
       const inseridas = query.mock.calls
         .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
