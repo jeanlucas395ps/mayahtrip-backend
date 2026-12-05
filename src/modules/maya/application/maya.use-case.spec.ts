@@ -1,7 +1,8 @@
+import { Logger } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BancoFalso } from '../../../testing/banco-falso';
 import { OpenAiCliente } from '../infrastructure/openai/openai.cliente';
-import { AgenteNovo, MayaUseCase } from './maya.use-case';
+import { AgenteNovo, DESCULPA_MAYA, MayaUseCase, desculpaMaya } from './maya.use-case';
 
 const USER = 'user-1';
 const TRIP = 'trip-1';
@@ -96,6 +97,8 @@ describe('MayaUseCase', () => {
     });
 
     it('bloqueia no limite diário do plano free (20) mas libera o PRO', async () => {
+      process.env.OPENAI_API_KEY = 'sk';
+      fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
       banco.quando('FROM maya.maya_usage', [{ total: '20' }]);
       expect(await uc.conversar(USER, null, 'oi')).toBe('cota');
       expect(banco.executadas('INSERT INTO maya.maya_messages')).toHaveLength(0);
@@ -106,6 +109,8 @@ describe('MayaUseCase', () => {
     });
 
     it('conta uso fora de número como zero (não bloqueia)', async () => {
+      process.env.OPENAI_API_KEY = 'sk';
+      fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
       banco.quando('FROM maya.maya_usage', []);
       expect(await uc.conversar(USER, null, 'oi')).toMatchObject({ plan: 'free' });
     });
@@ -122,28 +127,35 @@ describe('MayaUseCase', () => {
       expect(banco.executadas('INSERT INTO maya.maya_messages')).toHaveLength(0);
     });
 
-    it('sem chave da OpenAI responde o fallback no idioma da pessoa e registra mensagens e uso', async () => {
+    it('KAN-196 AC-O2: sem chave da OpenAI → maya_unavailable com a desculpa no idioma; guarda só a mensagem do usuário', async () => {
       const r = await uc.conversar(USER, null, 'Qual o melhor bairro?');
       expect(r).toEqual({
+        erro: 'maya_unavailable',
         conversationId: 'conv-1',
-        messageId: 'msg-9',
-        plan: 'free',
-        answer: 'I can answer the question. I do not create a trip, add an expense, or change the itinerary.',
+        message: "Sorry, I'm having trouble answering right now. Could you try again?",
       });
       expect(fetchFalso).not.toHaveBeenCalled();
       expect(banco.executadas('INSERT INTO maya.maya_conversations')[0].parametros).toEqual([USER, null, 'Qual o melhor bairro?']);
       expect(banco.executadas('INSERT INTO maya.maya_messages (conversation_id, role, content) VALUES')[0].parametros).toEqual(['conv-1', 'Qual o melhor bairro?']);
-      expect(banco.executadas('INSERT INTO maya.maya_messages (conversation_id, role, content, model)')[0].parametros).toEqual(['conv-1', (r as { answer: string }).answer, 'gpt-4o-mini']);
-      expect(banco.executadas('INSERT INTO maya.maya_usage')[0].parametros[2]).toBe('gpt-4o-mini');
+      expect(banco.executadas('INSERT INTO maya.maya_messages (conversation_id, role, content, model)')).toHaveLength(0);
+      expect(banco.executadas('INSERT INTO maya.maya_usage')).toHaveLength(0);
     });
 
-    it('usa o idioma pt-BR quando a pessoa não tem preferência e quando o idioma não tem fallback', async () => {
+    it('KAN-196: desculpa em pt-BR sem preferência ou com idioma desconhecido; es e en traduzidos', async () => {
       banco.quando('FROM identity.user_preferences', []);
-      expect(await uc.conversar(USER, null, 'oi')).toMatchObject({ answer: expect.stringContaining('Posso tirar a dúvida') });
+      expect(await uc.conversar(USER, null, 'oi')).toMatchObject({ message: expect.stringContaining('Desculpe, estou com dificuldades') });
       banco.quando('FROM identity.user_preferences', [{ locale: 'es' }]);
-      expect(await uc.conversar(USER, null, 'oi')).toMatchObject({ answer: expect.stringContaining('Puedo resolver la duda') });
+      expect(await uc.conversar(USER, null, 'oi')).toMatchObject({ message: expect.stringContaining('Lo siento') });
       banco.quando('FROM identity.user_preferences', [{ locale: 'fr' }]);
-      expect(await uc.conversar(USER, null, 'oi')).toMatchObject({ answer: expect.stringContaining('Posso tirar a dúvida') });
+      expect(await uc.conversar(USER, null, 'oi')).toMatchObject({ message: expect.stringContaining('Desculpe, estou com dificuldades') });
+      expect(desculpaMaya('en-US')).toBe(DESCULPA_MAYA.en);
+      expect(desculpaMaya('pt')).toBe(DESCULPA_MAYA['pt-BR']);
+    });
+
+    it('KAN-196: nenhum caminho grava a antiga RESPOSTA_FALLBACK', async () => {
+      await uc.conversar(USER, null, 'oi');
+      const textos = banco.executadas('INSERT INTO maya.maya_messages').flatMap((q) => q.parametros.map(String));
+      expect(textos.join(' ')).not.toMatch(/Posso tirar a dúvida|I can answer the question|Puedo resolver la duda/);
     });
 
     it('trunca o título da conversa em 80 caracteres', async () => {
@@ -211,15 +223,37 @@ describe('MayaUseCase', () => {
       });
 
       it.each([
-        ['HTTP de erro', () => fetchFalso.mockResolvedValue(respostaOpenAi('x', false))],
-        ['rede fora', () => fetchFalso.mockRejectedValue(new Error('rede'))],
-        ['resposta sem texto', () => fetchFalso.mockResolvedValue(respostaOpenAi('   '))],
-        ['resposta sem choices', () => fetchFalso.mockResolvedValue({ ok: true, json: async () => ({}) })],
-      ])('%s: responde o fallback e o fluxo segue', async (_nome, preparar) => {
+        ['HTTP 401 (chave inválida)', () => fetchFalso.mockResolvedValue({ ...respostaOpenAi('x', false), status: 401 }), 'openai_error', 401],
+        ['HTTP 429', () => fetchFalso.mockResolvedValue({ ...respostaOpenAi('x', false), status: 429 }), 'openai_rate_limit', null],
+        ['HTTP 503', () => fetchFalso.mockResolvedValue({ ...respostaOpenAi('x', false), status: 503 }), 'openai_error', 503],
+        ['rede fora', () => fetchFalso.mockRejectedValue(new Error('rede')), 'openai_error', null],
+        ['timeout', () => fetchFalso.mockRejectedValue(Object.assign(new Error('x'), { name: 'TimeoutError' })), 'openai_timeout', null],
+        ['resposta sem texto', () => fetchFalso.mockResolvedValue(respostaOpenAi('   ')), 'openai_invalid_response', null],
+        ['resposta sem choices', () => fetchFalso.mockResolvedValue({ ok: true, json: async () => ({}) }), 'openai_invalid_response', null],
+      ])('KAN-196 AC-O2: %s → maya_unavailable, sem assistant nem uso, log sem texto nem chave', async (_nome, preparar, motivo, status) => {
         preparar();
-        const r = await uc.conversar(USER, null, 'oi');
-        expect(r).toMatchObject({ answer: expect.stringContaining('I can answer the question') });
-        expect(banco.executadas('INSERT INTO maya.maya_usage')).toHaveLength(1);
+        const avisos: string[] = [];
+        const espiao = vi.spyOn(Logger.prototype, 'warn').mockImplementation((m: unknown) => {
+          avisos.push(String(m));
+        });
+        const r = await uc.conversar(USER, null, 'segredo pessoal do viajante');
+        espiao.mockRestore();
+        expect(r).toMatchObject({ erro: 'maya_unavailable', conversationId: 'conv-1' });
+        expect(banco.executadas('INSERT INTO maya.maya_usage')).toHaveLength(0);
+        expect(banco.executadas('INSERT INTO maya.maya_messages (conversation_id, role, content, model)')).toHaveLength(0);
+        const log = avisos.map((a) => JSON.parse(a)).find((a) => a.evento === 'maya_openai_falha');
+        expect(log).toMatchObject({ evento: 'maya_openai_falha', modelo: 'gpt-4o-mini', motivo, status });
+        expect(typeof log.latenciaMs).toBe('number');
+        expect(avisos.join(' ')).not.toContain('segredo pessoal');
+        expect(avisos.join(' ')).not.toContain('sk-teste');
+      });
+
+      it('KAN-196: chamada usa timeout de 30 s (como no PHP)', async () => {
+        const espiao = vi.spyOn(AbortSignal, 'timeout');
+        fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
+        await uc.conversar(USER, null, 'oi');
+        expect(espiao).toHaveBeenCalledWith(30_000);
+        espiao.mockRestore();
       });
 
       it('injeta o contexto da viagem (datas, destinos e paradas) no prompt de sistema', async () => {
@@ -382,9 +416,9 @@ describe('MayaUseCase', () => {
         expect(await uc.sandbox('x', 'oi')).toBe('ausente');
       });
 
-      it('sem chave devolve o fallback com o nome do agente e não grava nada', async () => {
+      it('KAN-196: sem chave devolve maya_unavailable (sem resposta falsa) e não grava nada', async () => {
         const r = await uc.sandbox('a1', 'oi');
-        expect(r).toEqual({ answer: 'Maya drawer: Posso tirar a dúvida. Eu não crio viagem, não lanço gasto e não mudo o roteiro.' });
+        expect(r).toEqual({ erro: 'maya_unavailable', conversationId: null, message: DESCULPA_MAYA['pt-BR'] });
         expect(banco.executadas('INSERT')).toHaveLength(0);
       });
 

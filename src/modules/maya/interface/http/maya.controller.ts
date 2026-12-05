@@ -2,7 +2,7 @@ import { Body, Controller, Get, HttpCode, HttpException, HttpStatus, Inject, Par
 import { ApiTags } from '@nestjs/swagger';
 import { IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface/http/guards/access-token.guard';
-import { MayaUseCase } from '../../application/maya.use-case';
+import { MayaIndisponivel, MayaUseCase, eIndisponivel } from '../../application/maya.use-case';
 
 class MensagemDto {
   @IsString()
@@ -63,18 +63,33 @@ export class MayaController {
   }
 }
 
-async function responder<T>(pedido: Promise<T | 'ausente' | 'sem-agente' | 'cota' | 'viagem'>): Promise<T> {
+type FalhaMaya = 'ausente' | 'sem-agente' | 'cota' | 'viagem' | MayaIndisponivel;
+
+/** KAN-196: todo erro da Maya leva um `code` estável; falha da OpenAI vira 503 maya_unavailable. */
+export async function responder<T>(pedido: Promise<T | FalhaMaya>): Promise<T> {
   const resultado = await pedido;
-  if (resultado === 'ausente') throw new HttpException({ message: 'Conversa não encontrada.' }, HttpStatus.NOT_FOUND);
-  if (resultado === 'sem-agente') throw new HttpException({ message: 'Nenhum agente ativo.' }, HttpStatus.CONFLICT);
-  if (resultado === 'viagem') throw new HttpException({ message: 'Viagem não encontrada.' }, HttpStatus.NOT_FOUND);
+  if (resultado === 'ausente') {
+    throw new HttpException({ code: 'conversation_not_found', message: 'Conversa não encontrada.' }, HttpStatus.NOT_FOUND);
+  }
+  if (resultado === 'sem-agente') {
+    throw new HttpException({ code: 'agent_missing', message: 'Nenhum agente ativo.' }, HttpStatus.CONFLICT);
+  }
+  if (resultado === 'viagem') {
+    throw new HttpException({ code: 'trip_not_found', message: 'Viagem não encontrada.' }, HttpStatus.NOT_FOUND);
+  }
   if (resultado === 'cota') {
     throw new HttpException(
-      { message: 'Limite diário da Maya atingido. Assine o PRO ou volte amanhã.' },
+      { code: 'quota_exceeded', message: 'Limite diário da Maya atingido. Assine o PRO ou volte amanhã.' },
       HttpStatus.TOO_MANY_REQUESTS,
     );
   }
-  return resultado;
+  if (eIndisponivel(resultado)) {
+    throw new HttpException(
+      { code: resultado.erro, message: resultado.message, conversationId: resultado.conversationId },
+      HttpStatus.SERVICE_UNAVAILABLE,
+    );
+  }
+  return resultado as T;
 }
 
 function corpo<T>(tipo: new () => T): ValidationPipe {

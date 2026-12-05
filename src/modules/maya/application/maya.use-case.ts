@@ -1,6 +1,8 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { OpenAiCliente, AgenteOpenAi, MensagemOpenAi } from '../infrastructure/openai/openai.cliente';
+import { ErroOpenAiError } from '../domain/openai.erros';
+import { TIMEOUT_MAYA_DRAWER_S } from '../../admin/infrastructure/persistence/seeds/agente-maya-drawer';
 
 export interface Agente {
   id: string;
@@ -28,11 +30,30 @@ export interface AgenteNovo {
   sortOrder: number;
 }
 
-const RESPOSTA_FALLBACK: Record<string, string> = {
-  'pt-BR': 'Posso tirar a dúvida. Eu não crio viagem, não lanço gasto e não mudo o roteiro.',
-  en: 'I can answer the question. I do not create a trip, add an expense, or change the itinerary.',
-  es: 'Puedo resolver la duda. No creo el viaje, no cargo un gasto y no cambio el itinerario.',
+/**
+ * KAN-196: desculpa explícita do PHP (TripChatController L296) quando a OpenAI
+ * falha. Vai no corpo do 503 maya_unavailable; nunca é gravada como resposta.
+ */
+export const DESCULPA_MAYA: Record<string, string> = {
+  'pt-BR': 'Desculpe, estou com dificuldades para responder no momento. Pode tentar novamente?',
+  en: "Sorry, I'm having trouble answering right now. Could you try again?",
+  es: 'Lo siento, tengo dificultades para responder en este momento. ¿Puedes intentarlo de nuevo?',
 };
+
+export function desculpaMaya(locale: string | null | undefined): string {
+  const chave = (locale ?? '').trim();
+  return DESCULPA_MAYA[chave] ?? DESCULPA_MAYA[chave.split(/[-_]/)[0]] ?? DESCULPA_MAYA['pt-BR'];
+}
+
+/** Resultado de falha da OpenAI: o controller devolve 503 com code maya_unavailable. */
+export type MayaIndisponivel = { erro: 'maya_unavailable'; message: string; conversationId: string | null };
+
+export function eIndisponivel(valor: unknown): valor is MayaIndisponivel {
+  return !!valor && typeof valor === 'object' && (valor as { erro?: string }).erro === 'maya_unavailable';
+}
+
+/** Timeout do chat da Maya, como no PHP (MayaBDrawerAgenteService, 30 s). */
+const TIMEOUT_MAYA_MS = TIMEOUT_MAYA_DRAWER_S * 1000;
 
 /** Prompt estilo Maya B drawer do myiatrip legado — conselheira de viagem, sem mutar dados. */
 const PROMPT_DRAWER = `Você é Maya, assistente de viagem do MayahTrip (como o antigo Maya B drawer).
@@ -47,6 +68,8 @@ const COTA_PRO_DIA = Number(process.env.MAYA_PRO_DAILY_LIMIT || 1000);
 
 @Injectable()
 export class MayaUseCase {
+  private readonly log = new Logger(MayaUseCase.name);
+
   constructor(
     @Inject(DataSource) private readonly dados: DataSource,
     @Inject(OpenAiCliente) private readonly openai: OpenAiCliente,
@@ -86,7 +109,14 @@ export class MayaUseCase {
     conversationId: string | null,
     content: string,
     tripId: string | null = null,
-  ): Promise<{ conversationId: string; messageId: string; answer: string; plan: 'free' | 'pro' } | 'ausente' | 'sem-agente' | 'cota' | 'viagem'> {
+  ): Promise<
+    | { conversationId: string; messageId: string; answer: string; plan: 'free' | 'pro' }
+    | MayaIndisponivel
+    | 'ausente'
+    | 'sem-agente'
+    | 'cota'
+    | 'viagem'
+  > {
     const agente = await this.agenteAtivo();
     if (!agente) return 'sem-agente';
     const locale = await this.localeDe(userId);
@@ -133,16 +163,19 @@ export class MayaUseCase {
     ];
 
     const chamada = await this.chamarOpenAi(agente.modelName, agente.maxTokens, agente.temperature, mensagensOpenAi);
-    const resposta = chamada?.conteudo ?? RESPOSTA_FALLBACK[locale] ?? RESPOSTA_FALLBACK['pt-BR'];
+    // KAN-196: sem resposta falsa. A mensagem do usuário fica gravada para reenviar;
+    // nada de linha assistant nem de maya_usage (a cota não é consumida).
+    if (!chamada) return { erro: 'maya_unavailable', message: desculpaMaya(locale), conversationId: conversa };
+    const resposta = chamada.conteudo;
 
     const assistente = await this.dados.query<{ id: string }[]>(
       `INSERT INTO maya.maya_messages (conversation_id, role, content, model) VALUES ($1, 'assistant', $2, $3) RETURNING id`,
-      [conversa, resposta, chamada?.modelo ?? agente.modelName],
+      [conversa, resposta, chamada.modelo || agente.modelName],
     );
     await this.dados.query(
       `INSERT INTO maya.maya_usage (user_id, conversation_id, model, input_tokens, output_tokens)
        VALUES ($1, $2, $3, $4, $5)`,
-      [userId, conversa, chamada?.modelo ?? agente.modelName, chamada?.tokensEntrada ?? 0, chamada?.tokensSaida ?? 0],
+      [userId, conversa, chamada.modelo || agente.modelName, chamada.tokensEntrada, chamada.tokensSaida],
     );
     return { conversationId: conversa, messageId: assistente[0].id, answer: resposta, plan: plano };
   }
@@ -249,14 +282,15 @@ export class MayaUseCase {
     return this.listarAgentes();
   }
 
-  async sandbox(id: string, question: string): Promise<{ answer: string } | 'ausente'> {
+  async sandbox(id: string, question: string): Promise<{ answer: string } | MayaIndisponivel | 'ausente'> {
     const agente = await this.porId(id);
     if (!agente) return 'ausente';
     const chamada = await this.chamarOpenAi(agente.modelName, agente.maxTokens, agente.temperature, [
       { role: 'system', content: agente.prompts?.trim() || PROMPT_DRAWER },
       { role: 'user', content: question || 'Olá' },
     ]);
-    return { answer: chamada?.conteudo ?? `${agente.name}: ${RESPOSTA_FALLBACK['pt-BR']}` };
+    if (!chamada) return { erro: 'maya_unavailable', message: desculpaMaya('pt-BR'), conversationId: null };
+    return { answer: chamada.conteudo };
   }
 
   private async participaDaViagem(userId: string, tripId: string): Promise<boolean> {
@@ -344,10 +378,11 @@ export class MayaUseCase {
       prompts: '',
       maxTokens: Math.min(Math.max(maxTokens || 800, 64), 4000),
       temperature: Number.isFinite(temperature) ? temperature : 0.2,
-      timeoutMs: 60_000,
+      timeoutMs: TIMEOUT_MAYA_MS,
       responseFormat: 'text',
       conversationType: 'trip_advisor',
     };
+    const inicio = Date.now();
     try {
       const resposta = await this.openai.completar({
         tipoAgente: 'trip_advisor',
@@ -363,7 +398,17 @@ export class MayaUseCase {
         tokensEntrada: resposta.tokensEntrada,
         tokensSaida: resposta.tokensSaida,
       };
-    } catch {
+    } catch (erro) {
+      // Log estruturado sem o texto do usuário nem a chave (KAN-196).
+      this.log.warn(
+        JSON.stringify({
+          evento: 'maya_openai_falha',
+          modelo: agente.modelName,
+          motivo: (erro as { code?: string })?.code ?? (erro instanceof Error ? erro.name : 'desconhecido'),
+          status: erro instanceof ErroOpenAiError ? (erro.status ?? null) : null,
+          latenciaMs: Date.now() - inicio,
+        }),
+      );
       return null;
     }
   }

@@ -54,15 +54,26 @@ describe('MayaController (HTTP)', () => {
   });
 
   it.each([
-    ['ausente', 404, 'Conversa não encontrada.'],
-    ['viagem', 404, 'Viagem não encontrada.'],
-    ['sem-agente', 409, 'Nenhum agente ativo.'],
-    ['cota', 429, 'Limite diário da Maya atingido. Assine o PRO ou volte amanhã.'],
-  ])('resultado "%s" vira HTTP %i com a mensagem em português', async (resultado, status, mensagem) => {
+    ['ausente', 404, 'conversation_not_found', 'Conversa não encontrada.'],
+    ['viagem', 404, 'trip_not_found', 'Viagem não encontrada.'],
+    ['sem-agente', 409, 'agent_missing', 'Nenhum agente ativo.'],
+    ['cota', 429, 'quota_exceeded', 'Limite diário da Maya atingido. Assine o PRO ou volte amanhã.'],
+  ])('resultado "%s" vira HTTP %i com code %s e a mensagem em português (KAN-196 AC-O3 para agent_missing)', async (resultado, status, code, mensagem) => {
     maya.conversar.mockResolvedValue(resultado);
     const res = await http().post('/v1/maya/conversations').send({ content: 'oi' });
     expect(res.status).toBe(status);
-    expect(res.body.message).toBe(mensagem);
+    expect(res.body).toMatchObject({ code, message: mensagem });
+  });
+
+  it('KAN-196 AC-O2: falha da OpenAI vira 503 maya_unavailable com a desculpa e o id da conversa (abrir e continuar)', async () => {
+    const falha = { erro: 'maya_unavailable', message: 'Lo siento, tengo dificultades…', conversationId: 'c1' };
+    maya.conversar.mockResolvedValue(falha);
+    for (const caminho of ['/v1/maya/conversations', '/v1/maya/conversations/c1/messages']) {
+      const res = await http().post(caminho).send({ content: 'oi' });
+      expect(res.status).toBe(503);
+      expect(res.body).toMatchObject({ code: 'maya_unavailable', message: falha.message, conversationId: 'c1' });
+      expect(res.body.answer).toBeUndefined();
+    }
   });
 
   it('lê a conversa e devolve 404 quando não é da conta', async () => {
