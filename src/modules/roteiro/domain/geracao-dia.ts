@@ -167,6 +167,9 @@ export function montarDadosDoDia(ctx: ContextoDia): Record<string, unknown> {
   };
 }
 
+/** KAN-153 (QA 10564): o mesmo raio da regra «cidade longe dos destinos» (DISTANCIA_BATE_VOLTA_MAX_KM). */
+export const DISTANCIA_BATE_VOLTA_PROMPT_KM = 150;
+
 export function montarMensagensDoDia(ctx: ContextoDia): { role: 'system' | 'user'; content: string }[] {
   const dayData = montarDadosDoDia(ctx);
   const preferencias: string[] = [];
@@ -180,6 +183,9 @@ export function montarMensagensDoDia(ctx: ContextoDia): { role: 'system' | 'user
     'Destinos da viagem (ordenados; VOCÊ escolhe a cidade de cada parada e quando há transição): ' +
       (ctx.trip.destinations.join(', ') || 'a definir') +
       '.',
+    // KAN-153 (QA 10564): cidades permitidas. Fora dos destinos só passeio de um dia perto deles.
+    `Cidades permitidas: ${ctx.trip.destinations.join(', ') || 'os destinos da viagem'} e, no máximo, passeios de um dia a cidades a menos de ${DISTANCIA_BATE_VOLTA_PROMPT_KM} km delas. ` +
+      'Nunca coloque paradas, nem transições, em outras cidades da viagem que não estejam nessa lista, mesmo famosas ou do mesmo país.',
     'Devolva JSON com activities (time HH:mm, title, city, style, duration, location). ' +
       'Se mudar de cidade neste dia, inclua uma atividade de transição (style transporte ou type transition) com from_city, to_city, mode e duração.',
     // KAN-189 (retrabalho): cidade coerente por dia; a troca de cidade só existe com transição.
@@ -195,7 +201,8 @@ export function montarMensagensDoDia(ctx: ContextoDia): { role: 'system' | 'user
     `Inclua no mínimo ${MIN_ATIVIDADES_POR_DIA} atividades que não sejam transição, distribuídas pelo dia (manhã, tarde e noite), mesmo no último dia.`,
     // KAN-192 (retrabalho AC-O5): sem nome real o Google não acha foto nem coordenadas.
     'Em cada atividade que não seja transição, location.name é o nome próprio e real de um lugar que existe no Google Maps ' +
-      '(ex.: «Cervejaria Ramiro», «Torre de Belém», «Ribeira»), sem verbos nem refeição («Jantar no…»). ' +
+      // KAN-153 (QA 10564): o exemplo antigo («Cervejaria Ramiro», de Lisboa) era copiado pelo modelo para o Porto.
+      'na cidade daquela parada (o nome que aparece no Google Maps), sem verbos nem refeição («Jantar no…»). ' +
       'Não crie atividades genéricas (chegada, check-in no hotel, «restaurante típico», «tempo livre»): escolha um lugar concreto.',
     'Não repita títulos de previous_days_summary. Não inclua place_id.',
     JSON.stringify(dayData),

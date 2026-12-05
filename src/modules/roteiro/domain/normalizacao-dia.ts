@@ -40,6 +40,18 @@ export function chaveCidade(cidade: string | null | undefined): string {
   return ALIASES[base] ?? base;
 }
 
+/**
+ * KAN-153 (QA 10564): grafias da mesma cidade para procurar em geography.cities, que usa o nome
+ * GeoNames (ex.: «Lisbon»), enquanto o modelo escreve «Lisboa». Inclui a forma sem acento e o alias inverso.
+ */
+export function variantesDeCidade(cidade: string | null | undefined): string[] {
+  const bruto = (cidade ?? '').split(',')[0].toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!bruto) return [];
+  const chave = chaveCidade(cidade);
+  const inversos = Object.entries(ALIASES).filter(([, v]) => v === chave).map(([k]) => k);
+  return [...new Set([bruto, chave, ...inversos].filter(Boolean))];
+}
+
 export function mesmaCidade(a: string | null | undefined, b: string | null | undefined): boolean {
   const ka = chaveCidade(a);
   const kb = chaveCidade(b);
@@ -99,6 +111,21 @@ export function cidadeFinalDoDia(atividades: AtividadeValida[], padrao: string |
   return padrao;
 }
 
+/**
+ * KAN-153 (QA 10564): destino da viagem em que o viajante dorme ao fim do dia. Bate-volta (ex.: Cascais
+ * a partir de Sintra) não conta: a última parada ou chegada num DESTINO é que vale.
+ */
+export function destinoFinalDoDia(atividades: AtividadeValida[], destinos: string[], padrao: string | null): string | null {
+  const ordenadas = ordenar(atividades);
+  for (let i = ordenadas.length - 1; i >= 0; i -= 1) {
+    const a = ordenadas[i];
+    if (mudaDeCidade(a) && ehCidadeDoDestino(a.toCity, destinos)) return a.toCity;
+    if (mudaDeCidade(a) && ehCidadeDoDestino(a.fromCity, destinos)) return a.fromCity; // saiu para um bate-volta
+    if (!a.transition && a.city && ehCidadeDoDestino(a.city, destinos)) return a.city;
+  }
+  return padrao;
+}
+
 export type OpcoesNormalizacao = {
   /** Cidade em que o viajante termina o dia anterior (null no dia 1). */
   cidadeInicial: string | null;
@@ -112,6 +139,17 @@ export type OpcoesNormalizacao = {
    * (ex.: Lisboa numa viagem só do Porto). Paradas e transições nelas saem do dia.
    */
   cidadesLonge?: string[];
+  /**
+   * KAN-153 (QA 10564): cidades fora dos destinos, conhecidas e perto deles (bate-volta, ex.: Sintra).
+   * Uma parada numa delas sem transição antes ganha uma transição sintética (a transição não conta no teto).
+   */
+  cidadesBateVolta?: string[];
+  /**
+   * KAN-153 (QA 10564): de quais destinos cada bate-volta fica perto. Um bate-volta só vale a partir de um
+   * destino perto dele (Lisboa numa viagem Porto + Sintra só a partir de Sintra, nunca saindo do Porto).
+   * Cidade sem entrada (ou lista vazia) não é restringida.
+   */
+  bateVoltaPertoDe?: Record<string, string[]>;
 };
 
 export type DiaNormalizado = {
@@ -191,6 +229,17 @@ export function normalizarDia(brutasTodas: AtividadeValida[], opcoes: OpcoesNorm
     resultado.push(transicaoSintetica(inicial, inserir, lista));
     atual = inserir;
   }
+  const bateVolta = (c: string | null | undefined) =>
+    !!c && !ehCidadeDoDestino(c, destinos) && (opcoes.cidadesBateVolta ?? []).some((x) => mesmaCidade(x, c));
+  // Onde o viajante está naquele momento do dia (um bate-volta muda isto sem mudar `atual`).
+  let posicao: string | null = atual;
+  const foraDoAlcance = (c: string | null | undefined) => {
+    if (!c || !atual || ehCidadeDoDestino(c, destinos)) return false;
+    const entrada = Object.entries(opcoes.bateVoltaPertoDe ?? {}).find(([k]) => mesmaCidade(k, c));
+    if (!entrada || entrada[1].length === 0) return false;
+    const origem = atual;
+    return !entrada[1].some((d) => mesmaCidade(d, origem));
+  };
   for (const a of lista) {
     if (!a.transition && TITULO_DE_TRANSICAO.test(a.title) && !a.locationName) {
       // «Transição para X» sem lugar e sem troca de cidade é só deslocamento dentro da cidade.
@@ -220,16 +269,28 @@ export function normalizarDia(brutasTodas: AtividadeValida[], opcoes: OpcoesNorm
       const temParadaNoDestino = lista.some(
         (p) => !p.transition && p.time > a.time && mesmaCidade(p.city, a.toCity),
       );
-      if (!temParadaNoDestino) {
+      if (!temParadaNoDestino || foraDoAlcance(a.toCity)) {
         removidas.push(a.title);
         continue;
       }
-      resultado.push(a);
+      // KAN-153 (QA 10564): o bate-volta sai de onde o viajante está (não da origem que o modelo escreveu).
+      const origem = posicao ?? atual;
+      if (origem && mesmaCidade(origem, a.toCity)) {
+        removidas.push(a.title); // já está no bate-volta: a transição não leva a lugar nenhum
+        continue;
+      }
+      resultado.push(origem ? { ...a, fromCity: origem, city: origem } : a);
+      posicao = a.toCity;
       continue;
     }
     if (!atual || mesmaCidade(a.city, atual)) {
       resultado.push({ ...a, city: atual ?? a.city });
+      posicao = atual; // volta do bate-volta é implícita (KAN-189)
+    } else if (!ehCidadeDoDestino(a.city, destinos) && foraDoAlcance(a.city)) {
+      removidas.push(a.title); // KAN-153 (QA 10564): bate-volta longe de onde o viajante está
     } else if (!ehCidadeDoDestino(a.city, destinos)) {
+      // A transição de um bate-volta sem transição é inserida em garantirBateVoltas (passada final).
+      if (bateVolta(a.city)) posicao = a.city;
       resultado.push(a); // bairro/passeio fora dos destinos: não é outra cidade da viagem
     } else {
       removidas.push(a.title);
@@ -244,6 +305,11 @@ export function normalizarDia(brutasTodas: AtividadeValida[], opcoes: OpcoesNorm
   }
   // KAN-153 (QA 10551): o teto e o ajuste de horários tiram paradas depois da normalização; a regra
   // das transições roda por último, sobre o dia que vai de facto ser gravado.
+  finais = garantirBateVoltas(finais, {
+    destinos,
+    cidadesBateVolta: opcoes.cidadesBateVolta,
+    cidadeInicial: inserir ?? inicial ?? cidade,
+  }).atividades;
   const invariante = garantirTransicoes(ajustarHorarios(finais));
   removidas.push(...invariante.removidas);
   const ajustadas = invariante.atividades;
@@ -254,6 +320,59 @@ export function normalizarDia(brutasTodas: AtividadeValida[], opcoes: OpcoesNorm
     removidas,
     transicaoInserida: !!inserir,
   };
+}
+
+/**
+ * KAN-153 (QA 10564): passada final dos bate-voltas. Percorre o dia em ordem e, antes de cada parada num
+ * bate-volta (cidade fora dos destinos, perto deles) em que o viajante ainda não está, insere uma
+ * «Transição para X» entre a parada anterior e ela (hora = parada − 60 min, ou o meio do intervalo).
+ * A transição não conta no teto. Roda depois de juntar/reordenar (complemento), por isso não se perde.
+ */
+export function garantirBateVoltas(
+  atividades: AtividadeValida[],
+  opcoes: { destinos: string[]; cidadesBateVolta?: string[]; cidadeInicial?: string | null },
+): { atividades: AtividadeValida[]; inseridas: number } {
+  const { destinos } = opcoes;
+  const bateVolta = (c: string | null | undefined) =>
+    !!c && !ehCidadeDoDestino(c, destinos) && (opcoes.cidadesBateVolta ?? []).some((x) => mesmaCidade(x, c));
+  const ordenadas = ordenar(atividades);
+  if (!ordenadas.some((a) => !a.transition && bateVolta(a.city))) return { atividades: ordenadas, inseridas: 0 };
+  const primeiroDestino =
+    ordenadas.find((a) => !a.transition && ehCidadeDoDestino(a.city, destinos))?.city ??
+    ordenadas.find((a) => a.transition && ehCidadeDoDestino(a.fromCity, destinos))?.fromCity ??
+    destinos[0] ??
+    null;
+  let posicao: string | null = opcoes.cidadeInicial ?? primeiroDestino;
+  const saida: AtividadeValida[] = [];
+  let inseridas = 0;
+  for (const a of ordenadas) {
+    if (a.transition) {
+      saida.push(a);
+      if (mudaDeCidade(a)) posicao = a.toCity;
+      continue;
+    }
+    if (bateVolta(a.city) && posicao && !mesmaCidade(posicao, a.city)) {
+      const anterior = saida[saida.length - 1];
+      const s = paraMinutos(a.time);
+      const p = anterior ? paraMinutos(anterior.time) : null;
+      let t: number;
+      let parada = a;
+      if (p == null || s - 60 > p) t = Math.max(0, s - 60);
+      else if (s - p >= 2) t = p + Math.floor((s - p) / 2);
+      else {
+        t = p + 1;
+        parada = { ...a, time: deMinutos(p + 2) };
+      }
+      saida.push({ ...transicaoSintetica(posicao, a.city, []), time: deMinutos(t), durationMinutes: 60 });
+      saida.push(parada);
+      inseridas += 1;
+      posicao = a.city;
+      continue;
+    }
+    saida.push(a);
+    if (a.city && (ehCidadeDoDestino(a.city, destinos) || bateVolta(a.city))) posicao = a.city;
+  }
+  return { atividades: saida, inseridas };
 }
 
 /**
@@ -271,12 +390,14 @@ export function garantirTransicoes(atividades: AtividadeValida[]): { atividades:
   for (let i = ordenadas.length - 1; i >= 0; i -= 1) {
     const t = ordenadas[i];
     if (!t.transition) continue;
+    // KAN-153 (QA 10564): o item seguinte (mantido) decide — uma parada em X, ou uma transição que sai de X.
+    // Uma parada em outra cidade logo depois significa que a chegada a X nunca aconteceu.
     let ok = false;
-    for (let j = i + 1; j < ordenadas.length && !ok; j += 1) {
+    for (let j = i + 1; j < ordenadas.length; j += 1) {
       const p = ordenadas[j];
       if (!manter[j]) continue;
-      if (!p.transition && mesmaCidade(p.city, t.toCity)) ok = true;
-      else if (p.transition && mesmaCidade(p.fromCity, t.toCity)) ok = true;
+      ok = p.transition ? mesmaCidade(p.fromCity, t.toCity) : mesmaCidade(p.city, t.toCity);
+      break;
     }
     manter[i] = ok;
   }
@@ -294,14 +415,20 @@ function cidadeDoDiaSemTransicao(
   destinos: string[],
 ): string | null {
   const contagem = new Map<string, { cidade: string; n: number }>();
-  for (const a of reais) {
+  // KAN-153 (QA 10564): só destinos da viagem podem ser «a cidade do dia»; um dia só com paradas em
+  // Cascais (bate-volta) continua sendo um dia no destino — senão as paradas passariam sem transição.
+  const candidatas = destinos.length > 0 ? reais.filter((a) => ehCidadeDoDestino(a.city, destinos)) : reais;
+  for (const a of candidatas) {
     const chave = chaveCidade(a.city);
     if (!chave) continue;
     const atual = contagem.get(chave) ?? { cidade: a.city, n: 0 };
     atual.n += 1;
     contagem.set(chave, atual);
   }
-  if (contagem.size === 0) return inicial ?? declarada ?? destinos[0] ?? null;
+  if (contagem.size === 0) {
+    const declaradaValida = declarada && (destinos.length === 0 || ehCidadeDoDestino(declarada, destinos)) ? declarada : null;
+    return inicial ?? declaradaValida ?? destinos[0] ?? reais[0]?.city ?? null;
+  }
   const maximo = Math.max(...[...contagem.values()].map((v) => v.n));
   const empatadas = [...contagem.values()].filter((v) => v.n === maximo);
   const preferida =
