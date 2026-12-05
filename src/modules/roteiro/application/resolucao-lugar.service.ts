@@ -18,6 +18,7 @@ import {
   chaveCacheRoteiroLugar,
   comTimeout,
   consultasDoLugar,
+  DISTANCIA_BATE_VOLTA_MAX_KM,
   distanciaMetros,
   ehCacheNegativo,
   lugarERelevante,
@@ -36,6 +37,8 @@ export type ResultadoResolucao = {
   placeId: string | null;
   fonte: FonteResolucao;
   buscasGoogle: number;
+  /** KAN-153 (QA 10564): a parada foi apagada (o lugar só existe em outra cidade, longe do destino). */
+  removida?: boolean;
 };
 
 type ParadaAlvo = {
@@ -216,6 +219,20 @@ export class ResolucaoLugarService {
     });
     const alvos = alvosNome;
     const google = await this.buscarNoGoogle(consultas, alvos, lat, lng, cidade, parada.city, referencia);
+    // KAN-153 (QA 10564): a parada não tem coordenadas e o Google só conhece esse lugar a mais de
+    // DISTANCIA_BATE_VOLTA_MAX_KM da cidade declarada (ex.: «Cervejaria Ramiro», Lisboa, marcada como Porto).
+    // O modelo atribuiu ao destino um lugar de outra cidade: não fica parada órfã no roteiro.
+    const referenciaDaCidade = !!cidade && cidade.lat != null && cidade.lng != null;
+    if (!google.lugar && google.soLonge && referenciaDaCidade && (lat == null || lng == null)) {
+      try {
+        await this.removerParada(parada.id);
+        this.log.log(JSON.stringify({ evento: 'parada_de_outra_cidade', stopId: parada.id, nome, cidade: nomeCidade }));
+        this.loggar(parada.id, 'not_found', google.buscas, false);
+        return { stopId: parada.id, placeId: null, fonte: 'not_found', buscasGoogle: google.buscas, removida: true };
+      } catch (erro) {
+        this.log.warn(`Remover parada ${parada.id}: ${erro instanceof Error ? erro.message : String(erro)}`);
+      }
+    }
     if (google.lugar && this.catalogo) {
       try {
         const placeId = await this.persistirDoGoogle(google.lugar, cidade?.id ?? null);
@@ -356,18 +373,29 @@ export class ResolucaoLugarService {
     cidade: CidadeRef | null,
     cidadeDaParada: string | null,
     referencia: { lat: number | null; lng: number | null } | null = null,
-  ): Promise<{ lugar: ResultadoGooglePlace | null; buscas: number }> {
+  ): Promise<{ lugar: ResultadoGooglePlace | null; buscas: number; soLonge?: boolean }> {
     if (!this.google || consultas.length === 0) return { lugar: null, buscas: 0 };
     const biasLat = lat ?? cidade?.lat ?? null;
     const biasLng = lng ?? cidade?.lng ?? null;
     if (biasLat == null || biasLng == null) return { lugar: null, buscas: 0 };
     const nomeCidade = cidade?.name ?? cidadeDaParada;
+    // KAN-153 (QA 10564): resultados com o nome certo, mas longe; só conta se TODOS ficam além do bate-volta.
+    let relevantesLonge = 0;
+    let relevantesNaoLonge = 0;
     const escolher = (items: ResultadoGooglePlace[]): ResultadoGooglePlace | null => {
-      const relevantes = items
+      const comNome = items
         .filter((item) => !resultadoSoLocalidade(item.types))
-        .filter((item) => alvos.some((alvo) => lugarERelevante(alvo, item.name, nomeCidade)))
-        // KAN-192 (retrabalho 10456): na cidade do dia (exclui «Aeroporto de Belém» do Pará).
-        .filter((item) => lugarPertoDaCidade(referencia, { lat: item.lat ?? null, lng: item.lng ?? null }));
+        .filter((item) => alvos.some((alvo) => lugarERelevante(alvo, item.name, nomeCidade)));
+      // KAN-192 (retrabalho 10456): na cidade do dia (exclui «Aeroporto de Belém» do Pará).
+      const relevantes = comNome.filter((item) => lugarPertoDaCidade(referencia, { lat: item.lat ?? null, lng: item.lng ?? null }));
+      for (const item of comNome) {
+        if (relevantes.includes(item)) continue;
+        const longe =
+          !!referencia && referencia.lat != null && referencia.lng != null && item.lat != null && item.lng != null &&
+          distanciaMetros(referencia.lat, referencia.lng, item.lat, item.lng) > DISTANCIA_BATE_VOLTA_MAX_KM * 1000;
+        if (longe) relevantesLonge += 1;
+        else relevantesNaoLonge += 1;
+      }
       return relevantes.find((item) => item.photoReference) ?? relevantes[0] ?? null;
     };
 
@@ -405,7 +433,16 @@ export class ResolucaoLugarService {
         if (pertoAchado) return { lugar: pertoAchado, buscas };
       }
     }
-    return { lugar: null, buscas };
+    return { lugar: null, buscas, soLonge: relevantesLonge > 0 && relevantesNaoLonge === 0 };
+  }
+
+  /** KAN-153 (QA 10564): apaga a parada e as transferências que a referenciam. */
+  private async removerParada(stopId: string): Promise<void> {
+    await this.dados.query(
+      `DELETE FROM itinerary.itinerary_transfers WHERE from_stop_id = $1 OR to_stop_id = $1`,
+      [stopId],
+    );
+    await this.dados.query(`DELETE FROM itinerary.itinerary_stops WHERE id = $1`, [stopId]);
   }
 
   private async persistirDoGoogle(hit: ResultadoGooglePlace, cityId: string | null): Promise<string> {
