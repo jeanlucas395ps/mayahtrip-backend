@@ -8,6 +8,8 @@ import {
   chaveCacheRoteiroLugar,
   distanciaMetros,
   lugarERelevante,
+  lugarPertoDaCidade,
+  tituloDeTransicao,
   parseCacheLugar,
   resultadoSoLocalidade,
   similarText,
@@ -99,5 +101,54 @@ describe('resolucao-lugar', () => {
       googlePlaceId: 'g1',
     });
     expect(parseCacheLugar('lixo')).toBeNull();
+  });
+});
+
+describe('KAN-192 (retrabalho 10456): relevância do nome e proximidade', () => {
+  it('usa a v3 do cache (descarta os casamentos errados da v2)', () => {
+    expect(PREFIXO_CACHE_LUGAR).toBe('roteiro:place:v3:');
+  });
+
+  it.each([
+    ['Café Progresso', 'Casa Guedes Oliveiras', 'Porto'],
+    ['Igreja de São Francisco', 'Igreja do Carmo', 'Porto'],
+    ['Palácio da Bolsa', 'Restaurante O Comercial - Palácio da Bolsa', 'Porto'],
+    ['Palácio de Cristal', 'Clínica Palácio de Cristal', 'Porto'],
+    ['Ribeira', 'Monumento a Almeida Garrett', 'Porto'],
+    ['Chiado', 'Kossies Cafe - Mouraria', 'Lisboa'],
+    ['Bairro Alto', 'Ker alho bitoque abras', 'Lisboa'],
+    ['Transição para Belém', 'Aeroporto Internacional de Belém', 'Lisboa'],
+  ])('QA: «%s» não casa com «%s»', (parada, lugar, cidade) => {
+    expect(lugarERelevante(parada, lugar, cidade)).toBe(false);
+  });
+
+  it.each([
+    ['Cervejaria Ramiro', 'Cervejaria Ramiro', 'Lisboa'],
+    ['Jantar na Cervejaria Ramiro', 'Cervejaria Ramiro', 'Lisboa'],
+    ['Ramiro', 'Cervejaria Ramiro', 'Lisboa'],
+    ['Torre de Belém', 'Torre de Belém', 'Lisboa'],
+    ['Mosteiro dos Jerónimos', 'Mosteiro dos Jerónimos', 'Lisboa'],
+    ['Palácio da Bolsa', 'Palácio da Bolsa', 'Porto'],
+    ['Ribeira', 'Cais da Ribeira', 'Porto'],
+    ['Café Majestic', 'Majestic Café', 'Porto'],
+    ['Livraria Lello', 'Livraria Lello & Irmão', 'Porto'],
+  ])('«%s» continua casando com «%s»', (parada, lugar, cidade) => {
+    expect(lugarERelevante(parada, lugar, cidade)).toBe(true);
+  });
+
+  it('proximidade: Belém do Pará fica fora de Lisboa; sem coordenada do lugar, na dúvida não vincula', () => {
+    const lisboa = { lat: 38.72, lng: -9.14 };
+    expect(lugarPertoDaCidade(lisboa, { lat: 38.6916, lng: -9.216 })).toBe(true);
+    expect(lugarPertoDaCidade(lisboa, { lat: -1.385, lng: -48.481 })).toBe(false);
+    expect(lugarPertoDaCidade(lisboa, { lat: 38.8, lng: -9.38 })).toBe(true); // Sintra
+    expect(lugarPertoDaCidade(lisboa, { lat: null, lng: null })).toBe(false);
+    expect(lugarPertoDaCidade(null, { lat: -1.385, lng: -48.481 })).toBe(true); // sem referência não mede
+  });
+
+  it('tituloDeTransicao', () => {
+    expect(tituloDeTransicao('Transição para Belém')).toBe(true);
+    expect(tituloDeTransicao('  transicao de Lisboa para Porto')).toBe(true);
+    expect(tituloDeTransicao('Torre de Belém')).toBe(false);
+    expect(tituloDeTransicao(null)).toBe(false);
   });
 });
