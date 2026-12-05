@@ -18,6 +18,7 @@ import {
   ContextoDia,
   ResumoDiaAnterior,
   fallbackDiaLivre,
+  eParadaTransicao,
   filtrarTitulosRepetidos,
   MIN_ATIVIDADES_POR_DIA,
   completarAteMinimo,
@@ -806,7 +807,7 @@ export class GeracaoProgressivaService {
 
   private async emitirParadasComoProgresso(
     jobId: string,
-    paradas: { id: string; title: string | null; place_id?: string | null; day_number: number; start_time?: string | null; city?: string | null; style?: string | null }[],
+    paradas: { id: string; title: string | null; place_id?: string | null; day_number: number; start_time?: string | null; city?: string | null; style?: string | null; from_city?: string | null; to_city?: string | null }[],
   ): Promise<void> {
     const vistos = new Set<number>();
     for (const parada of paradas) {
@@ -823,7 +824,7 @@ export class GeracaoProgressivaService {
         time: parada.start_time ? String(parada.start_time).slice(0, 5) : null,
         title: parada.title ?? 'Parada',
         city: parada.city ?? null,
-        isTransition: parada.style === 'transporte',
+        isTransition: eParadaTransicao(parada),
       });
     }
   }
@@ -838,13 +839,15 @@ export class GeracaoProgressivaService {
       start_time: string | null;
       city: string | null;
       style: string | null;
+      from_city?: string | null;
+      to_city?: string | null;
       enrichment_status: string | null;
       generation_error: string | null;
     }[]
   > {
     return this.dados.query(
       `SELECT s.id, s.title, s.place_id, d.day_number, d.date::text AS date,
-              s.start_time::text AS start_time, s.city, s.style, s.enrichment_status,
+              s.start_time::text AS start_time, s.city, s.style, s.from_city, s.to_city, s.enrichment_status,
               d.generation_error
        FROM itinerary.itinerary_stops s
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
@@ -923,7 +926,7 @@ export class GeracaoProgressivaService {
           time: parada.start_time ? String(parada.start_time).slice(0, 5) : null,
           title: parada.title ?? 'Parada',
           city: parada.city,
-          isTransition: parada.style === 'transporte',
+          isTransition: eParadaTransicao(parada),
         });
         if (parada.place_id || parada.enrichment_status === 'not_found' || parada.enrichment_status === 'ready') {
           eventos.push({

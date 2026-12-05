@@ -131,6 +131,17 @@ describe('ResolucaoLugarService (KAN-192)', () => {
     expect(update?.[1]).toEqual([parada.id, r.placeId, 'ready']);
   });
 
+  it('KAN-194 AC-O2: transição (from_city ≠ to_city) não vai ao Google e fica pronta sem place_id', async () => {
+    await servico().resolverDoRoteiro('it-1');
+    const sqls = query.mock.calls.map((c) => String(c[0]));
+    const limpeza = sqls.find((s) => s.includes("SET enrichment_status = 'ready', place_id = NULL"));
+    expect(limpeza).toContain('s.from_city');
+    expect(limpeza).toContain('s.to_city');
+    const selecao = sqls.find((s) => s.includes('SELECT') && s.includes('itinerary.itinerary_stops'));
+    expect(selecao).toMatch(/AND NOT \(COALESCE\(btrim\(s\.from_city\)/);
+    expect(google.buscasText + google.buscasNearby).toBe(0);
+  });
+
   it('AC-O2: hit no Redis → 0 chamadas ao Google', async () => {
     await cache.set(chaveDe(), JSON.stringify({ placeId: 'p-cache', googlePlaceId: 'ChIJtorre' }), 100);
     const r = await servico().resolverParada(parada);
