@@ -39,7 +39,7 @@ describe('RoteiroPgRepositorio.gerar (idempotência / regeneração)', () => {
     );
 
     const r = await repo().gerar('u1', 'v1', { pace: 'equilibrado' });
-    expect(r).toEqual({ jobId: 'job-activo', status: 'running', itineraryId: 'it-1' });
+    expect(r).toEqual({ jobId: 'job-activo', status: 'running', itineraryId: 'it-1', reaproveitado: true });
     expect(txQuery.mock.calls.some((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_generation_jobs'))).toBe(
       false,
     );

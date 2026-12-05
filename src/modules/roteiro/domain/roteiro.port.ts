@@ -75,6 +75,11 @@ export interface GeracaoLida {
   /** `running` = app deve abrir SSE; `completed` = já preenchido (fallback sync). */
   status: 'running' | 'completed';
   itineraryId: string;
+  /**
+   * Interno (não vai na resposta HTTP): o job já existia (job activo ou Idempotency-Key).
+   * O worker não volta a rodar — senão cada dia era gravado em dobro (KAN-153 retrabalho).
+   */
+  reaproveitado?: boolean;
 }
 
 export interface RoteiroRepositorio {
