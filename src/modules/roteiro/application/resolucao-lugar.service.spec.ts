@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, onTestFinished } from 'vitest';
 import { GOOGLE_PLACES_CACHE_TTL_PADRAO_SEGUNDOS } from '../../../config/google-places.config';
 import { PREFIXO_CACHE_LUGAR, chaveCacheRoteiroLugar, TTL_CACHE_NEGATIVO_SEGUNDOS } from '../domain/resolucao-lugar';
 import { ResolucaoLugarService } from './resolucao-lugar.service';
@@ -169,7 +169,8 @@ describe('ResolucaoLugarService (KAN-192)', () => {
       { placeId: 'ChIJmc', name: "McDonald's Chicago", lat: 41.8, lng: -87.6, types: ['restaurant'] },
     ];
     const r = await servico().resolverParada(parada);
-    expect(r).toEqual({ stopId: 's1', placeId: null, fonte: 'not_found', buscasGoogle: 1 });
+    // KAN-192 retrabalho: tenta também «núcleo + cidade» antes de desistir.
+    expect(r).toEqual({ stopId: 's1', placeId: null, fonte: 'not_found', buscasGoogle: 2 });
     expect(catalogo.upserts).toHaveLength(0);
     const update = query.mock.calls.find((c) => String(c[0]).includes('UPDATE itinerary.itinerary_stops'));
     expect(update?.[1]).toEqual(['s1', null, 'not_found']);
@@ -196,6 +197,62 @@ describe('ResolucaoLugarService (KAN-192)', () => {
     expect(google.buscasNearby).toBe(1);
     expect(r.fonte).toBe('google');
     expect(r.buscasGoogle).toBe(2);
+  });
+
+  describe('retrabalho QA (comentário 10422, AC-O5 ≥ 80%)', () => {
+    const ramiro = { ...parada, id: 's-ramiro', title: 'Jantar no Restaurante Ramiro', location_name: 'Jantar no Restaurante Ramiro', location_lat: null, location_lng: null };
+
+    it('frase da IA («Jantar no Restaurante Ramiro») casa o lugar real («Cervejaria Ramiro») e prefere o resultado com foto', async () => {
+      google.itemsText = [
+        { placeId: 'ChIJsemfoto', name: 'Ramiro Bar', lat: 38.72, lng: -9.13, types: ['bar'] },
+        { placeId: 'ChIJramiro', name: 'Cervejaria Ramiro', lat: 38.72, lng: -9.13, types: ['restaurant'], photoReference: 'foto-r' },
+      ];
+      const queries: string[] = [];
+      const original = google.textSearch.bind(google);
+      google.textSearch = async (args: { query: string }) => {
+        queries.push(args.query);
+        return original();
+      };
+      const r = await servico().resolverParada(ramiro);
+      google.textSearch = original;
+      expect(r.fonte).toBe('google');
+      expect(queries).toEqual(['Jantar no Restaurante Ramiro']);
+      expect(catalogo.upserts[0]).toMatchObject({ externalId: 'ChIJramiro' });
+    });
+
+    it('1.ª busca sem lugar relevante → 2.ª acha; no máximo 3 textSearch', async () => {
+      const queries: string[] = [];
+      const original = google.textSearch;
+      onTestFinished(() => {
+        google.textSearch = original;
+      });
+      google.textSearch = async function (this: typeof google, args: { query: string }) {
+        this.buscasText += 1;
+        queries.push(args.query);
+        const items = args.query === 'Restaurante Ramiro'
+          ? [{ placeId: 'ChIJramiro', name: 'Cervejaria Ramiro', lat: 38.72, lng: -9.13, types: ['restaurant'], photoReference: 'f' }]
+          : [{ placeId: 'ChIJx', name: 'Pingo Doce', lat: 38.7, lng: -9.1, types: ['supermarket'] }];
+        return { items, total: items.length, temMais: false };
+      } as never;
+      const r = await servico().resolverParada({ ...ramiro, location_name: null });
+      expect(r).toMatchObject({ fonte: 'google', buscasGoogle: 2 });
+      expect(queries).toEqual(['Restaurante Ramiro Lisboa', 'Restaurante Ramiro']);
+
+      queries.length = 0;
+      google.buscasText = 0;
+      cache.store.clear();
+      const nada = await servico().resolverParada({ ...ramiro, id: 's-n', title: 'Jantar no Tasco Inexistente', location_name: null });
+      expect(nada.fonte).toBe('not_found');
+      expect(google.buscasText).toBeLessThanOrEqual(3);
+    });
+
+    it('bairro («Ribeira», neighborhood) é aceite com foto e coordenadas', async () => {
+      google.itemsText = [
+        { placeId: 'ChIJribeira', name: 'Ribeira', lat: 41.14, lng: -8.61, types: ['neighborhood', 'political'], photoReference: 'f' },
+      ];
+      const r = await servico().resolverParada({ ...parada, id: 's-rib', title: 'Passeio pela Ribeira do Porto', location_name: null, city: 'Porto', location_lat: 41.14, location_lng: -8.61 });
+      expect(r.fonte).toBe('google');
+    });
   });
 
   describe('retrabalho QA (comentário 10409)', () => {
