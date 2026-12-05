@@ -1,0 +1,300 @@
+import { createHash } from 'node:crypto';
+import { normalizarChaveLugar } from './distribuicao-roteiro';
+
+/** v3 (KAN-192 retrabalho 10456): relevância do nome + proximidade da cidade — descarta os casamentos errados da v2. */
+export const PREFIXO_CACHE_LUGAR = 'roteiro:place:v3:';
+/** Distância máxima entre o lugar e o centro da cidade do dia (cobre bate-voltas como Sintra; exclui Belém do Pará). */
+export const DISTANCIA_CIDADE_MAX_M = 50_000;
+/** Máximo de textSearch por parada (nome do lugar, núcleo + cidade, título). */
+export const MAX_BUSCAS_TEXTO = 3;
+export const TTL_CACHE_NEGATIVO_SEGUNDOS = 24 * 60 * 60;
+export const RAIO_NEARBY_M = 200;
+export const DISTANCIA_BD_MAX_M = 300;
+export const CONCORRENCIA_RESOLUCAO = 4;
+export const TIMEOUT_BUSCA_MS = 10_000;
+
+export type CacheLugarPositivo = { placeId: string; googlePlaceId: string | null };
+export type CacheLugarNegativo = { notFound: true };
+export type CacheLugarValor = CacheLugarPositivo | CacheLugarNegativo;
+
+export function ehCacheNegativo(valor: CacheLugarValor): valor is CacheLugarNegativo {
+  return 'notFound' in valor && valor.notFound === true;
+}
+
+export function chaveCacheRoteiroLugar(entrada: {
+  nome: string;
+  cityId: string | null;
+  lat: number | null;
+  lng: number | null;
+  idioma: string;
+}): string {
+  const nome = normalizarChaveLugar(entrada.nome);
+  const city = (entrada.cityId ?? '').trim();
+  const lat = arredondarCoord(entrada.lat);
+  const lng = arredondarCoord(entrada.lng);
+  const idioma = (entrada.idioma || 'pt-BR').trim().toLowerCase();
+  const digest = createHash('sha1').update(`${nome}|${city}|${lat}|${lng}|${idioma}`).digest('hex');
+  return `${PREFIXO_CACHE_LUGAR}${digest}`;
+}
+
+export function arredondarCoord(valor: number | null | undefined): string {
+  if (valor == null || !Number.isFinite(Number(valor))) return '';
+  return Number(valor).toFixed(3);
+}
+
+/** Paridade com PHP similar_text (nº de caracteres em comum). */
+export function similarText(primeiro: string, segundo: string): number {
+  if (!primeiro || !segundo) return 0;
+  const [pos1, pos2, len] = maiorSubstring(primeiro, segundo);
+  if (len === 0) return 0;
+  let soma = len;
+  if (pos1 > 0 && pos2 > 0) soma += similarText(primeiro.slice(0, pos1), segundo.slice(0, pos2));
+  if (pos1 + len < primeiro.length && pos2 + len < segundo.length) {
+    soma += similarText(primeiro.slice(pos1 + len), segundo.slice(pos2 + len));
+  }
+  return soma;
+}
+
+/** Percentual PHP (3.º argumento de similar_text): 200 * matches / (len1+len2). */
+export function similaridadePercentual(a: string, b: string): number {
+  if (!a && !b) return 100;
+  if (!a || !b) return 0;
+  return (200 * similarText(a, b)) / (a.length + b.length);
+}
+
+/**
+ * KAN-192 (retrabalho 10456): o lugar só casa se o NOME for relevante — pelo menos um token
+ * distintivo em comum e a maior parte dos tokens distintivos da parada presentes no lugar
+ * (2/3; com 1 ou 2 tokens, todos). Sem similaridade solta de caracteres («Café Progresso» ≠ «Casa Guedes
+ * Oliveiras»; «Palácio da Bolsa» ≠ «Restaurante O Comercial - Palácio…»). Na dúvida, não casa.
+ */
+export function lugarERelevante(nomeAtividade: string, nomeLugar: string, cidade?: string | null): boolean {
+  if (relevantePorTexto(nomeAtividade, nomeLugar, cidade)) return true;
+  // «Jantar no Restaurante Ramiro» → núcleo «Restaurante Ramiro».
+  const nucleo = nucleoDoLugar(nomeAtividade);
+  if (nucleo && nucleo !== nomeAtividade.trim() && relevantePorTexto(nucleo, nomeLugar, cidade)) return true;
+  return false;
+}
+
+function relevantePorTexto(nomeAtividade: string, nomeLugar: string, cidade?: string | null): boolean {
+  const atividade = normalizarChaveLugar(nomeAtividade);
+  const lugar = normalizarChaveLugar(nomeLugar);
+  if (!atividade || !lugar) return false;
+  // «Restaurante O Comercial - Palácio da Bolsa»: o nome do estabelecimento vem antes do « - ».
+  // Se a parte do estabelecimento não é a parada, o lugar é outro (um negócio dentro do local).
+  const principal = nomeLugar.split(/\s[-–|]\s/)[0] ?? nomeLugar;
+  const alvo = tokensDistintivos(nomeAtividade, cidade);
+  const doLugar = tokensDistintivos(principal, null);
+  if (alvo.length === 0 || doLugar.length === 0) return false;
+  // Negócio sem relação com turismo («Clínica Palácio de Cristal», «Aeroporto de Belém») que a parada não pede.
+  const tokensAtividade = new Set(normalizarChaveLugar(nomeAtividade).split(/[^a-z0-9]+/).filter(Boolean));
+  if (normalizarChaveLugar(principal).split(/[^a-z0-9]+/).some((tk) => NAO_TURISTICOS.has(tk) && !tokensAtividade.has(tk))) {
+    return false;
+  }
+  // Tokens do estabelecimento que a parada não tem: lugar diferente («Café Ribeira» ≠ «Ribeira»).
+  const extrasDoLugar = doLugar.filter((tk) => !alvo.some((a) => tokensEquivalentes(a, tk)));
+  if (principal !== nomeLugar && extrasDoLugar.length > 0) return false;
+  const comuns = alvo.filter((tk) => doLugar.some((outro) => tokensEquivalentes(tk, outro))).length;
+  if (comuns === 0) return false;
+  return comuns * 3 >= alvo.length * 2;
+}
+
+/** Iguais, ou variação mínima de palavras longas (plural/acentuação): «jeronimos» ≈ «jeronimo». */
+function tokensEquivalentes(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a.length < 5 || b.length < 5) return false;
+  const [curto, longo] = a.length <= b.length ? [a, b] : [b, a];
+  return longo.startsWith(curto) && longo.length - curto.length <= 2;
+}
+
+/** O lugar está na cidade do dia (ou no raio de busca da parada): longe demais não casa. */
+export function lugarPertoDaCidade(
+  referencia: { lat: number | null; lng: number | null } | null,
+  lugar: { lat: number | null; lng: number | null },
+  maxM = DISTANCIA_CIDADE_MAX_M,
+): boolean {
+  if (!referencia || referencia.lat == null || referencia.lng == null) return true; // sem referência não há como medir
+  if (lugar.lat == null || lugar.lng == null) return false; // na dúvida, não vincula
+  return distanciaMetros(referencia.lat, referencia.lng, lugar.lat, lugar.lng) <= maxM;
+}
+
+/** «Transição para X» não é um lugar (nunca vai ao Google nem ao catálogo). */
+export function tituloDeTransicao(titulo: string | null | undefined): boolean {
+  return /^transi[cç][aã]o\s+(para|de|entre)\b/i.test((titulo ?? '').trim());
+}
+
+/** Verbos/refeições que a IA põe antes do nome do lugar (pt, en, es). */
+const PREFIXOS_ATIVIDADE = new RegExp(
+  '^(?:' +
+    [
+      'caf[eé] da manh[aã]', 'pequeno[- ]almo[cç]o', 'brunch', 'almo[cç]o', 'jantar', 'lanche', 'ceia', 'happy hour',
+      'drinks?', 'degusta[cç][aã]o', 'prova de vinhos?', 'visita(?: guiada)?', 'passeio(?: de barco| a p[eé])?',
+      'caminhada', 'tour', 'explora[cç][aã]o', 'explorar', 'conhecer', 'descobrir', 'compras', 'check-in', 'check in',
+      'checkout', 'check-out', 'p[oô]r do sol', 'entardecer', 'noite', 'manh[aã]', 'tarde', 'relax(?:ar)?', 'tempo livre',
+      'breakfast', 'lunch', 'dinner', 'coffee', 'visit(?:ing)?', 'walk(?:ing)?', 'stroll', 'explore', 'shopping', 'sunset',
+      'desayuno', 'almuerzo', 'cena', 'paseo', 'recorrido', 'visita',
+    ].join('|') +
+    ')(?=[\\s,:–-]|$)[\\s,:–-]*(?:(?:n[oa]s?|em|pel[oa]s?|a[oà]s?|à|ao|at|in|on|to|en|el|la|los|las|del|de|do|da|dos|das|um|uma|the|a)\\s+)*',
+  'i',
+);
+
+/**
+ * KAN-192 (retrabalho AC-O5): tira da frase da IA o que não é nome do lugar.
+ * «Café da Manhã na Fábrica Coffee Roasters» → «Fábrica Coffee Roasters».
+ */
+export function nucleoDoLugar(titulo: string): string {
+  let atual = (titulo ?? '').trim();
+  for (let i = 0; i < 3; i += 1) {
+    const sem = atual.replace(PREFIXOS_ATIVIDADE, '').trim();
+    if (sem === atual || sem.length < 3) break;
+    atual = sem;
+  }
+  return atual;
+}
+
+/** Negócios/serviços que nunca são a parada de um roteiro turístico, a menos que o nome da parada os cite. */
+const NAO_TURISTICOS = new Set([
+  'clinica', 'hospital', 'farmacia', 'dentista', 'banco', 'seguros', 'advogados', 'escola', 'colegio', 'aeroporto',
+  'airport', 'estacionamento', 'ginasio', 'supermercado', 'lavandaria', 'oficina', 'veterinario', 'condominio',
+  'imobiliaria', 'escritorio', 'consultorio', 'cartorio', 'transitos', 'transito', 'policia',
+]);
+
+const GENERICOS = new Set([
+  'restaurante', 'restaurant', 'cafe', 'cafeteria', 'bar', 'tasca', 'taberna', 'cervejaria', 'pastelaria', 'padaria',
+  'hotel', 'hostel', 'pousada', 'museu', 'museum', 'museo', 'mercado', 'market', 'igreja', 'church', 'praca', 'square',
+  'parque', 'park', 'tipico', 'tipica', 'local', 'famoso', 'famosa', 'beira', 'centro', 'historico', 'historica',
+  'cidade', 'city', 'old', 'town', 'baixa', 'zona', 'area', 'bairro', 'rua', 'street', 'the', 'and', 'com', 'para',
+  'dos', 'das', 'del', 'los', 'las', 'uma', 'com', 'vista', 'rio', 'river',
+]);
+
+/** Palavras que distinguem o lugar (≥3 letras, sem genéricos nem a cidade). */
+export function tokensDistintivos(texto: string, cidade?: string | null): string[] {
+  const daCidade = new Set(normalizarChaveLugar(cidade ?? '').split(/[^a-z0-9]+/).filter(Boolean));
+  return [
+    ...new Set(
+      normalizarChaveLugar(texto)
+        .split(/[^a-z0-9]+/)
+        .filter((tk) => tk.length >= 3 && !GENERICOS.has(tk) && !daCidade.has(tk)),
+    ),
+  ];
+}
+
+/**
+ * Consultas ao Google por ordem: nome do lugar da IA, núcleo + cidade, título.
+ * Sem repetidas (normalizadas), no máximo [MAX_BUSCAS_TEXTO].
+ */
+export function consultasDoLugar(entrada: {
+  locationName?: string | null;
+  title?: string | null;
+  cidade?: string | null;
+}): string[] {
+  const local = (entrada.locationName ?? '').trim();
+  const titulo = (entrada.title ?? '').trim();
+  const cidade = (entrada.cidade ?? '').trim();
+  const nucleo = nucleoDoLugar(local || titulo);
+  const comCidade =
+    nucleo && cidade && !normalizarChaveLugar(nucleo).includes(normalizarChaveLugar(cidade))
+      ? `${nucleo} ${cidade}`
+      : nucleo;
+  const saida: string[] = [];
+  for (const q of [local, comCidade, nucleoDoLugar(titulo), titulo]) {
+    const chave = normalizarChaveLugar(q);
+    if (!chave || saida.some((s) => normalizarChaveLugar(s) === chave)) continue;
+    saida.push(q);
+  }
+  return saida.slice(0, MAX_BUSCAS_TEXTO);
+}
+
+/** Exclui resultado que é só cidade/localidade, como o filtro do PHP searchPlaces. */
+export function resultadoSoLocalidade(types: string[] | undefined): boolean {
+  const lista = types ?? [];
+  const uteis = new Set([
+    'establishment',
+    'point_of_interest',
+    'restaurant',
+    'tourist_attraction',
+    'park',
+    'natural_feature',
+  ]);
+  if (lista.some((t) => uteis.has(t))) return false;
+  // KAN-192 (retrabalho): bairro/zona («Ribeira», «Alfama») é parada válida, tem foto e coordenadas.
+  if (lista.some((t) => t === 'neighborhood' || t.startsWith('sublocality'))) return false;
+  return (lista.includes('locality') || lista.includes('political')) && lista.length <= 2;
+}
+
+export function distanciaMetros(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6_371_000;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+export function parseCacheLugar(raw: string | null): CacheLugarValor | null {
+  if (!raw) return null;
+  try {
+    const dados = JSON.parse(raw) as Partial<CacheLugarValor>;
+    if (dados && 'notFound' in dados && dados.notFound === true) return { notFound: true };
+    if (dados && 'placeId' in dados && typeof (dados as CacheLugarPositivo).placeId === 'string') {
+      const placeId = (dados as CacheLugarPositivo).placeId.trim();
+      if (!placeId) return null;
+      const google = (dados as CacheLugarPositivo).googlePlaceId;
+      return { placeId, googlePlaceId: google ?? null };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export async function mapearComLimite<T, R>(
+  itens: T[],
+  limite: number,
+  fn: (item: T, indice: number) => Promise<R>,
+): Promise<R[]> {
+  const saida: R[] = new Array(itens.length);
+  let proximo = 0;
+  const trabalhadores = Array.from({ length: Math.max(1, Math.min(limite, itens.length) || 1) }, async () => {
+    while (proximo < itens.length) {
+      const indice = proximo;
+      proximo += 1;
+      saida[indice] = await fn(itens[indice], indice);
+    }
+  });
+  if (itens.length > 0) await Promise.all(trabalhadores);
+  return saida;
+}
+
+export async function comTimeout<T>(pedido: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      pedido,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function maiorSubstring(a: string, b: string): [number, number, number] {
+  let melhor = 0;
+  let posA = 0;
+  let posB = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    for (let j = 0; j < b.length; j += 1) {
+      let k = 0;
+      while (i + k < a.length && j + k < b.length && a[i + k] === b[j + k]) k += 1;
+      if (k > melhor) {
+        melhor = k;
+        posA = i;
+        posB = j;
+      }
+    }
+  }
+  return [posA, posB, melhor];
+}
