@@ -1,4 +1,5 @@
-import { BadRequestException, ValidationError } from '@nestjs/common';
+import { BadRequestException, HttpException, ValidationError } from '@nestjs/common';
+import { eRotaMensagemMaya, erroMensagemMaya } from '../../modules/maya/interface/http/mensagem-invalida';
 import { currentLocale, currentPath } from '../i18n/locale-context';
 import { VERSAO_URI } from './versao';
 import { LocaleOficial } from '../../modules/identidade/domain/value-objects/idioma.vo';
@@ -13,8 +14,10 @@ export function exceptionFactoryIdentidade(errors: ValidationError[]): BadReques
   return new BadRequestException({ message: msgs, error: 'Bad Request' });
 }
 
-export function exceptionFactoryComEscopo(errors: ValidationError[]): BadRequestException {
+export function exceptionFactoryComEscopo(errors: ValidationError[]): HttpException {
   const path = currentPath();
+  // KAN-197: mensagem da Maya inválida responde 422 com mensagem clara.
+  if (eRotaMensagemMaya(path)) return erroMensagemMaya(errors);
   if (isRotaIdentidade(path)) {
     return exceptionFactoryIdentidade(errors);
   }
