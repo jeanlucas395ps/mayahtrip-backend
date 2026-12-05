@@ -242,6 +242,46 @@ describe('KAN-153 (retrabalho 10455): teto por ritmo e transição só com troca
     expect(r.atividades.map((a) => a.title)).toEqual(['Alfama', 'Chiado']);
   });
 
+  it('KAN-153 (QA 10523, Tranquilo): «Transição para Sintra» solta no fim do dia, sem paradas em Sintra, é removida', () => {
+    const r = normalizarDia(
+      [
+        parada('Torre de Belém', 'Lisboa', '09:30'),
+        parada('Mosteiro dos Jerónimos', 'Lisboa', '11:30'),
+        parada('Alfama', 'Lisboa', '15:00'),
+        transicao('Lisboa', 'Sintra', '17:30', 60),
+      ],
+      { cidadeInicial: 'Lisboa', cidadeDoDia: 'Lisboa', destinos: ['Lisboa'], teto: 3 },
+    );
+    expect(r.atividades.map((a) => a.title)).toEqual(['Torre de Belém', 'Mosteiro dos Jerónimos', 'Alfama']);
+    expect(r.atividades.some((a) => a.transition)).toBe(false);
+    expect(r.removidas).toContain('Transição para Sintra');
+    expect(r.cidadeFinal).toBe('Lisboa');
+  });
+
+  it('KAN-153: transição para Sintra com paradas em Sintra depois dela continua', () => {
+    const r = normalizarDia(
+      [
+        parada('Torre de Belém', 'Lisboa', '09:00'),
+        transicao('Lisboa', 'Sintra', '12:00', 60),
+        parada('Palácio da Pena', 'Sintra', '14:00'),
+      ],
+      { cidadeInicial: 'Lisboa', cidadeDoDia: 'Lisboa', destinos: ['Lisboa'] },
+    );
+    expect(r.atividades.map((a) => a.title)).toEqual(['Torre de Belém', 'Transição para Sintra', 'Palácio da Pena']);
+  });
+
+  it('KAN-153: paradas em Sintra ANTES da transição não a justificam', () => {
+    const r = normalizarDia(
+      [
+        parada('Palácio da Pena', 'Sintra', '09:00'),
+        parada('Torre de Belém', 'Lisboa', '10:30'),
+        transicao('Lisboa', 'Sintra', '17:30', 60),
+      ],
+      { cidadeInicial: 'Lisboa', cidadeDoDia: 'Lisboa', destinos: ['Lisboa'] },
+    );
+    expect(r.atividades.some((a) => a.transition)).toBe(false);
+  });
+
   it('bate-volta para fora dos destinos (Sintra) é mantido e não faz as paradas de Lisboa saírem', () => {
     const r = normalizarDia(
       [

@@ -201,7 +201,16 @@ export function normalizarDia(brutas: AtividadeValida[], opcoes: OpcoesNormaliza
         removidas.push(a.title);
         continue;
       }
-      resultado.push(a); // bate-volta para fora dos destinos (ex.: Sintra): mantém
+      // Bate-volta para fora dos destinos (ex.: Sintra): só existe se o dia tem paradas no destino
+      // depois dela (KAN-153, QA 10523). Transição solta, sem nada depois, não leva a lugar nenhum.
+      const temParadaNoDestino = lista.some(
+        (p) => !p.transition && p.time > a.time && mesmaCidade(p.city, a.toCity),
+      );
+      if (!temParadaNoDestino) {
+        removidas.push(a.title);
+        continue;
+      }
+      resultado.push(a);
       continue;
     }
     if (!atual || mesmaCidade(a.city, atual)) {
