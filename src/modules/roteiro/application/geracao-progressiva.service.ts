@@ -1,6 +1,9 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter } from 'node:events';
 import { DataSource } from 'typeorm';
+import { OpenAiCliente } from '../../maya/infrastructure/openai/openai.cliente';
+import { ResolucaoLugarService } from './resolucao-lugar.service';
+import { ChaveAusenteError } from '../../maya/domain/openai.erros';
 import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
 import {
   CandidatoParada,
@@ -9,17 +12,54 @@ import {
   normalizarChaveLugar,
   normalizarRitmo,
   redistribuirParadasSugeridas,
+  tetoParadasPorDia,
 } from '../domain/distribuicao-roteiro';
+import {
+  AtividadeValida,
+  ContextoDia,
+  ResumoDiaAnterior,
+  fallbackDiaLivre,
+  eParadaTransicao,
+  filtrarTitulosRepetidos,
+  MIN_ATIVIDADES_POR_DIA,
+  completarAteMinimo,
+  contarAtividadesReais,
+  juntarAtividades,
+  mensagemDeComplemento,
+  montarMensagensDoDia,
+  parseRespostaDia,
+  payloadTemDistribuicaoFixa,
+  validarAtividade,
+} from '../domain/geracao-dia';
+import {
+  EventoGeracao,
+  StatsGeracao,
+  TIMEOUT_DIA_MS,
+  codigoDeErroGeracao,
+  custoEstimadoUsd,
+  eventoDuplicado,
+  mensagemDeErroGeracao,
+  orcamentoTotalMs,
+} from '../domain/progresso-geracao';
+import {
+  ajustarHorarios,
+  chaveCidade,
+  cidadeFinalDoDia,
+  destinoFinalDoDia,
+  ehCidadeDoDestino,
+  garantirBateVoltas,
+  garantirTransicoes,
+  mesmaCidade,
+  normalizarDia,
+  variantesDeCidade,
+} from '../domain/normalizacao-dia';
+import { cidadeLongeDosDestinos, comTimeout } from '../domain/resolucao-lugar';
 
-export type EventoGeracao =
-  | { type: 'titles'; jobId: string; stops: { id: string; title: string; dayNumber: number }[] }
-  | { type: 'stop_ready'; jobId: string; stopId: string; placeId: string | null; title: string }
-  | { type: 'done'; jobId: string; status: 'completed' | 'done_partial' }
-  | { type: 'error'; jobId: string; message: string };
+export type { EventoGeracao, StatsGeracao } from '../domain/progresso-geracao';
 
 /**
  * Grill 0003: ChatGPT monta títulos → enriquecimento item a item.
- * Eventos para SSE. Timeout global 90s → done_partial.
+ * Eventos para SSE (KAN-193). Timeout por dia 180s; total proporcional a N dias.
  */
 @Injectable()
 export class GeracaoProgressivaService {
@@ -31,6 +71,10 @@ export class GeracaoProgressivaService {
   constructor(
     @Inject(DataSource) private readonly dados: DataSource,
     @Optional() @Inject(NotificacaoUseCase) private readonly avisos?: NotificacaoUseCase,
+    @Optional() @Inject(OpenAiCliente) private readonly openai?: OpenAiCliente,
+    // KAN-192 (retrabalho): @Inject explícito. Sem emitDecoratorMetadata (esbuild/tsx)
+    // o Nest não resolve pelo tipo e, com @Optional, injetava undefined em silêncio.
+    @Optional() @Inject(ResolucaoLugarService) private readonly resolucao?: ResolucaoLugarService,
   ) {
     this.bus.setMaxListeners(50);
   }
@@ -42,8 +86,16 @@ export class GeracaoProgressivaService {
     return () => this.bus.off(canal, listener);
   }
 
+  /** Preenche o buffer a partir do BD quando o replay em memória está vazio (AC-O2). */
+  async rehidratar(jobId: string): Promise<void> {
+    if ((this.buffer.get(jobId) ?? []).length > 0) return;
+    const eventos = await this.eventosDoBd(jobId);
+    if (eventos.length > 0) this.buffer.set(jobId, eventos);
+  }
+
   private emitir(jobId: string, evento: EventoGeracao): void {
     const lista = this.buffer.get(jobId) ?? [];
+    if (eventoDuplicado(lista, evento)) return;
     lista.push(evento);
     this.buffer.set(jobId, lista);
     this.bus.emit(`job:${jobId}`, evento);
@@ -57,8 +109,31 @@ export class GeracaoProgressivaService {
    * ou catálogo. Idempotente o suficiente para um job.
    */
   async rodar(jobId: string, viagemId: string, itineraryId: string): Promise<void> {
+    // KAN-153 (retrabalho 10400): um único worker por job neste processo.
+    if (this.emCurso.has(jobId)) return;
+    this.emCurso.add(jobId);
+    try {
+      await this.rodarJob(jobId, viagemId, itineraryId);
+    } finally {
+      this.emCurso.delete(jobId);
+    }
+  }
+
+  /** Jobs com worker a correr neste processo. */
+  private readonly emCurso = new Set<string>();
+
+  /** `true` enquanto o worker do job corre neste processo (testes e diagnóstico). */
+  estaEmCurso(jobId: string): boolean {
+    return this.emCurso.has(jobId);
+  }
+
+  private async rodarJob(jobId: string, viagemId: string, itineraryId: string): Promise<void> {
     const iniciado = Date.now();
     const TIMEOUT_MS = 90_000;
+    if (this.openai) {
+      await this.gerarDiasCorridos(jobId, viagemId, itineraryId);
+      return;
+    }
     try {
       const paradas = await this.dados.query<{ id: string; title: string | null; place_id: string | null; day_number: number }[]>(
         `SELECT s.id, s.title, s.place_id, d.day_number
@@ -74,9 +149,14 @@ export class GeracaoProgressivaService {
         if (geradas.length > 0) {
           await this.inserirSkeletons(itineraryId, geradas);
         } else {
-          // Sem OpenAI: marca job completo com o que já houver (catálogo síncrono).
-          await this.finalizarJob(jobId, 'completed');
-          this.emitir(jobId, { type: 'done', jobId, status: 'completed' });
+          const stats = await this.coletarStats(itineraryId);
+          await this.finalizarJob(jobId, 'failed', stats, 'invalid_ai_response', 'A geração não produziu paradas.');
+          this.emitir(jobId, {
+            type: 'error',
+            jobId,
+            code: 'invalid_ai_response',
+            message: mensagemDeErroGeracao('invalid_ai_response'),
+          });
           return;
         }
       }
@@ -90,11 +170,7 @@ export class GeracaoProgressivaService {
         [itineraryId],
       );
 
-      this.emitir(jobId, {
-        type: 'titles',
-        jobId,
-        stops: atuais.map((p) => ({ id: p.id, title: p.title ?? 'Parada', dayNumber: Number(p.day_number) })),
-      });
+      await this.emitirParadasComoProgresso(jobId, atuais);
 
       let parciais = false;
       for (const parada of atuais) {
@@ -108,7 +184,7 @@ export class GeracaoProgressivaService {
             jobId,
             stopId: parada.id,
             placeId: parada.place_id,
-            title: parada.title ?? 'Parada',
+            status: 'ready',
           });
           continue;
         }
@@ -127,19 +203,31 @@ export class GeracaoProgressivaService {
           jobId,
           stopId: parada.id,
           placeId: lugar,
-          title: parada.title ?? 'Parada',
+          status: lugar ? 'ready' : 'not_found',
         });
       }
 
       const status = parciais ? 'done_partial' : 'completed';
-      await this.finalizarJob(jobId, 'completed');
-      this.emitir(jobId, { type: 'done', jobId, status });
+      const stats = await this.coletarStats(itineraryId, 0, { durationMs: Date.now() - iniciado }, atuais);
+      if (stats.stops === 0) {
+        await this.finalizarJob(jobId, 'failed', stats, 'invalid_ai_response');
+        this.emitir(jobId, {
+          type: 'error',
+          jobId,
+          code: 'invalid_ai_response',
+          message: mensagemDeErroGeracao('invalid_ai_response'),
+        });
+        return;
+      }
+      await this.finalizarJob(jobId, 'completed', stats);
+      this.emitir(jobId, { type: 'done', jobId, status, stats });
       await this.avisarRoteiroPronto(viagemId, jobId);
     } catch (erro) {
-      const msg = erro instanceof Error ? erro.message : String(erro);
-      this.log.warn(`Geração ${jobId}: ${msg}`);
-      await this.finalizarJob(jobId, 'failed');
-      this.emitir(jobId, { type: 'error', jobId, message: msg });
+      const code = codigoDeErroGeracao(erro);
+      const msg = mensagemDeErroGeracao(code);
+      this.log.warn(`Geração ${jobId}: ${erro instanceof Error ? erro.message : String(erro)}`);
+      await this.finalizarJob(jobId, 'failed', undefined, code, msg);
+      this.emitir(jobId, { type: 'error', jobId, code, message: msg });
     }
   }
 
@@ -153,29 +241,46 @@ export class GeracaoProgressivaService {
        ORDER BY d.day_number, s.sort_order, s.id`,
       [itineraryId],
     );
-    this.emitir(jobId, {
-      type: 'titles',
-      jobId,
-      stops: atuais.map((p) => ({ id: p.id, title: p.title ?? 'Parada', dayNumber: Number(p.day_number) })),
-    });
+    await this.emitirParadasComoProgresso(jobId, atuais);
     for (const p of atuais) {
       this.emitir(jobId, {
         type: 'stop_ready',
         jobId,
         stopId: p.id,
         placeId: p.place_id,
-        title: p.title ?? 'Parada',
+        status: p.place_id ? 'ready' : 'not_found',
       });
     }
-    this.emitir(jobId, { type: 'done', jobId, status: 'completed' });
+    const stats = await this.coletarStats(itineraryId, 0, {}, atuais);
+    if (stats.stops === 0) {
+      await this.finalizarJob(jobId, 'failed', stats, 'invalid_ai_response');
+      this.emitir(jobId, {
+        type: 'error',
+        jobId,
+        code: 'invalid_ai_response',
+        message: mensagemDeErroGeracao('invalid_ai_response'),
+      });
+      return;
+    }
+    this.emitir(jobId, { type: 'done', jobId, status: 'completed', stats });
   }
 
-  private async finalizarJob(jobId: string, status: 'completed' | 'failed'): Promise<void> {
+  private async finalizarJob(
+    jobId: string,
+    status: 'completed' | 'failed',
+    stats?: StatsGeracao,
+    errorCode?: string,
+    errorMessage?: string,
+  ): Promise<void> {
     await this.dados.query(
       `UPDATE itinerary.itinerary_generation_jobs
-       SET status = $2::itinerary.generation_status, finished_at = clock_timestamp()
+       SET status = $2::itinerary.generation_status,
+           finished_at = clock_timestamp(),
+           stats = COALESCE($3::jsonb, stats),
+           error_code = COALESCE($4, error_code),
+           error_message = COALESCE($5, error_message)
        WHERE id = $1`,
-      [jobId, status],
+      [jobId, status, stats ? JSON.stringify(stats) : null, errorCode ?? null, errorMessage ?? null],
     );
   }
 
@@ -210,7 +315,10 @@ export class GeracaoProgressivaService {
     viagemId: string,
   ): Promise<{ dayNumber: number; title: string; cityName?: string | null }[]> {
     const key = (process.env.OPENAI_API_KEY ?? '').trim();
-    if (!key) return [];
+    if (!key) {
+      if (this.openai) throw new ChaveAusenteError();
+      return [];
+    }
     const viagens = await this.dados.query<{ title: string; destinos: string; dias: string; pace: string | null }[]>(
       `SELECT t.title,
               COALESCE(string_agg(COALESCE(c.name, d.custom_name), ', ' ORDER BY d.sort_order), '') AS destinos,
@@ -236,33 +344,46 @@ export class GeracaoProgressivaService {
     const dias = Math.max(1, Number(viagens[0].dias) || 1);
     const ritmo = normalizarRitmo(viagens[0].pace);
     const teto = ritmo === 'tranquilo' ? 3 : 6;
+    const mensagens = [
+      {
+        role: 'system' as const,
+        content:
+          'Você monta roteiros de viagem. Responda só JSON: {"stops":[{"dayNumber":1,"title":"Nome do lugar","cityName":"Cidade"}]}. ' +
+          `Distribua pelos ${dias} dias (cada dia 1..${dias} com paradas). Ritmo ${ritmo}: no máximo ${teto} paradas por dia. ` +
+          'Não misture cidades diferentes no mesmo dia. Títulos curtos de POIs reais.',
+      },
+      {
+        role: 'user' as const,
+        content: `Viagem "${viagens[0].title}" em ${viagens[0].destinos || 'destino'} (${dias} dias). Sugira paradas.`,
+      },
+    ];
     try {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: process.env.MAYA_ITINERARY_MODEL || 'gpt-4o-mini',
-          temperature: 0.4,
-          max_tokens: 1600,
-          messages: [
-            {
-              role: 'system',
-              content:
-                'Você monta roteiros de viagem. Responda só JSON: {"stops":[{"dayNumber":1,"title":"Nome do lugar","cityName":"Cidade"}]}. ' +
-                `Distribua pelos ${dias} dias (cada dia 1..${dias} com paradas). Ritmo ${ritmo}: no máximo ${teto} paradas por dia. ` +
-                'Não misture cidades diferentes no mesmo dia. Títulos curtos de POIs reais.',
-            },
-            {
-              role: 'user',
-              content: `Viagem "${viagens[0].title}" em ${viagens[0].destinos || 'destino'} (${dias} dias). Sugira paradas.`,
-            },
-          ],
-        }),
-        signal: AbortSignal.timeout(45_000),
-      });
-      if (!res.ok) return [];
-      const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-      const texto = json.choices?.[0]?.message?.content ?? '';
+      let texto = '';
+      if (this.openai) {
+        const resposta = await this.openai.completar({
+          tipoAgente: 'itinerary_day',
+          mensagens,
+          responseFormat: 'json_object',
+          maxTokens: 1600,
+          timeoutMs: 45_000,
+        });
+        texto = resposta.conteudo;
+      } else {
+        const res = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: process.env.MAYA_ITINERARY_MODEL || 'gpt-4o-mini',
+            temperature: 0.4,
+            max_tokens: 1600,
+            messages: mensagens,
+          }),
+          signal: AbortSignal.timeout(45_000),
+        });
+        if (!res.ok) return [];
+        const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+        texto = json.choices?.[0]?.message?.content ?? '';
+      }
       const match = texto.match(/\{[\s\S]*\}/);
       if (!match) return [];
       const parsed = JSON.parse(match[0]) as {
@@ -276,7 +397,10 @@ export class GeracaoProgressivaService {
           title: String(s.title).slice(0, 120),
           cityName: s.cityName ? String(s.cityName).slice(0, 80) : null,
         }));
-    } catch {
+    } catch (erro) {
+      if (erro instanceof ChaveAusenteError || erro instanceof Error && erro.name === 'ChaveAusente') {
+        throw erro;
+      }
       return [];
     }
   }
@@ -365,6 +489,795 @@ export class GeracaoProgressivaService {
     }
   }
 
+
+  /** KAN-191: um pedido OpenAI por dia corrido, com fallback para o dia não ficar vazio. */
+  private async gerarDiasCorridos(jobId: string, viagemId: string, itineraryId: string): Promise<void> {
+    const iniciado = Date.now();
+    try {
+      const dias = await this.dados.query<{ id: string; day_number: number; date: string | null; title: string | null }[]>(
+        `SELECT id, day_number, date::text AS date, title
+         FROM itinerary.itinerary_days
+         WHERE itinerary_id = $1
+         ORDER BY day_number, sort_order, id`,
+        [itineraryId],
+      );
+      if (dias.length === 0) {
+        const stats = { days: 0, stops: 0, placesResolved: 0, placesNotFound: 0, tokens: 0 };
+        await this.finalizarJob(jobId, 'failed', stats, 'invalid_ai_response', 'A viagem não tem dias de roteiro.');
+        this.emitir(jobId, {
+          type: 'error',
+          jobId,
+          code: 'invalid_ai_response',
+          message: 'A viagem não tem dias de roteiro.',
+        });
+        return;
+      }
+
+      const contexto = await this.carregarContextoViagem(viagemId, jobId);
+      // KAN-192 (QA 10545): coordenadas dos destinos para recusar «bate-voltas» longe demais (Lisboa numa viagem só do Porto).
+      const coordsDestinos = await this.coordenadasDosDestinos(viagemId);
+      const cacheLonge = new Map<string, EstadoCidade>();
+      const previous: ResumoDiaAnterior[] = [];
+      const titulosAnteriores: string[] = [];
+      let tokensEntrada = 0;
+      let tokensSaida = 0;
+      const diasFalhos: number[] = [];
+      // KAN-189: cidade em que o viajante termina o dia anterior (null antes do dia 1).
+      let cidadeAtual: string | null = null;
+      const criadas: { id: string; title: string | null; place_id: string | null; day_number: number }[] = [];
+      let codigoDominante: ReturnType<typeof codigoDeErroGeracao> | null = null;
+      const limiteTotal = orcamentoTotalMs(dias.length);
+
+      for (const dia of dias) {
+        const dayNumber = Number(dia.day_number);
+        if (Date.now() - iniciado > limiteTotal) {
+          for (const restante of dias.filter((d) => Number(d.day_number) >= dayNumber)) {
+            const n = Number(restante.day_number);
+            if (!diasFalhos.includes(n)) {
+              diasFalhos.push(n);
+              await this.dados.query(`UPDATE itinerary.itinerary_days SET generation_error = $2 WHERE id = $1`, [
+                restante.id,
+                mensagemDeErroGeracao('openai_timeout'),
+              ]);
+              this.emitir(jobId, { type: 'day_failed', jobId, dayNumber: n, code: 'openai_timeout' });
+              const livres = fallbackDiaLivre(contexto.trip.destinations[0] || 'o destino', contexto.trip.destinations[0] || 'o destino');
+              await this.dados.query(`DELETE FROM itinerary.itinerary_transfers WHERE itinerary_day_id = $1`, [restante.id]);
+              await this.dados.query(`DELETE FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1`, [restante.id]);
+              const gravadas = await this.inserirAtividadesDoDia(restante.id, livres);
+              this.emitirStopsCriadas(jobId, n, gravadas);
+              criadas.push(
+                ...gravadas.map((g) => ({ id: g.id, title: g.title, place_id: null, day_number: n })),
+              );
+            }
+          }
+          codigoDominante = codigoDominante ?? 'openai_timeout';
+          break;
+        }
+
+        this.emitir(jobId, { type: 'day_started', jobId, dayNumber, date: dia.date });
+        const cityFallback = contexto.trip.destinations[0] || 'o destino';
+        let atividades: AtividadeValida[] = [];
+        let erroDoDia: string | null = null;
+        let codigoDoDia: ReturnType<typeof codigoDeErroGeracao> | null = null;
+        try {
+          const mensagens = montarMensagensDoDia({
+            ...contexto,
+            day: {
+              dayNumber,
+              date: dia.date,
+              isFirstDay: dayNumber === 1,
+              isLastDay: dayNumber === dias.length,
+              startingCity: cidadeAtual,
+            },
+            totalDays: dias.length,
+            previousDaysSummary: previous,
+          });
+          const textoPrompt = mensagens.map((m) => m.content).join('\n');
+          this.log.log(
+            JSON.stringify({
+              jobId,
+              dia: dayNumber,
+              tamanhoPrompt: textoPrompt.length,
+              temDayDistributionHint: payloadTemDistribuicaoFixa(textoPrompt),
+            }),
+          );
+          const resposta = await comTimeout(
+            this.openai!.completar({
+              tipoAgente: 'itinerary_day',
+              mensagens,
+              responseFormat: 'json_object',
+            }),
+            TIMEOUT_DIA_MS,
+          );
+          if (!resposta) {
+            throw Object.assign(new Error(mensagemDeErroGeracao('openai_timeout')), {
+              name: 'Timeout',
+              code: 'openai_timeout',
+            });
+          }
+          tokensEntrada += resposta.tokensEntrada ?? 0;
+          tokensSaida += resposta.tokensSaida ?? 0;
+          const lido = parseRespostaDia(resposta.conteudo);
+          atividades = lido.activities
+            .map((item) => validarAtividade(item, lido.city || cityAtualOuPadrao(cidadeAtual, cityFallback)))
+            .filter((item): item is AtividadeValida => !!item);
+          atividades = filtrarTitulosRepetidos(atividades, titulosAnteriores);
+          const cidadeDoDia = lido.city || cityAtualOuPadrao(cidadeAtual, cityFallback);
+          // KAN-189: cidade coerente, transição só quando a cidade muda, horários sem sobreposição.
+          const normalizar = async (listaBruta: AtividadeValida[]) => {
+            const fora = [
+              ...paradasForaDaCidadeDeclarada(listaBruta, coordsDestinos),
+              // KAN-153 (QA 10564): parada sem coordenadas cujo nome só existe no catálogo em outra cidade, longe.
+              ...(await this.paradasDeOutraCidadePeloCatalogo(listaBruta, coordsDestinos)),
+            ];
+            if (fora.length > 0) {
+              this.log.log(JSON.stringify({ jobId, dia: dayNumber, foraDaCidadeDeclarada: fora.map((a) => a.title) }));
+            }
+            const lista = listaBruta.filter((a) => !fora.includes(a));
+            const cidades = await this.classificarCidades(lista, contexto.trip.destinations, coordsDestinos, cacheLonge);
+            if (cidades.longe.length > 0 || cidades.bateVolta.length > 0) {
+              this.log.log(JSON.stringify({ jobId, dia: dayNumber, cidadesLonge: cidades.longe, cidadesBateVolta: cidades.bateVolta }));
+            }
+            const r = normalizarDia(lista, {
+              cidadeInicial: cidadeAtual,
+              cidadeDoDia: lido.city,
+              destinos: contexto.trip.destinations,
+              teto: tetoParadasPorDia(normalizarRitmo(contexto.pace)),
+              cidadesLonge: cidades.longe,
+              cidadesBateVolta: cidades.bateVolta,
+              bateVoltaPertoDe: cidades.pertoDe,
+            });
+            if (r.removidas.length > 0 || r.transicaoInserida) {
+              this.log.log(
+                JSON.stringify({
+                  jobId,
+                  dia: dayNumber,
+                  normalizacao: true,
+                  removidas: r.removidas,
+                  transicaoInserida: r.transicaoInserida,
+                }),
+              );
+            }
+            return r.atividades;
+          };
+          atividades = await normalizar(atividades);
+          // KAN-191 AC-O1: dia abaixo do mínimo → um pedido de complemento ao modelo.
+          if (contarAtividadesReais(atividades) < MIN_ATIVIDADES_POR_DIA) {
+            try {
+              const extra = await comTimeout(
+                this.openai!.completar({
+                  tipoAgente: 'itinerary_day',
+                  mensagens: [
+                    ...mensagens,
+                    { role: 'assistant', content: resposta.conteudo },
+                    { role: 'user', content: mensagemDeComplemento(atividades, titulosAnteriores) },
+                  ],
+                  responseFormat: 'json_object',
+                }),
+                TIMEOUT_DIA_MS,
+              );
+              if (extra) {
+                tokensEntrada += extra.tokensEntrada ?? 0;
+                tokensSaida += extra.tokensSaida ?? 0;
+                const lidoExtra = parseRespostaDia(extra.conteudo);
+                const novas = lidoExtra.activities
+                  .map((item) => validarAtividade(item, cidadeDoDia))
+                  .filter((item): item is AtividadeValida => !!item);
+                const juntas = juntarAtividades(atividades, novas, titulosAnteriores);
+                atividades = await normalizar(juntas);
+              }
+            } catch (erroExtra) {
+              this.log.warn(
+                `Geração ${jobId} dia ${dayNumber}: complemento falhou (${erroExtra instanceof Error ? erroExtra.message : String(erroExtra)})`,
+              );
+            }
+            if (atividades.length > 0) {
+              atividades = ajustarHorarios(completarAteMinimo(atividades, cidadeFinalDoDia(atividades, cidadeDoDia) ?? cidadeDoDia));
+            }
+            this.log.log(
+              JSON.stringify({ jobId, dia: dayNumber, complemento: true, atividades: contarAtividadesReais(atividades) }),
+            );
+          }
+          if (atividades.length === 0) {
+            codigoDoDia = 'invalid_ai_response';
+            erroDoDia = mensagemDeErroGeracao(codigoDoDia);
+            // KAN-153 (QA 10551): o «Dia livre» fica onde o viajante dormiu; trocar de destino sem transição violaria a regra 2.
+            const cidadeLivre = cityAtualOuPadrao(cidadeAtual, lido.city || cityFallback);
+            atividades = fallbackDiaLivre(cidadeLivre, cityFallback);
+          }
+        } catch (erro) {
+          const codigo = codigoDeErroGeracao(erro);
+          if (codigo === 'openai_key_missing' || codigo === 'agent_missing') {
+            throw erro;
+          }
+          codigoDoDia = codigo;
+          erroDoDia = mensagemDeErroGeracao(codigo);
+          this.log.warn(`Geração ${jobId} dia ${dayNumber}: ${erro instanceof Error ? erro.message : String(erro)}`);
+          atividades = fallbackDiaLivre(cityAtualOuPadrao(cidadeAtual, cityFallback), cityFallback);
+        }
+        {
+          // KAN-153 (QA 10564): invariante final de região — nenhuma parada (ou transição) numa cidade fora dos
+          // destinos que esteja longe deles ou que não se resolva perto deles, venha de onde vier (inclui complemento).
+          const cidades = await this.classificarCidades(atividades, contexto.trip.destinations, coordsDestinos, cacheLonge);
+          if (cidades.longe.length > 0) {
+            const longe = (c: string | null | undefined) => !!c && cidades.longe.some((x) => mesmaCidade(x, c));
+            const antes = atividades;
+            atividades = atividades.filter((a) => (a.transition ? !longe(a.toCity) && !longe(a.fromCity) : !longe(a.city)));
+            const removidas = antes.filter((a) => !atividades.includes(a)).map((a) => a.title);
+            if (removidas.length > 0) this.log.log(JSON.stringify({ jobId, dia: dayNumber, foraDaRegiao: removidas }));
+            if (contarAtividadesReais(atividades) === 0) {
+              atividades = fallbackDiaLivre(cityAtualOuPadrao(cidadeAtual, cityFallback), cityFallback);
+            }
+          }
+          // KAN-153 (QA 10564): bate-volta sem transição antes (inclui o que entrou pelo complemento).
+          const bv = garantirBateVoltas(atividades, {
+            destinos: contexto.trip.destinations,
+            cidadesBateVolta: cidades.bateVolta,
+            cidadeInicial: cidadeAtual,
+          });
+          if (bv.inseridas > 0) {
+            this.log.log(JSON.stringify({ jobId, dia: dayNumber, transicoesBateVolta: bv.inseridas }));
+            atividades = ajustarHorarios(bv.atividades);
+          }
+        }
+        {
+          // KAN-153 (QA 10551): o complemento/mínimo roda depois da normalização; o invariante das
+          // transições é sempre o último passo antes de gravar (inclui o caminho do complemento).
+          const inv = garantirTransicoes(atividades);
+          if (inv.removidas.length > 0) {
+            this.log.log(JSON.stringify({ jobId, dia: dayNumber, transicoesSoltas: inv.removidas }));
+            atividades = inv.atividades;
+          }
+        }
+        {
+          // Só destinos da viagem contam como «cidade onde o viajante está» (bate-volta e bairros não).
+          // KAN-153 (QA 10564): um dia que termina num bate-volta (Cascais a partir de Sintra) dorme no destino de saída.
+          const fim = destinoFinalDoDia(atividades, contexto.trip.destinations, cidadeAtual);
+          if (fim && ehCidadeDoDestino(fim, contexto.trip.destinations)) cidadeAtual = fim;
+        }
+
+        await this.dados.query(`DELETE FROM itinerary.itinerary_transfers WHERE itinerary_day_id = $1`, [dia.id]);
+        await this.dados.query(`DELETE FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1`, [dia.id]);
+        await this.dados.query(`UPDATE itinerary.itinerary_days SET generation_error = $2 WHERE id = $1`, [
+          dia.id,
+          erroDoDia,
+        ]);
+        const gravadas = await this.inserirAtividadesDoDia(dia.id, atividades);
+        this.emitirStopsCriadas(jobId, dayNumber, gravadas);
+        criadas.push(
+          ...gravadas.map((g) => ({ id: g.id, title: g.title, place_id: null, day_number: dayNumber })),
+        );
+        if (codigoDoDia) {
+          diasFalhos.push(dayNumber);
+          codigoDominante = codigoDominante ?? codigoDoDia;
+          this.emitir(jobId, { type: 'day_failed', jobId, dayNumber, code: codigoDoDia });
+        }
+        const titulos = atividades.map((a) => a.title);
+        previous.push({ dayNumber, titles: titulos, city: cidadeAtual });
+        titulosAnteriores.push(...titulos);
+      }
+
+      // KAN-194 (QA 10538): todos os dias falharam (ex.: OpenAI fora do ar). O «Dia livre» de fallback só serve
+      // para um dia isolado dentro de um roteiro parcial; numa falha total o roteiro fica sem paradas, o job
+      // falha com o código e o app mostra o erro com «Tentar de novo» (nunca «1 parada · Dia livre» por dia).
+      if (diasFalhos.length === dias.length) {
+        await this.descartarParadasDeFallback(itineraryId);
+        const code = codigoDominante ?? 'invalid_ai_response';
+        const stats = await this.coletarStats(
+          itineraryId,
+          tokensEntrada + tokensSaida,
+          {
+            estimatedCostUsd: custoEstimadoUsd(tokensEntrada, tokensSaida),
+            durationMs: Date.now() - iniciado,
+            missingDayNumbers: diasFalhos,
+          },
+          [],
+        );
+        await this.finalizarJob(jobId, 'failed', stats, code, mensagemDeErroGeracao(code));
+        this.emitir(jobId, { type: 'error', jobId, code, message: mensagemDeErroGeracao(code) });
+        return;
+      }
+
+      if (!this.resolucao) {
+        this.log.error(`Resolução de lugares ${jobId}: ResolucaoLugarService não injetado; paradas ficam skeleton.`);
+      } else {
+        try {
+          await this.resolucao.resolverDoRoteiro(itineraryId);
+        } catch (erro) {
+          this.log.warn(`Resolução de lugares ${jobId}: ${erro instanceof Error ? erro.message : String(erro)}`);
+        }
+      }
+
+      const paradasBd = await this.lerParadasDoRoteiro(itineraryId).catch(() => []);
+      const paradas = paradasBd.length > 0 ? paradasBd : criadas;
+      for (const parada of paradas) {
+        this.emitir(jobId, {
+          type: 'stop_ready',
+          jobId,
+          stopId: parada.id,
+          placeId: parada.place_id ?? null,
+          status: parada.place_id ? 'ready' : 'not_found',
+        });
+      }
+
+      const tokens = tokensEntrada + tokensSaida;
+      const stats = await this.coletarStats(
+        itineraryId,
+        tokens,
+        {
+          estimatedCostUsd: custoEstimadoUsd(tokensEntrada, tokensSaida),
+          durationMs: Date.now() - iniciado,
+          missingDayNumbers: diasFalhos,
+        },
+        paradas,
+      );
+      const falhaTotal = diasFalhos.length === dias.length || stats.stops === 0;
+      if (falhaTotal) {
+        const code = codigoDominante ?? 'invalid_ai_response';
+        await this.finalizarJob(jobId, 'failed', stats, code, mensagemDeErroGeracao(code));
+        this.emitir(jobId, { type: 'error', jobId, code, message: mensagemDeErroGeracao(code) });
+        return;
+      }
+      const status = diasFalhos.length > 0 ? 'done_partial' : 'completed';
+      await this.finalizarJob(jobId, 'completed', stats);
+      this.emitir(jobId, { type: 'done', jobId, status, stats });
+      await this.avisarRoteiroPronto(viagemId, jobId);
+    } catch (erro) {
+      const code = codigoDeErroGeracao(erro);
+      const msg = mensagemDeErroGeracao(code);
+      this.log.warn(`Geração ${jobId}: ${erro instanceof Error ? erro.message : String(erro)}`);
+      const stats = await this.coletarStats(itineraryId, 0, { durationMs: Date.now() - iniciado });
+      await this.finalizarJob(jobId, 'failed', stats, code, msg);
+      this.emitir(jobId, { type: 'error', jobId, code, message: msg });
+    }
+  }
+
+  /** Coordenadas das cidades dos destinos da viagem (destino sem cidade do catálogo não entra). */
+  private async coordenadasDosDestinos(viagemId: string): Promise<CoordDestino[]> {
+    try {
+      const linhas = await this.dados.query<{ name?: string | null; latitude: string | number | null; longitude: string | number | null }[]>(
+        `SELECT c.name, c.latitude, c.longitude
+         FROM travel.trip_destinations td
+         JOIN geography.cities c ON c.id = td.city_id
+         WHERE td.trip_id = $1`,
+        [viagemId],
+      );
+      return (linhas ?? []).map((l) => ({
+        name: l.name ?? null,
+        lat: l.latitude == null || l.latitude === '' ? null : Number(l.latitude),
+        lng: l.longitude == null || l.longitude === '' ? null : Number(l.longitude),
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * KAN-192 (QA 10545) + KAN-153 (QA 10564): classifica as cidades das atividades que não são destinos.
+   * - longe: a mais de DISTANCIA_BATE_VOLTA_MAX_KM de todos os destinos, OU desconhecida (não se resolve em
+   *   geography nem tem coordenadas) — não dá para provar que é um bate-volta, então não entra no roteiro;
+   * - bateVolta: conhecida e perto de algum destino (ex.: Sintra numa viagem a Lisboa).
+   * Procura pelo nome GeoNames, pelas traduções e pelos aliases (o modelo escreve «Lisboa», o catálogo tem
+   * «Lisbon»); sem depender da extensão unaccent. Sem coordenadas dos destinos, não há como medir: não age.
+   */
+  private async classificarCidades(
+    atividades: AtividadeValida[],
+    destinos: string[],
+    coordsDestinos: { lat: number | null; lng: number | null }[],
+    cache: Map<string, EstadoCidade>,
+  ): Promise<{ longe: string[]; bateVolta: string[]; pertoDe: Record<string, string[]> }> {
+    if (!coordsDestinos.some((c) => c.lat != null && c.lng != null)) return { longe: [], bateVolta: [], pertoDe: {} };
+    const nomes = new Map<string, string>();
+    for (const a of atividades) {
+      for (const c of a.transition ? [a.fromCity, a.toCity] : [a.city]) {
+        if (!c || ehCidadeDoDestino(c, destinos)) continue;
+        nomes.set(chaveCidade(c), c);
+      }
+    }
+    const longe: string[] = [];
+    const bateVolta: string[] = [];
+    const pertoDe: Record<string, string[]> = {};
+    for (const [chave, nome] of nomes) {
+      let estado = cache.get(chave);
+      if (estado === undefined) {
+        estado = await this.estadoDaCidade(nome, atividades, coordsDestinos);
+        if (estado.tipo !== 'erro') cache.set(chave, estado);
+      }
+      if (estado.tipo === 'longe' || estado.tipo === 'desconhecida') longe.push(nome);
+      else if (estado.tipo === 'perto') {
+        bateVolta.push(nome);
+        pertoDe[nome] = estado.pertoDe;
+      }
+    }
+    return { longe, bateVolta, pertoDe };
+  }
+
+  private async estadoDaCidade(
+    nome: string,
+    atividades: AtividadeValida[],
+    coordsDestinos: CoordDestino[],
+  ): Promise<EstadoCidade> {
+    const chaves = [...new Set([...variantesDeCidade(nome), normalizarChaveLugar(nome)].filter(Boolean))];
+    if (chaves.length === 0) return { tipo: 'desconhecida', pertoDe: [] };
+    // Destinos (com nome) a até DISTANCIA_BATE_VOLTA_MAX_KM de algum dos pontos da cidade.
+    const estado = (pontos: { lat: number | null; lng: number | null }[]): EstadoCidade => {
+      if (cidadeLongeDosDestinos(pontos, coordsDestinos)) return { tipo: 'longe', pertoDe: [] };
+      const pertoDe = coordsDestinos
+        .filter((d) => d.name && !cidadeLongeDosDestinos(pontos, [d]))
+        .map((d) => d.name as string);
+      return { tipo: 'perto', pertoDe };
+    };
+    type Linha = { name: string; latitude: string | number | null; longitude: string | number | null };
+    let linhas: Linha[] | null = null;
+    try {
+      linhas = await this.dados.query<Linha[]>(
+        `SELECT c.name, c.latitude, c.longitude
+           FROM geography.cities c
+          WHERE lower(c.name) = ANY($1::text[])
+             OR c.id IN (SELECT t.entity_id FROM geography.geographic_translations t
+                          WHERE t.entity_type = 'city' AND lower(t.translated_name) = ANY($1::text[]))
+             OR c.id IN (SELECT al.entity_id FROM geography.geographic_aliases al
+                          WHERE al.entity_type = 'city' AND lower(al.alias) = ANY($1::text[]))
+          LIMIT 50`,
+        [chaves],
+      );
+    } catch {
+      try {
+        linhas = await this.dados.query<Linha[]>(
+          `SELECT name, latitude, longitude FROM geography.cities WHERE lower(name) = ANY($1::text[]) LIMIT 50`,
+          [chaves],
+        );
+      } catch {
+        linhas = null;
+      }
+    }
+    const numero = (v: string | number | null | undefined) => (v == null || v === '' ? null : Number(v));
+    const candidatos = (linhas ?? [])
+      .map((c) => ({ lat: numero(c.latitude), lng: numero(c.longitude) }))
+      .filter((c) => c.lat != null && c.lng != null);
+    if (candidatos.length > 0) return estado(candidatos);
+    // Fora do catálogo de cidades: as coordenadas que o modelo deu às paradas daquela cidade.
+    const daIa = atividades
+      .filter((a) => !a.transition && mesmaCidade(a.city, nome) && a.locationLat != null && a.locationLng != null)
+      .map((a) => ({ lat: a.locationLat, lng: a.locationLng }));
+    if (daIa.length > 0) return estado(daIa);
+    // Banco indisponível: não remove nada por falha de infraestrutura.
+    if (linhas === null) return { tipo: 'erro', pertoDe: [] };
+    return { tipo: 'desconhecida', pertoDe: [] };
+  }
+
+  /**
+   * KAN-153 (QA 10564): parada sem coordenadas numa cidade-destino (ex.: «Cervejaria Ramiro» com city «Porto»)
+   * cujo nome exato só existe no catálogo em lugares longe (> DISTANCIA_BATE_VOLTA_MAX_KM) desse destino.
+   * O modelo atribuiu ao destino um lugar de outra cidade: não grava a parada órfã. Na dúvida (nome
+   * inexistente no catálogo, homónimo perto, sem coordenadas), mantém e deixa a resolução decidir.
+   */
+  private async paradasDeOutraCidadePeloCatalogo(
+    atividades: AtividadeValida[],
+    coordsDestinos: CoordDestino[],
+  ): Promise<AtividadeValida[]> {
+    const alvo = atividades
+      .filter((a) => !a.transition && (a.locationLat == null || a.locationLng == null))
+      .map((a) => ({ a, destino: coordsDestinos.find((d) => d.name && d.lat != null && d.lng != null && mesmaCidade(d.name, a.city)) }))
+      .filter((x): x is { a: AtividadeValida; destino: CoordDestino } => !!x.destino);
+    if (alvo.length === 0) return [];
+    const nomeDe = (a: AtividadeValida) => (a.locationName || a.title || '').trim();
+    const chaves = [...new Set(alvo.map((x) => nomeDe(x.a).toLowerCase()).filter(Boolean))];
+    if (chaves.length === 0) return [];
+    type Linha = { name: string; lat: string | number | null; lng: string | number | null };
+    let linhas: Linha[] = [];
+    try {
+      linhas = await this.dados.query<Linha[]>(
+        `SELECT p.name, COALESCE(p.latitude, c.latitude) AS lat, COALESCE(p.longitude, c.longitude) AS lng
+           FROM catalog.places p
+           LEFT JOIN geography.cities c ON c.id = p.city_id
+          WHERE lower(p.name) = ANY($1::text[])
+          LIMIT 200`,
+        [chaves],
+      );
+    } catch {
+      return [];
+    }
+    const numero = (v: string | number | null | undefined) => (v == null || v === '' ? null : Number(v));
+    const fora: AtividadeValida[] = [];
+    for (const { a, destino } of alvo) {
+      const chave = normalizarChaveLugar(nomeDe(a));
+      const iguais = (linhas ?? [])
+        .filter((l) => normalizarChaveLugar(l.name) === chave)
+        .map((l) => ({ lat: numero(l.lat), lng: numero(l.lng) }))
+        .filter((l) => l.lat != null && l.lng != null);
+      if (iguais.length > 0 && cidadeLongeDosDestinos(iguais, [destino])) fora.push(a);
+    }
+    return fora;
+  }
+
+  /** Remove paradas e deslocamentos do roteiro (os dias ficam, com o generation_error de cada um). */
+  private async descartarParadasDeFallback(itineraryId: string): Promise<void> {
+    await this.dados.query(
+      `DELETE FROM itinerary.itinerary_transfers
+       WHERE itinerary_day_id IN (SELECT id FROM itinerary.itinerary_days WHERE itinerary_id = $1)`,
+      [itineraryId],
+    );
+    await this.dados.query(
+      `DELETE FROM itinerary.itinerary_stops
+       WHERE itinerary_day_id IN (SELECT id FROM itinerary.itinerary_days WHERE itinerary_id = $1)`,
+      [itineraryId],
+    );
+  }
+
+  private async carregarContextoViagem(viagemId: string, jobId: string): Promise<Omit<ContextoDia, 'day' | 'totalDays' | 'previousDaysSummary'>> {
+    const viagens = await this.dados.query<{
+      title: string;
+      description: string | null;
+      adult_count: number;
+      child_count: number;
+      budget: string | null;
+      budget_currency: string | null;
+    }[]>(
+      `SELECT title, description, adult_count, child_count,
+              budget_amount::text AS budget, budget_currency
+       FROM travel.trips WHERE id = $1`,
+      [viagemId],
+    );
+    const trip = viagens[0] ?? {
+      title: 'Viagem',
+      description: null,
+      adult_count: 1,
+      child_count: 0,
+      budget: null,
+      budget_currency: null,
+    };
+    const destinos = await this.dados.query<{ nome: string }[]>(
+      `SELECT COALESCE(c.name, d.custom_name, 'Destino') AS nome
+       FROM travel.trip_destinations d
+       LEFT JOIN geography.cities c ON c.id = d.city_id
+       WHERE d.trip_id = $1
+       ORDER BY d.sort_order, d.id`,
+      [viagemId],
+    );
+    const jobs = await this.dados.query<{ pace: string | null; notes: string | null }[]>(
+      `SELECT input_data->>'pace' AS pace, input_data->>'notes' AS notes
+       FROM itinerary.itinerary_generation_jobs WHERE id = $1`,
+      [jobId],
+    );
+    const notes = (jobs[0]?.notes || trip.description || '').trim();
+    return {
+      trip: {
+        title: trip.title,
+        description: trip.description,
+        destinations: destinos.map((d) => d.nome),
+        adultCount: Number(trip.adult_count) || 1,
+        childCount: Number(trip.child_count) || 0,
+        budget: trip.budget != null ? Number(trip.budget) : null,
+        budgetCurrency: trip.budget_currency,
+      },
+      notes,
+      pace: jobs[0]?.pace ?? null,
+    };
+  }
+
+  private async inserirAtividadesDoDia(
+    diaId: string,
+    atividadesDoDia: AtividadeValida[],
+  ): Promise<{ id: string; title: string; time: string | null; city: string | null; isTransition: boolean }[]> {
+    const gravadas: { id: string; title: string; time: string | null; city: string | null; isTransition: boolean }[] = [];
+    // KAN-153 (QA 10551): nenhum caminho grava uma transição solta (idempotente se já foi aplicado).
+    const atividades = garantirTransicoes(atividadesDoDia).atividades;
+    for (let i = 0; i < atividades.length; i += 1) {
+      const a = atividades[i];
+      const linhas = await this.dados.query<{ id: string }[]>(
+        `INSERT INTO itinerary.itinerary_stops (
+           itinerary_day_id, title, description, start_time, duration_minutes,
+           estimated_cost, sort_order, enrichment_status, city, style, tips,
+           location_name, location_address, location_lat, location_lng,
+           from_city, to_city, transport_mode
+         ) VALUES (
+           $1, $2, $3, $4::time, $5, $6, $7, 'skeleton', $8, $9, $10::jsonb,
+           $11, $12, $13, $14, $15, $16, $17
+         ) RETURNING id`,
+        [
+          diaId,
+          a.title,
+          a.description,
+          a.time,
+          a.durationMinutes,
+          a.estimatedCost,
+          i,
+          a.city,
+          a.style,
+          JSON.stringify(a.tips),
+          a.locationName,
+          a.locationAddress,
+          a.locationLat,
+          a.locationLng,
+          a.fromCity,
+          a.toCity,
+          a.transportMode,
+        ],
+      );
+      if (linhas[0]) gravadas.push({ id: linhas[0].id, title: a.title, time: a.time, city: a.city, isTransition: a.transition });
+    }
+    return gravadas;
+  }
+
+
+  private emitirStopsCriadas(
+    jobId: string,
+    dayNumber: number,
+    gravadas: { id: string; title: string; time: string | null; city: string | null; isTransition: boolean }[],
+  ): void {
+    for (const parada of gravadas) {
+      this.emitir(jobId, {
+        type: 'stop_created',
+        jobId,
+        stopId: parada.id,
+        dayNumber,
+        time: parada.time,
+        title: parada.title,
+        city: parada.city,
+        isTransition: parada.isTransition,
+      });
+    }
+  }
+
+  private async emitirParadasComoProgresso(
+    jobId: string,
+    paradas: { id: string; title: string | null; place_id?: string | null; day_number: number; start_time?: string | null; city?: string | null; style?: string | null; from_city?: string | null; to_city?: string | null }[],
+  ): Promise<void> {
+    const vistos = new Set<number>();
+    for (const parada of paradas) {
+      const dayNumber = Number(parada.day_number);
+      if (!vistos.has(dayNumber)) {
+        vistos.add(dayNumber);
+        this.emitir(jobId, { type: 'day_started', jobId, dayNumber, date: null });
+      }
+      this.emitir(jobId, {
+        type: 'stop_created',
+        jobId,
+        stopId: parada.id,
+        dayNumber,
+        time: parada.start_time ? String(parada.start_time).slice(0, 5) : null,
+        title: parada.title ?? 'Parada',
+        city: parada.city ?? null,
+        isTransition: eParadaTransicao(parada),
+      });
+    }
+  }
+
+  private async lerParadasDoRoteiro(itineraryId: string): Promise<
+    {
+      id: string;
+      title: string | null;
+      place_id: string | null;
+      day_number: number;
+      date: string | null;
+      start_time: string | null;
+      city: string | null;
+      style: string | null;
+      from_city?: string | null;
+      to_city?: string | null;
+      enrichment_status: string | null;
+      generation_error: string | null;
+    }[]
+  > {
+    return this.dados.query(
+      `SELECT s.id, s.title, s.place_id, d.day_number, d.date::text AS date,
+              s.start_time::text AS start_time, s.city, s.style, s.from_city, s.to_city, s.enrichment_status,
+              d.generation_error
+       FROM itinerary.itinerary_stops s
+       JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
+       WHERE d.itinerary_id = $1
+       ORDER BY d.day_number, s.sort_order, s.id`,
+      [itineraryId],
+    );
+  }
+
+  private async coletarStats(
+    itineraryId: string,
+    tokens = 0,
+    extra: Partial<StatsGeracao> = {},
+    paradasConhecidas?: { day_number?: number; place_id?: string | null }[],
+  ): Promise<StatsGeracao> {
+    const paradas =
+      paradasConhecidas ??
+      (await this.lerParadasDoRoteiro(itineraryId).catch(() => []));
+    const dias = await this.dados.query<{ day_number?: number; total?: string }[]>(
+      `SELECT day_number FROM itinerary.itinerary_days WHERE itinerary_id = $1 ORDER BY day_number`,
+      [itineraryId],
+    );
+    const daysPorTotal = dias.length === 1 && dias[0]?.total != null && dias[0].day_number == null ? Number(dias[0].total) : null;
+    const days = Number.isFinite(daysPorTotal)
+      ? Number(daysPorTotal)
+      : new Set(
+          [...dias.map((d) => d.day_number), ...paradas.map((p) => p.day_number)].filter(
+            (n): n is number => n != null && Number.isFinite(Number(n)),
+          ),
+        ).size;
+    return {
+      days,
+      stops: paradas.length,
+      placesResolved: paradas.filter((p) => p.place_id).length,
+      placesNotFound: paradas.filter((p) => !p.place_id).length,
+      tokens,
+      ...extra,
+    };
+  }
+
+  private async eventosDoBd(jobId: string): Promise<EventoGeracao[]> {
+    const jobs = await this.dados.query<{
+      status: string;
+      error_code: string | null;
+      error_message: string | null;
+      stats: StatsGeracao | string | null;
+      itinerary_id: string | null;
+    }[]>(
+      `SELECT j.status::text AS status, j.error_code, j.error_message, j.stats,
+              r.itinerary_id
+       FROM itinerary.itinerary_generation_jobs j
+       LEFT JOIN itinerary.itinerary_generation_results r ON r.job_id = j.id
+       WHERE j.id = $1
+       ORDER BY r.created_at DESC
+       LIMIT 1`,
+      [jobId],
+    );
+    const job = jobs[0];
+    if (!job?.itinerary_id) return [];
+    const dias = await this.dados.query<{ id: string; day_number: number; date: string | null; generation_error: string | null }[]>(
+      `SELECT id, day_number, date::text AS date, generation_error
+       FROM itinerary.itinerary_days WHERE itinerary_id = $1 ORDER BY day_number, sort_order, id`,
+      [job.itinerary_id],
+    );
+    const paradas = await this.lerParadasDoRoteiro(job.itinerary_id);
+    const eventos: EventoGeracao[] = [];
+    for (const dia of dias) {
+      const dayNumber = Number(dia.day_number);
+      eventos.push({ type: 'day_started', jobId, dayNumber, date: dia.date });
+      for (const parada of paradas.filter((s) => Number(s.day_number) === dayNumber)) {
+        eventos.push({
+          type: 'stop_created',
+          jobId,
+          stopId: parada.id,
+          dayNumber,
+          time: parada.start_time ? String(parada.start_time).slice(0, 5) : null,
+          title: parada.title ?? 'Parada',
+          city: parada.city,
+          isTransition: eParadaTransicao(parada),
+        });
+        if (parada.place_id || parada.enrichment_status === 'not_found' || parada.enrichment_status === 'ready') {
+          eventos.push({
+            type: 'stop_ready',
+            jobId,
+            stopId: parada.id,
+            placeId: parada.place_id,
+            status: parada.place_id ? 'ready' : 'not_found',
+          });
+        }
+      }
+      if (dia.generation_error) {
+        eventos.push({
+          type: 'day_failed',
+          jobId,
+          dayNumber,
+          code: codigoDeErroGeracao({ message: dia.generation_error, name: 'ErroRespostaDia' }),
+        });
+      }
+    }
+    const stats = parseStats(job.stats) ?? (await this.coletarStats(job.itinerary_id));
+    if (job.status === 'failed') {
+      const code = job.error_code || 'invalid_ai_response';
+      eventos.push({
+        type: 'error',
+        jobId,
+        code,
+        message: job.error_message || mensagemDeErroGeracao(code),
+      });
+    } else if (job.status === 'completed') {
+      const status = (stats.missingDayNumbers && stats.missingDayNumbers.length > 0) ? 'done_partial' : 'completed';
+      eventos.push({ type: 'done', jobId, status, stats });
+    }
+    return eventos;
+  }
+
   /**
    * Match por nome+cidade normalizados (NFD/unaccent).
    * Com extensão unaccent: lower(unaccent(name)); senão normalização em JS.
@@ -443,4 +1356,41 @@ export class GeracaoProgressivaService {
     );
     return local[0]?.id ?? null;
   }
+}
+
+function parseStats(valor: StatsGeracao | string | null | undefined): StatsGeracao | null {
+  if (!valor) return null;
+  if (typeof valor === 'string') {
+    try {
+      return parseStats(JSON.parse(valor) as StatsGeracao);
+    } catch {
+      return null;
+    }
+  }
+  if (typeof valor === 'object' && typeof valor.days === 'number') return valor;
+  return null;
+}
+
+
+function cityAtualOuPadrao(atual: string | null, padrao: string): string {
+  return atual || padrao;
+}
+
+type CoordDestino = { name?: string | null; lat: number | null; lng: number | null };
+
+/**
+ * KAN-153/192 (QA 10551): parada cuja cidade é um destino da viagem mas cujas coordenadas (vindas da IA)
+ * ficam longe demais desse destino — ex.: «Cervejaria Ramiro» (Lisboa) com city «Porto». Não é do Porto:
+ * sai do dia em vez de ficar como parada do Porto sem lugar ligado. Sem coordenadas não há como medir.
+ */
+/** KAN-153 (QA 10564): «erro» = banco indisponível (não remove, não guarda em cache). */
+type EstadoCidade = { tipo: 'longe' | 'perto' | 'desconhecida' | 'erro'; pertoDe: string[] };
+
+export function paradasForaDaCidadeDeclarada(atividades: AtividadeValida[], coordsDestinos: CoordDestino[]): AtividadeValida[] {
+  return atividades.filter((a) => {
+    if (a.transition || a.locationLat == null || a.locationLng == null) return false;
+    const destino = coordsDestinos.find((d) => d.name && mesmaCidade(d.name, a.city));
+    if (!destino || destino.lat == null || destino.lng == null) return false;
+    return cidadeLongeDosDestinos([{ lat: a.locationLat, lng: a.locationLng }], [destino]);
+  });
 }

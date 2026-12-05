@@ -8,7 +8,13 @@ export interface ParadaLida {
   startTime: string | null;
   durationMinutes: number | null;
   done: boolean;
-  enrichmentStatus?: 'skeleton' | 'ready';
+  enrichmentStatus?: 'skeleton' | 'ready' | 'not_found';
+  city?: string | null;
+  style?: string | null;
+  description?: string | null;
+  transition?: boolean;
+  fromCity?: string | null;
+  toCity?: string | null;
 }
 
 export interface DeslocamentoLido {
@@ -25,6 +31,7 @@ export interface DiaLido {
   date: string | null;
   title: string | null;
   destinationId: string | null;
+  generationError?: string | null;
   stops: ParadaLida[];
   transfers: DeslocamentoLido[];
 }
@@ -32,6 +39,16 @@ export interface DiaLido {
 export interface RoteiroLido {
   id: string | null;
   days: DiaLido[];
+  /**
+   * Job de geração em curso (pending/processing, iniciado há < 20 min), ou null.
+   * O app usa para mostrar «Gerando…» e seguir o SSE mesmo sem ter feito o POST
+   * (reload, outro dispositivo, POST externo) — KAN-170 retrabalho.
+   */
+  generation?:
+    | { jobId: string; status: 'running' }
+    // KAN-194 (QA 10538): o último job falhou e o roteiro não tem paradas → o app mostra o erro e «Tentar de novo».
+    | { jobId: string; status: 'failed'; code: string; message: string }
+    | null;
 }
 
 export interface DiaNovo {
@@ -56,7 +73,7 @@ export interface DeslocamentoNovo {
   durationSeconds?: number;
 }
 
-export type FalhaRoteiro = 'ausente' | 'semEdicao' | 'dia' | 'parada' | 'destino' | 'longa' | 'roteiro';
+export type FalhaRoteiro = 'ausente' | 'semEdicao' | 'dia' | 'parada' | 'destino' | 'longa' | 'roteiro' | 'agenteAusente';
 
 export interface PedidoDeGeracao {
   interests?: string[];
@@ -68,6 +85,11 @@ export interface GeracaoLida {
   /** `running` = app deve abrir SSE; `completed` = já preenchido (fallback sync). */
   status: 'running' | 'completed';
   itineraryId: string;
+  /**
+   * Interno (não vai na resposta HTTP): o job já existia (job activo ou Idempotency-Key).
+   * O worker não volta a rodar — senão cada dia era gravado em dobro (KAN-153 retrabalho).
+   */
+  reaproveitado?: boolean;
 }
 
 export interface RoteiroRepositorio {
