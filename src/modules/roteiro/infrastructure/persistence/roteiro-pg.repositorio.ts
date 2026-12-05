@@ -412,7 +412,17 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
       stops: paradas.filter((parada) => parada.itinerary_day_id === dia.id).map(paradaDe),
       transfers: deslocamentos.filter((item) => item.itinerary_day_id === dia.id).map(deslocamentoDe),
     }));
-    return { id: roteiros[0].id, days };
+    // KAN-170 (retrabalho 10401): expõe o job activo para o app mostrar «Gerando…».
+    const activos = await tx.query<{ id: string }[]>(
+      `SELECT id FROM itinerary.itinerary_generation_jobs
+       WHERE trip_id = $1 AND status IN ('pending', 'processing')
+         AND COALESCE(started_at, created_at) > now() - interval '20 minutes'
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [viagemId],
+    );
+    const generation = activos?.[0] ? { jobId: activos[0].id, status: 'running' as const } : null;
+    return { id: roteiros[0].id, days, generation };
   }
 }
 
