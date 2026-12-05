@@ -16,6 +16,7 @@ import {
   parseRespostaDia,
   payloadTemDistribuicaoFixa,
   validarAtividade,
+  eParadaTransicao,
 } from './geracao-dia';
 
 const ctx = (extra: Partial<ContextoDia> = {}): ContextoDia => ({
@@ -150,6 +151,26 @@ describe('geracao-dia', () => {
       'Paris',
     );
     expect(t).toMatchObject({ transition: true, style: 'transporte', fromCity: 'Paris', toCity: 'Roma', city: 'Paris' });
+  });
+
+  describe('transição (KAN-194 retrabalho AC-O2)', () => {
+    it('from_city ≠ to_city vira transição mesmo sem type e com style de passeio', () => {
+      const t = validarAtividade(
+        { time: '08:00', title: 'Transição para Porto', style: 'atividades', from_city: 'Lisboa', to_city: 'Porto' },
+        'Lisboa',
+      );
+      expect(t).toMatchObject({ transition: true, style: 'transporte', fromCity: 'Lisboa', toCity: 'Porto' });
+    });
+    it('mesma cidade (com/sem acento) ou sem origem/destino não é transição', () => {
+      expect(validarAtividade({ time: '09:00', title: 'Passeio', from_city: 'Lisboa', to_city: 'lisboa' }, 'Lisboa')).toMatchObject({ transition: false });
+      expect(validarAtividade({ time: '09:00', title: 'Check-in no Hotel em Lisboa', style: 'transporte' }, 'Lisboa')).toMatchObject({ transition: false });
+    });
+    it('eParadaTransicao: style transporte com origem/destino, ou cidades diferentes', () => {
+      expect(eParadaTransicao({ style: 'transporte', from_city: 'Lisboa', to_city: 'Porto' })).toBe(true);
+      expect(eParadaTransicao({ style: 'atividades', from_city: 'Lisboa', to_city: 'Porto' })).toBe(true);
+      expect(eParadaTransicao({ style: 'atividades', from_city: 'São Paulo', to_city: 'Sao Paulo' })).toBe(false);
+      expect(eParadaTransicao({ style: 'transporte', from_city: null, to_city: 'Porto' })).toBe(false);
+    });
   });
 
   describe('mínimo por dia (KAN-191 retrabalho AC-O1)', () => {

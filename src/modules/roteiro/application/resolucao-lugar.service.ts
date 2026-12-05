@@ -46,6 +46,10 @@ type ParadaAlvo = {
   enrichment_status: string | null;
 };
 
+/** Mesmo critério de eParadaTransicao (geracao-dia.ts), em SQL. */
+const SQL_E_TRANSICAO = `(COALESCE(btrim(s.from_city), '') <> '' AND COALESCE(btrim(s.to_city), '') <> ''
+            AND (lower(COALESCE(s.style, '')) = 'transporte' OR lower(btrim(s.from_city)) <> lower(btrim(s.to_city))))`;
+
 type CidadeRef = { id: string; name: string; lat: number | null; lng: number | null };
 
 /**
@@ -84,6 +88,17 @@ export class ResolucaoLugarService {
       );
     }
     const destinos = await this.cidadesDoRoteiro(itineraryId);
+    // KAN-194 (retrabalho AC-O2): transição não é lugar. Fica pronta sem place_id
+    // e nunca vai ao Google (antes virava «Divisão de Trânsito do Porto»).
+    await this.dados.query(
+      `UPDATE itinerary.itinerary_stops s
+          SET enrichment_status = 'ready', place_id = NULL
+         FROM itinerary.itinerary_days d
+        WHERE d.id = s.itinerary_day_id AND d.itinerary_id = $1
+          AND ${SQL_E_TRANSICAO}
+          AND (s.place_id IS NOT NULL OR s.enrichment_status <> 'ready')`,
+      [itineraryId],
+    );
     const paradas = await this.dados.query<ParadaAlvo[]>(
       `SELECT s.id, s.title, s.city, s.style,
               s.location_name, s.location_address, s.location_lat, s.location_lng,
@@ -92,6 +107,7 @@ export class ResolucaoLugarService {
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
        WHERE d.itinerary_id = $1
          AND (s.place_id IS NULL OR s.enrichment_status IN ('skeleton', 'not_found'))
+         AND NOT ${SQL_E_TRANSICAO}
        ORDER BY d.day_number, s.sort_order, s.id`,
       [itineraryId],
     );
