@@ -8,7 +8,7 @@ import { CATALOGO, CatalogoRepositorio, PayloadUpsertOsm } from '../../catalogo/
 import { GOOGLE_PLACES, GooglePlacesCliente, ResultadoGooglePlace } from '../../catalogo/domain/ports/google-places.port';
 import { CACHE_ROTEIRO_LUGAR, CacheRoteiroLugar } from '../domain/cache-roteiro-lugar.port';
 import { normalizarChaveLugar } from '../domain/distribuicao-roteiro';
-import { mesmaCidade } from '../domain/normalizacao-dia';
+import { chaveCidade, mesmaCidade } from '../domain/normalizacao-dia';
 import {
   CONCORRENCIA_RESOLUCAO,
   DISTANCIA_BD_MAX_M,
@@ -26,6 +26,7 @@ import {
   mapearComLimite,
   parseCacheLugar,
   resultadoSoLocalidade,
+  tokensDistintivos,
 } from '../domain/resolucao-lugar';
 
 export type FonteResolucao = 'redis' | 'catalog' | 'google' | 'not_found';
@@ -266,11 +267,13 @@ export class ResolucaoLugarService {
   ): Promise<{ placeId: string; googlePlaceId: string | null } | null> {
     const chaveNome = normalizarChaveLugar(nome);
     if (!chaveNome) return null;
-    const linhas = await this.listarCandidatosCatalogo(nome, cityId);
+    const linhas = await this.listarCandidatosCatalogo(nome, cityId, nomeCidade);
+    // KAN-192 (QA 10545): nome igual OU relevante («Café Majestic» ≈ «Majestic Café»); igualdade exata
+    // deixava lugares já no BD irem de novo ao Google. Nome idêntico tem prioridade.
     const equivalentes = linhas
-      .filter((l) => normalizarChaveLugar(l.name) === chaveNome)
       .filter((l) => lugarERelevante(nome, l.name, nomeCidade))
-      .filter((l) => lugarPertoDaCidade(referencia, { lat: numero(l.latitude), lng: numero(l.longitude) }));
+      .filter((l) => lugarPertoDaCidade(referencia, { lat: numero(l.latitude), lng: numero(l.longitude) }))
+      .sort((a, b) => Number(normalizarChaveLugar(b.name) === chaveNome) - Number(normalizarChaveLugar(a.name) === chaveNome));
     const comDistancia = equivalentes.filter((l) => {
       if (lat == null || lng == null) return true;
       const plat = numero(l.latitude);
@@ -278,11 +281,12 @@ export class ResolucaoLugarService {
       if (plat == null || plng == null) return true;
       return distanciaMetros(lat, lng, plat, plng) <= DISTANCIA_BD_MAX_M;
     });
+    const exato = (l: { name: string }) => normalizarChaveLugar(l.name) === chaveNome;
     const escolhido = (lat != null && lng != null
       ? [...comDistancia].sort((a, b) => {
           const da = distanciaOpcional(lat, lng, a.latitude, a.longitude);
           const db = distanciaOpcional(lat, lng, b.latitude, b.longitude);
-          return da - db;
+          return Number(exato(b)) - Number(exato(a)) || da - db;
         })
       : comDistancia)[0];
     if (!escolhido) return null;
@@ -292,16 +296,21 @@ export class ResolucaoLugarService {
   private async listarCandidatosCatalogo(
     nome: string,
     cityId: string | null,
+    nomeCidade: string | null = null,
   ): Promise<{ id: string; name: string; latitude: string | number | null; longitude: string | number | null; google_place_id: string | null }[]> {
+    type Linha = { id: string; name: string; latitude: string | number | null; longitude: string | number | null; google_place_id: string | null };
     const sqlBase = `
       SELECT p.id, p.name, p.latitude, p.longitude, r.external_id AS google_place_id
       FROM catalog.places p
       LEFT JOIN catalog.place_external_references r
         ON r.place_id = p.id AND r.provider = 'google_places'
       WHERE p.status = 'active'`;
+    const filtroCidade = cityId ? ' AND p.city_id = $1' : '';
+    const base = cityId ? [cityId] : [];
+    const n = base.length;
     if (cityId) {
       try {
-        const porUnaccent = await this.dados.query<{ id: string; name: string; latitude: string | number | null; longitude: string | number | null; google_place_id: string | null }[]>(
+        const porUnaccent = await this.dados.query<Linha[]>(
           `${sqlBase} AND p.city_id = $1 AND lower(unaccent(p.name)) = lower(unaccent($2)) LIMIT 20`,
           [cityId, nome.slice(0, 255)],
         );
@@ -309,12 +318,29 @@ export class ResolucaoLugarService {
       } catch {
         /* unaccent pode não existir */
       }
-      return this.dados.query(
-        `${sqlBase} AND p.city_id = $1 ORDER BY p.name LIMIT 80`,
-        [cityId],
-      );
     }
-    return this.dados.query(`${sqlBase} ORDER BY p.name LIMIT 80`, []);
+    // KAN-192 (QA 10545): candidatos pelas palavras distintivas do nome (não pelos 80 primeiros por ordem alfabética).
+    const padroes = tokensDistintivos(nome, nomeCidade).slice(0, 6).map((tk) => `%${tk}%`);
+    if (padroes.length > 0) {
+      try {
+        const porToken = await this.dados.query<Linha[]>(
+          `${sqlBase}${filtroCidade} AND lower(unaccent(p.name)) LIKE ANY($${n + 1}::text[]) ORDER BY p.name LIMIT 200`,
+          [...base, padroes],
+        );
+        if (porToken.length > 0) return porToken;
+      } catch {
+        try {
+          const porTokenSimples = await this.dados.query<Linha[]>(
+            `${sqlBase}${filtroCidade} AND lower(p.name) LIKE ANY($${n + 1}::text[]) ORDER BY p.name LIMIT 200`,
+            [...base, padroes],
+          );
+          if (porTokenSimples.length > 0) return porTokenSimples;
+        } catch {
+          /* segue para a listagem simples */
+        }
+      }
+    }
+    return this.dados.query(`${sqlBase}${filtroCidade} ORDER BY p.name LIMIT 80`, base);
   }
 
   /**
@@ -424,16 +450,36 @@ export class ResolucaoLugarService {
     const chave = normalizarChaveLugar(nome ?? '');
     const doDestino = chave ? destinos.find((d) => normalizarChaveLugar(d.name) === chave || mesmaCidade(d.name, nome)) : undefined;
     if (doDestino) return doDestino;
-    // KAN-192 (retrabalho): o modelo pode devolver a cidade noutro idioma («Lisbon»);
-    // sem casar, usa o destino da viagem para o viés da busca em vez de desistir do Google.
     const fallback = destinos.find((d) => d.lat != null && d.lng != null) ?? destinos[0] ?? null;
+    // Parada sem cidade: o destino principal da viagem.
     if (!chave) return fallback;
-    const linhas = await this.dados.query<{ id: string; name: string; latitude: string | number | null; longitude: string | number | null }[]>(
-      `SELECT id, name, latitude, longitude FROM geography.cities ORDER BY name LIMIT 500`,
-      [],
-    );
-    const hit = linhas.find((c) => normalizarChaveLugar(c.name) === chave);
-    if (!hit) return fallback;
+    // KAN-192 (QA 10545): cidade fora dos destinos (bate-volta) procura-se em geography.cities por nome.
+    // Se não for resolvida NÃO herda o destino: «Castelo de São Jorge» (Lisboa) não pode casar com um lugar do Porto.
+    return this.cidadePorNome(nome as string);
+  }
+
+  /** Procura a cidade por nome (sem acento, com alias Lisbon/Lisboa), sem listar as N primeiras; entre homónimos, a primeira. */
+  private async cidadePorNome(nome: string): Promise<CidadeRef | null> {
+    const chaves = [...new Set([normalizarChaveLugar(nome), chaveCidade(nome)].filter(Boolean))];
+    type Linha = { id: string; name: string; latitude: string | number | null; longitude: string | number | null };
+    let linhas: Linha[] = [];
+    try {
+      linhas = await this.dados.query<Linha[]>(
+        `SELECT id, name, latitude, longitude FROM geography.cities WHERE lower(unaccent(name)) = ANY($1::text[]) LIMIT 10`,
+        [chaves],
+      );
+    } catch {
+      try {
+        linhas = await this.dados.query<Linha[]>(
+          `SELECT id, name, latitude, longitude FROM geography.cities WHERE lower(name) = ANY($1::text[]) LIMIT 10`,
+          [chaves],
+        );
+      } catch {
+        linhas = [];
+      }
+    }
+    const hit = (linhas ?? []).find((c) => chaves.includes(normalizarChaveLugar(c.name)) || mesmaCidade(c.name, nome));
+    if (!hit) return null;
     return { id: hit.id, name: hit.name, lat: numero(hit.latitude), lng: numero(hit.longitude) };
   }
 

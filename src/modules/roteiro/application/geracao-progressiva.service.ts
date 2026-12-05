@@ -41,8 +41,8 @@ import {
   mensagemDeErroGeracao,
   orcamentoTotalMs,
 } from '../domain/progresso-geracao';
-import { ajustarHorarios, cidadeFinalDoDia, ehCidadeDoDestino, normalizarDia } from '../domain/normalizacao-dia';
-import { comTimeout } from '../domain/resolucao-lugar';
+import { ajustarHorarios, chaveCidade, cidadeFinalDoDia, ehCidadeDoDestino, mesmaCidade, normalizarDia } from '../domain/normalizacao-dia';
+import { cidadeLongeDosDestinos, comTimeout } from '../domain/resolucao-lugar';
 
 export type { EventoGeracao, StatsGeracao } from '../domain/progresso-geracao';
 
@@ -503,6 +503,9 @@ export class GeracaoProgressivaService {
       }
 
       const contexto = await this.carregarContextoViagem(viagemId, jobId);
+      // KAN-192 (QA 10545): coordenadas dos destinos para recusar «bate-voltas» longe demais (Lisboa numa viagem só do Porto).
+      const coordsDestinos = await this.coordenadasDosDestinos(viagemId);
+      const cacheLonge = new Map<string, boolean>();
       const previous: ResumoDiaAnterior[] = [];
       const titulosAnteriores: string[] = [];
       let tokensEntrada = 0;
@@ -590,12 +593,13 @@ export class GeracaoProgressivaService {
           atividades = filtrarTitulosRepetidos(atividades, titulosAnteriores);
           const cidadeDoDia = lido.city || cityAtualOuPadrao(cidadeAtual, cityFallback);
           // KAN-189: cidade coerente, transição só quando a cidade muda, horários sem sobreposição.
-          const normalizar = (lista: AtividadeValida[]) => {
+          const normalizar = (lista: AtividadeValida[], cidadesLonge: string[]) => {
             const r = normalizarDia(lista, {
               cidadeInicial: cidadeAtual,
               cidadeDoDia: lido.city,
               destinos: contexto.trip.destinations,
               teto: tetoParadasPorDia(normalizarRitmo(contexto.pace)),
+              cidadesLonge,
             });
             if (r.removidas.length > 0 || r.transicaoInserida) {
               this.log.log(
@@ -610,7 +614,10 @@ export class GeracaoProgressivaService {
             }
             return r.atividades;
           };
-          atividades = normalizar(atividades);
+          atividades = normalizar(
+            atividades,
+            await this.cidadesLonge(atividades, contexto.trip.destinations, coordsDestinos, cacheLonge),
+          );
           // KAN-191 AC-O1: dia abaixo do mínimo → um pedido de complemento ao modelo.
           if (contarAtividadesReais(atividades) < MIN_ATIVIDADES_POR_DIA) {
             try {
@@ -633,7 +640,11 @@ export class GeracaoProgressivaService {
                 const novas = lidoExtra.activities
                   .map((item) => validarAtividade(item, cidadeDoDia))
                   .filter((item): item is AtividadeValida => !!item);
-                atividades = normalizar(juntarAtividades(atividades, novas, titulosAnteriores));
+                const juntas = juntarAtividades(atividades, novas, titulosAnteriores);
+                atividades = normalizar(
+                  juntas,
+                  await this.cidadesLonge(juntas, contexto.trip.destinations, coordsDestinos, cacheLonge),
+                );
               }
             } catch (erroExtra) {
               this.log.warn(
@@ -763,6 +774,83 @@ export class GeracaoProgressivaService {
       await this.finalizarJob(jobId, 'failed', stats, code, msg);
       this.emitir(jobId, { type: 'error', jobId, code, message: msg });
     }
+  }
+
+  /** Coordenadas das cidades dos destinos da viagem (destino sem cidade do catálogo não entra). */
+  private async coordenadasDosDestinos(viagemId: string): Promise<{ lat: number | null; lng: number | null }[]> {
+    try {
+      const linhas = await this.dados.query<{ latitude: string | number | null; longitude: string | number | null }[]>(
+        `SELECT c.latitude, c.longitude
+         FROM travel.trip_destinations td
+         JOIN geography.cities c ON c.id = td.city_id
+         WHERE td.trip_id = $1`,
+        [viagemId],
+      );
+      return (linhas ?? []).map((l) => ({
+        lat: l.latitude == null || l.latitude === '' ? null : Number(l.latitude),
+        lng: l.longitude == null || l.longitude === '' ? null : Number(l.longitude),
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * KAN-192 (QA 10545): cidades das atividades, fora dos destinos, que ficam longe demais deles
+   * (DISTANCIA_BATE_VOLTA_MAX_KM) para serem um bate-volta. Sem coordenadas, não há como medir: não está longe.
+   */
+  private async cidadesLonge(
+    atividades: AtividadeValida[],
+    destinos: string[],
+    coordsDestinos: { lat: number | null; lng: number | null }[],
+    cache: Map<string, boolean>,
+  ): Promise<string[]> {
+    if (!coordsDestinos.some((c) => c.lat != null && c.lng != null)) return [];
+    const nomes = new Map<string, string>();
+    for (const a of atividades) {
+      for (const c of a.transition ? [a.fromCity, a.toCity] : [a.city]) {
+        if (!c || ehCidadeDoDestino(c, destinos)) continue;
+        nomes.set(chaveCidade(c), c);
+      }
+    }
+    const longe: string[] = [];
+    for (const [chave, nome] of nomes) {
+      let esta = cache.get(chave);
+      if (esta === undefined) {
+        esta = await this.cidadeEstaLonge(nome, coordsDestinos);
+        cache.set(chave, esta);
+      }
+      if (esta) longe.push(nome);
+    }
+    return longe;
+  }
+
+  private async cidadeEstaLonge(nome: string, coordsDestinos: { lat: number | null; lng: number | null }[]): Promise<boolean> {
+    const chaves = [...new Set([normalizarChaveLugar(nome), chaveCidade(nome)].filter(Boolean))];
+    type Linha = { name: string; latitude: string | number | null; longitude: string | number | null };
+    let linhas: Linha[] = [];
+    try {
+      linhas = await this.dados.query<Linha[]>(
+        `SELECT name, latitude, longitude FROM geography.cities WHERE lower(unaccent(name)) = ANY($1::text[]) LIMIT 10`,
+        [chaves],
+      );
+    } catch {
+      try {
+        linhas = await this.dados.query<Linha[]>(
+          `SELECT name, latitude, longitude FROM geography.cities WHERE lower(name) = ANY($1::text[]) LIMIT 10`,
+          [chaves],
+        );
+      } catch {
+        return false;
+      }
+    }
+    const candidatos = (linhas ?? [])
+      .filter((c) => chaves.includes(normalizarChaveLugar(c.name)) || mesmaCidade(c.name, nome))
+      .map((c) => ({
+        lat: c.latitude == null || c.latitude === '' ? null : Number(c.latitude),
+        lng: c.longitude == null || c.longitude === '' ? null : Number(c.longitude),
+      }));
+    return cidadeLongeDosDestinos(candidatos, coordsDestinos);
   }
 
   /** Remove paradas e deslocamentos do roteiro (os dias ficam, com o generation_error de cada um). */

@@ -686,6 +686,61 @@ describe('GeracaoProgressivaService', () => {
       ).toBe(false);
     });
 
+    it('KAN-192 (QA 10545, b): viagem só do Porto — a IA manda «Transição para Lisboa» e paradas de Lisboa (~274 km): saem do dia; Sintra continua possível', async () => {
+      const dia = JSON.stringify({
+        city: 'Porto',
+        activities: [
+          atividade('Livraria Lello', 'Porto', { time: '09:00' }),
+          atividade('Ribeira', 'Porto', { time: '11:00' }),
+          atividade('Café Majestic', 'Porto', { time: '12:30' }),
+          atividade('Transição para Lisboa', 'Porto', {
+            time: '14:00', style: 'transporte', transition: true, fromCity: 'Porto', toCity: 'Lisboa', duration: '180m',
+          }),
+          atividade('Castelo de São Jorge', 'Lisboa', { time: '18:00' }),
+        ],
+      });
+      const openai = new FakeOpenAi([dia]);
+      sql(
+        ['JOIN geography.cities c ON c.id = td.city_id', [{ latitude: '41.15', longitude: '-8.61' }]],
+        ['FROM geography.cities WHERE', [{ name: 'Lisboa', latitude: '38.72', longitude: '-9.14' }]],
+        ...contextoPadrao(1, 'calmo', [{ nome: 'Porto' }]).rotas,
+      );
+      const s = servicoIa(openai);
+      const eventos = coletar(s);
+      await s.rodar('j', 'v', 'it');
+      const inseridas = query.mock.calls
+        .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
+        .map((c) => String((c[1] as unknown[])[1]));
+      expect(inseridas).toEqual(expect.arrayContaining(['Livraria Lello', 'Ribeira', 'Café Majestic']));
+      expect(inseridas).not.toContain('Transição para Lisboa');
+      expect(inseridas).not.toContain('Castelo de São Jorge');
+      expect(eventos.at(-1)).toMatchObject({ type: 'done' });
+    });
+
+    it('KAN-192 (QA 10545, b): sem coordenadas (cidade desconhecida no catálogo) a regra não age', async () => {
+      const dia = JSON.stringify({
+        city: 'Porto',
+        activities: [
+          atividade('Livraria Lello', 'Porto', { time: '09:00' }),
+          atividade('Ribeira', 'Porto', { time: '11:00' }),
+          atividade('Transição para Lisboa', 'Porto', {
+            time: '13:00', style: 'transporte', transition: true, fromCity: 'Porto', toCity: 'Lisboa', duration: '180m',
+          }),
+          atividade('Castelo de São Jorge', 'Lisboa', { time: '18:00' }),
+        ],
+      });
+      const openai = new FakeOpenAi([dia]);
+      sql(
+        ['JOIN geography.cities c ON c.id = td.city_id', [{ latitude: '41.15', longitude: '-8.61' }]],
+        ...contextoPadrao(1, 'calmo', [{ nome: 'Porto' }]).rotas,
+      );
+      await servicoIa(openai).rodar('j', 'v', 'it');
+      const inseridas = query.mock.calls
+        .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
+        .map((c) => String((c[1] as unknown[])[1]));
+      expect(inseridas).toContain('Castelo de São Jorge');
+    });
+
     it('KAN-193 AC-O2: rehidratar do BD reenvia eventos sem duplicar paradas', async () => {
       const stats = { days: 1, stops: 1, placesResolved: 1, placesNotFound: 0, tokens: 24 };
       sql(

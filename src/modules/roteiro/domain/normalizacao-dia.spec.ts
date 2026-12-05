@@ -321,4 +321,55 @@ describe('KAN-153 (retrabalho 10455): teto por ritmo e transição só com troca
     expect(ehCidadeDoDestino('Lisbon', ['Lisboa'])).toBe(true);
     expect(ehCidadeDoDestino('Sintra', ['Lisboa'])).toBe(false);
   });
+
+  describe('KAN-192 (QA 10545): cidade longe dos destinos não é bate-volta', () => {
+    it('viagem só do Porto: «Transição para Lisboa» e as paradas de Lisboa saem do dia', () => {
+      const r = normalizarDia(
+        [
+          parada('Livraria Lello', 'Porto', '09:00'),
+          parada('Ribeira', 'Porto', '11:00'),
+          transicao('Porto', 'Lisboa', '13:00'),
+          parada('Castelo de São Jorge', 'Lisboa', '16:00'),
+          parada('Alfama', 'Lisboa', '18:00'),
+        ],
+        { cidadeInicial: null, cidadeDoDia: 'Porto', destinos: ['Porto'], cidadesLonge: ['Lisboa'] },
+      );
+      expect(r.atividades.map((a) => a.title)).toEqual(['Livraria Lello', 'Ribeira']);
+      expect(r.atividades.some((a) => a.transition)).toBe(false);
+      expect(r.removidas).toEqual(expect.arrayContaining(['Transição para Lisboa', 'Castelo de São Jorge', 'Alfama']));
+    });
+
+    it('sem cidadesLonge (sem coordenadas) o comportamento anterior continua: bate-volta com paradas depois é mantido', () => {
+      const r = normalizarDia(
+        [parada('Livraria Lello', 'Porto', '09:00'), transicao('Porto', 'Lisboa', '12:00'), parada('Alfama', 'Lisboa', '16:00')],
+        { cidadeInicial: null, cidadeDoDia: 'Porto', destinos: ['Porto'] },
+      );
+      expect(r.atividades.some((a) => a.transition)).toBe(true);
+    });
+
+    it('Sintra (perto de Lisboa) não está em cidadesLonge: bate-volta mantido; destino nunca é removido mesmo se listado', () => {
+      const r = normalizarDia(
+        [parada('Castelo', 'Lisboa', '09:00'), transicao('Lisboa', 'Sintra', '11:00', 40), parada('Palácio da Pena', 'Sintra', '12:00')],
+        { cidadeInicial: null, cidadeDoDia: 'Lisboa', destinos: ['Lisboa'], cidadesLonge: ['Porto'] },
+      );
+      expect(r.atividades.map((a) => a.title)).toContain('Palácio da Pena');
+      const destinoListado = normalizarDia([parada('Castelo', 'Lisboa', '09:00')], {
+        cidadeInicial: null,
+        cidadeDoDia: 'Lisboa',
+        destinos: ['Lisboa'],
+        cidadesLonge: ['Lisboa'],
+      });
+      expect(destinoListado.atividades.map((a) => a.title)).toEqual(['Castelo']);
+    });
+
+    it('cidade do dia declarada longe é ignorada na escolha da cidade do dia', () => {
+      const r = normalizarDia([parada('Livraria Lello', 'Porto', '09:00')], {
+        cidadeInicial: null,
+        cidadeDoDia: 'Lisboa',
+        destinos: ['Porto'],
+        cidadesLonge: ['Lisboa'],
+      });
+      expect(r.cidadeFinal).toBe('Porto');
+    });
+  });
 });
