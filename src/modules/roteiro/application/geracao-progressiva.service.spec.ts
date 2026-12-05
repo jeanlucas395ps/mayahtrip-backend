@@ -406,10 +406,59 @@ describe('GeracaoProgressivaService', () => {
       const openai = new FakeOpenAi([payloadDia('Paris', ['Passeio', 'Museu', 'Jantar'])]);
       sql(...contextoPadrao(4, 'queremos um dia inteiro na Disneyland', [{ nome: 'Paris' }]).rotas);
       await servicoIa(openai).rodar('j', 'v', 'it');
-      expect(openai.pedidos).toHaveLength(4);
-      expect(openai.pedidos[1].mensagens[0].content).toMatch(/FOCO OBRIGATÓRIO DESTE DIA:.*Disneyland/s);
-      expect(openai.pedidos[0].mensagens[0].content).not.toMatch(/FOCO OBRIGATÓRIO DESTE DIA/);
-      expect(openai.pedidos[2].mensagens[0].content).not.toMatch(/FOCO OBRIGATÓRIO DESTE DIA/);
+      // Só os pedidos principais (sem o complemento de mínimo por dia).
+      const principais = openai.pedidos.filter((p) => p.mensagens.length === 1);
+      expect(principais).toHaveLength(4);
+      expect(principais[1].mensagens[0].content).toMatch(/FOCO OBRIGATÓRIO DESTE DIA:.*Disneyland/s);
+      expect(principais[0].mensagens[0].content).not.toMatch(/FOCO OBRIGATÓRIO DESTE DIA/);
+      expect(principais[2].mensagens[0].content).not.toMatch(/FOCO OBRIGATÓRIO DESTE DIA/);
+    });
+
+    it('KAN-191 AC-O1 (retrabalho): dia abaixo de 3 pede complemento e fica com ≥ 3 paradas', async () => {
+      const openai = new FakeOpenAi([
+        payloadDia('Lisboa', ['Castelo', 'Miradouro', 'Belém']),
+        // Dia 2: 3 títulos, 2 repetidos → sobra 1 após o filtro.
+        payloadDia('Lisboa', ['Castelo', 'Belém', 'Alfama']),
+        // Complemento: 1 repetido + 2 novos.
+        payloadDia('Lisboa', ['Alfama', 'LX Factory', 'Oceanário'], [], false),
+      ]);
+      sql(...contextoPadrao(2).rotas);
+      await servicoIa(openai).rodar('j', 'v', 'it');
+      expect(openai.pedidos).toHaveLength(3);
+      const complemento = openai.pedidos[2];
+      expect(complemento.mensagens.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+      expect(complemento.mensagens[2].content).toMatch(/pelo menos 2 atividade/);
+      expect(complemento.mensagens[2].content).toContain('Castelo');
+      const porDia = new Map<string, string[]>();
+      for (const c of query.mock.calls.filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))) {
+        const row = c[1] as unknown[];
+        porDia.set(String(row[0]), [...(porDia.get(String(row[0])) ?? []), String(row[1])]);
+      }
+      expect(porDia.get('d1')).toHaveLength(3);
+      expect(porDia.get('d2')).toEqual(expect.arrayContaining(['Alfama', 'LX Factory', 'Oceanário']));
+      expect(porDia.get('d2')).toHaveLength(3);
+      expect(porDia.get('d2')).not.toContain('Castelo');
+    });
+
+    it('KAN-191 AC-O1 (retrabalho): complemento inútil → completa até 3 com tempo livre, sem marcar erro', async () => {
+      const openai = new FakeOpenAi([
+        payloadDia('Porto', ['Ribeira', 'Lello', 'Clérigos']),
+        payloadDia('Porto', ['Ribeira', 'Serralves']),
+        'não é json',
+      ]);
+      sql(...contextoPadrao(2, 'calmo', [{ nome: 'Porto' }]).rotas);
+      const s = servicoIa(openai);
+      const eventos = coletar(s);
+      await s.rodar('j', 'v', 'it');
+      const titulosD2 = query.mock.calls
+        .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops') && (c[1] as unknown[])[0] === 'd2')
+        .map((c) => String((c[1] as unknown[])[1]));
+      expect(titulosD2).toHaveLength(3);
+      expect(titulosD2).toContain('Serralves');
+      expect(titulosD2.filter((t) => t.startsWith('Tempo livre em Porto'))).toHaveLength(2);
+      const erros = query.mock.calls.filter((c) => String(c[0]).includes('SET generation_error')).map((c) => (c[1] as unknown[])[1]);
+      expect(erros).toEqual([null, null]);
+      expect(eventos.at(-1)).toMatchObject({ type: 'done', status: 'completed' });
     });
 
     it('KAN-193 AC-O1: OpenAI a falhar sempre emite error com código e não done completed', async () => {

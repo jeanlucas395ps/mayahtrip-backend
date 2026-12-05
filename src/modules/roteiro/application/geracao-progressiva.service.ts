@@ -19,6 +19,11 @@ import {
   ResumoDiaAnterior,
   fallbackDiaLivre,
   filtrarTitulosRepetidos,
+  MIN_ATIVIDADES_POR_DIA,
+  completarAteMinimo,
+  contarAtividadesReais,
+  juntarAtividades,
+  mensagemDeComplemento,
   montarMensagensDoDia,
   parseRespostaDia,
   payloadTemDistribuicaoFixa,
@@ -558,6 +563,43 @@ export class GeracaoProgressivaService {
             .map((item) => validarAtividade(item, lido.city || cityFallback))
             .filter((item): item is AtividadeValida => !!item);
           atividades = filtrarTitulosRepetidos(atividades, titulosAnteriores);
+          const cidadeDoDia = lido.city || cityFallback;
+          // KAN-191 AC-O1: dia abaixo do mínimo → um pedido de complemento ao modelo.
+          if (contarAtividadesReais(atividades) < MIN_ATIVIDADES_POR_DIA) {
+            try {
+              const extra = await comTimeout(
+                this.openai!.completar({
+                  tipoAgente: 'itinerary_day',
+                  mensagens: [
+                    ...mensagens,
+                    { role: 'assistant', content: resposta.conteudo },
+                    { role: 'user', content: mensagemDeComplemento(atividades, titulosAnteriores) },
+                  ],
+                  responseFormat: 'json_object',
+                }),
+                TIMEOUT_DIA_MS,
+              );
+              if (extra) {
+                tokensEntrada += extra.tokensEntrada ?? 0;
+                tokensSaida += extra.tokensSaida ?? 0;
+                const lidoExtra = parseRespostaDia(extra.conteudo);
+                const novas = lidoExtra.activities
+                  .map((item) => validarAtividade(item, cidadeDoDia))
+                  .filter((item): item is AtividadeValida => !!item);
+                atividades = juntarAtividades(atividades, novas, titulosAnteriores);
+              }
+            } catch (erroExtra) {
+              this.log.warn(
+                `Geração ${jobId} dia ${dayNumber}: complemento falhou (${erroExtra instanceof Error ? erroExtra.message : String(erroExtra)})`,
+              );
+            }
+            if (atividades.length > 0) {
+              atividades = completarAteMinimo(atividades, cidadeDoDia);
+            }
+            this.log.log(
+              JSON.stringify({ jobId, dia: dayNumber, complemento: true, atividades: contarAtividadesReais(atividades) }),
+            );
+          }
           if (atividades.length === 0) {
             codigoDoDia = 'invalid_ai_response';
             erroDoDia = mensagemDeErroGeracao(codigoDoDia);

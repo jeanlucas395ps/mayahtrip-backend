@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MIN_ATIVIDADES_POR_DIA,
+  completarAteMinimo,
+  contarAtividadesReais,
+  juntarAtividades,
+  mensagemDeComplemento,
   ContextoDia,
   datasCorridas,
   dicaDisneyland,
@@ -145,5 +150,26 @@ describe('geracao-dia', () => {
       'Paris',
     );
     expect(t).toMatchObject({ transition: true, style: 'transporte', fromCity: 'Paris', toCity: 'Roma', city: 'Paris' });
+  });
+
+  describe('mínimo por dia (KAN-191 retrabalho AC-O1)', () => {
+    const a = (title: string, time: string, transition = false) =>
+      ({ ...completarAteMinimo([], 'X', 0)[0], ...{ time, title, transition, city: 'Lisboa', style: transition ? 'transporte' : 'atividades' } }) as never;
+    it('prompt pede o mínimo de atividades não-transição', () => {
+      const msgs = montarMensagensDoDia(ctx());
+      expect(msgs[0].content).toContain(`no mínimo ${MIN_ATIVIDADES_POR_DIA} atividades`);
+    });
+    it('conta só não-transição, junta sem repetir e completa até 3 em horários livres', () => {
+      const atuais = [a('Castelo', '09:00'), a('Comboio', '13:00', true)];
+      expect(contarAtividadesReais(atuais)).toBe(1);
+      const juntas = juntarAtividades(atuais, [a('castelo', '11:00'), a('Belém', '08:00'), a('Alfama', '16:00')], ['Belém']);
+      expect(juntas.map((x: { title: string }) => x.title)).toEqual(['Castelo', 'Comboio', 'Alfama']);
+      const cheias = completarAteMinimo(juntas, 'Lisboa');
+      expect(contarAtividadesReais(cheias)).toBe(3);
+      expect(cheias.filter((x: { title: string }) => x.title.startsWith('Tempo livre em Lisboa'))).toHaveLength(1);
+      expect(new Set(cheias.map((x: { time: string }) => x.time)).size).toBe(cheias.length);
+      expect(mensagemDeComplemento(juntas, ['Belém'])).toMatch(/pelo menos 1 atividade/);
+      expect(mensagemDeComplemento(juntas, ['Belém'])).toContain('Belém');
+    });
   });
 });
