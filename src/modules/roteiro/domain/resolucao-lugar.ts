@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
 import { normalizarChaveLugar } from './distribuicao-roteiro';
 
-export const PREFIXO_CACHE_LUGAR = 'roteiro:place:v1:';
+/** v2 (KAN-192 retrabalho): novas consultas/relevância — ignora o cache negativo da v1. */
+export const PREFIXO_CACHE_LUGAR = 'roteiro:place:v2:';
+/** Máximo de textSearch por parada (nome do lugar, núcleo + cidade, título). */
+export const MAX_BUSCAS_TEXTO = 3;
 export const TTL_CACHE_NEGATIVO_SEGUNDOS = 24 * 60 * 60;
 export const RAIO_NEARBY_M = 200;
 export const DISTANCIA_BD_MAX_M = 300;
@@ -61,12 +64,100 @@ export function similaridadePercentual(a: string, b: string): number {
  * Regra PHP findAndSetPlaceId: contém um ao outro, ou
  * similar_text(place, atividade) > 0,4 * strlen(atividade).
  */
-export function lugarERelevante(nomeAtividade: string, nomeLugar: string): boolean {
+export function lugarERelevante(nomeAtividade: string, nomeLugar: string, cidade?: string | null): boolean {
+  if (relevantePorTexto(nomeAtividade, nomeLugar)) return true;
+  // KAN-192 (retrabalho AC-O5): «Jantar no Restaurante Ramiro» → núcleo «Restaurante Ramiro».
+  const nucleo = nucleoDoLugar(nomeAtividade);
+  if (nucleo && nucleo !== nomeAtividade.trim() && relevantePorTexto(nucleo, nomeLugar)) return true;
+  // Tokens distintivos (sem genéricos nem a cidade): «Ramiro» casa «Cervejaria Ramiro».
+  const alvo = tokensDistintivos(nucleo || nomeAtividade, cidade);
+  if (alvo.length === 0) return false;
+  const doLugar = new Set(tokensDistintivos(nomeLugar, null));
+  const comuns = alvo.filter((tk) => doLugar.has(tk)).length;
+  return comuns >= 1 && comuns * 2 >= alvo.length;
+}
+
+function relevantePorTexto(nomeAtividade: string, nomeLugar: string): boolean {
   const atividade = normalizarChaveLugar(nomeAtividade);
   const lugar = normalizarChaveLugar(nomeLugar);
   if (!atividade || !lugar) return false;
   if (lugar.includes(atividade) || atividade.includes(lugar)) return true;
   return similarText(lugar, atividade) > atividade.length * 0.4;
+}
+
+/** Verbos/refeições que a IA põe antes do nome do lugar (pt, en, es). */
+const PREFIXOS_ATIVIDADE = new RegExp(
+  '^(?:' +
+    [
+      'caf[eé] da manh[aã]', 'pequeno[- ]almo[cç]o', 'brunch', 'almo[cç]o', 'jantar', 'lanche', 'ceia', 'happy hour',
+      'drinks?', 'degusta[cç][aã]o', 'prova de vinhos?', 'visita(?: guiada)?', 'passeio(?: de barco| a p[eé])?',
+      'caminhada', 'tour', 'explora[cç][aã]o', 'explorar', 'conhecer', 'descobrir', 'compras', 'check-in', 'check in',
+      'checkout', 'check-out', 'p[oô]r do sol', 'entardecer', 'noite', 'manh[aã]', 'tarde', 'relax(?:ar)?', 'tempo livre',
+      'breakfast', 'lunch', 'dinner', 'coffee', 'visit(?:ing)?', 'walk(?:ing)?', 'stroll', 'explore', 'shopping', 'sunset',
+      'desayuno', 'almuerzo', 'cena', 'paseo', 'recorrido', 'visita',
+    ].join('|') +
+    ')(?=[\\s,:–-]|$)[\\s,:–-]*(?:(?:n[oa]s?|em|pel[oa]s?|a[oà]s?|à|ao|at|in|on|to|en|el|la|los|las|del|de|do|da|dos|das|um|uma|the|a)\\s+)*',
+  'i',
+);
+
+/**
+ * KAN-192 (retrabalho AC-O5): tira da frase da IA o que não é nome do lugar.
+ * «Café da Manhã na Fábrica Coffee Roasters» → «Fábrica Coffee Roasters».
+ */
+export function nucleoDoLugar(titulo: string): string {
+  let atual = (titulo ?? '').trim();
+  for (let i = 0; i < 3; i += 1) {
+    const sem = atual.replace(PREFIXOS_ATIVIDADE, '').trim();
+    if (sem === atual || sem.length < 3) break;
+    atual = sem;
+  }
+  return atual;
+}
+
+const GENERICOS = new Set([
+  'restaurante', 'restaurant', 'cafe', 'cafeteria', 'bar', 'tasca', 'taberna', 'cervejaria', 'pastelaria', 'padaria',
+  'hotel', 'hostel', 'pousada', 'museu', 'museum', 'museo', 'mercado', 'market', 'igreja', 'church', 'praca', 'square',
+  'parque', 'park', 'tipico', 'tipica', 'local', 'famoso', 'famosa', 'beira', 'centro', 'historico', 'historica',
+  'cidade', 'city', 'old', 'town', 'baixa', 'zona', 'area', 'bairro', 'rua', 'street', 'the', 'and', 'com', 'para',
+  'dos', 'das', 'del', 'los', 'las', 'uma', 'com', 'vista', 'rio', 'river',
+]);
+
+/** Palavras que distinguem o lugar (≥3 letras, sem genéricos nem a cidade). */
+export function tokensDistintivos(texto: string, cidade?: string | null): string[] {
+  const daCidade = new Set(normalizarChaveLugar(cidade ?? '').split(/[^a-z0-9]+/).filter(Boolean));
+  return [
+    ...new Set(
+      normalizarChaveLugar(texto)
+        .split(/[^a-z0-9]+/)
+        .filter((tk) => tk.length >= 3 && !GENERICOS.has(tk) && !daCidade.has(tk)),
+    ),
+  ];
+}
+
+/**
+ * Consultas ao Google por ordem: nome do lugar da IA, núcleo + cidade, título.
+ * Sem repetidas (normalizadas), no máximo [MAX_BUSCAS_TEXTO].
+ */
+export function consultasDoLugar(entrada: {
+  locationName?: string | null;
+  title?: string | null;
+  cidade?: string | null;
+}): string[] {
+  const local = (entrada.locationName ?? '').trim();
+  const titulo = (entrada.title ?? '').trim();
+  const cidade = (entrada.cidade ?? '').trim();
+  const nucleo = nucleoDoLugar(local || titulo);
+  const comCidade =
+    nucleo && cidade && !normalizarChaveLugar(nucleo).includes(normalizarChaveLugar(cidade))
+      ? `${nucleo} ${cidade}`
+      : nucleo;
+  const saida: string[] = [];
+  for (const q of [local, comCidade, nucleoDoLugar(titulo), titulo]) {
+    const chave = normalizarChaveLugar(q);
+    if (!chave || saida.some((s) => normalizarChaveLugar(s) === chave)) continue;
+    saida.push(q);
+  }
+  return saida.slice(0, MAX_BUSCAS_TEXTO);
 }
 
 /** Exclui resultado que é só cidade/localidade, como o filtro do PHP searchPlaces. */
@@ -81,6 +172,8 @@ export function resultadoSoLocalidade(types: string[] | undefined): boolean {
     'natural_feature',
   ]);
   if (lista.some((t) => uteis.has(t))) return false;
+  // KAN-192 (retrabalho): bairro/zona («Ribeira», «Alfama») é parada válida, tem foto e coordenadas.
+  if (lista.some((t) => t === 'neighborhood' || t.startsWith('sublocality'))) return false;
   return (lista.includes('locality') || lista.includes('political')) && lista.length <= 2;
 }
 
