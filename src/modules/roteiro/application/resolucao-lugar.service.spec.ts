@@ -186,4 +186,47 @@ describe('ResolucaoLugarService (KAN-192)', () => {
     expect(r.fonte).toBe('google');
     expect(r.buscasGoogle).toBe(2);
   });
+
+  describe('retrabalho QA (comentário 10409)', () => {
+    it('GeracaoProgressivaService recebe ResolucaoLugarService por @Inject explícito (sem depender de emitDecoratorMetadata)', async () => {
+      const { GeracaoProgressivaService } = await import('./geracao-progressiva.service');
+      const injetados = (Reflect.getMetadata('self:paramtypes', GeracaoProgressivaService) ?? []) as { index: number; param: unknown }[];
+      expect(injetados).toContainEqual({ index: 3, param: ResolucaoLugarService });
+    });
+
+    it('cidade da IA noutro idioma («Lisbon») usa o destino da viagem como viés e chama o Google', async () => {
+      google.itemsText = [{ placeId: 'ChIJcastelo', name: 'Castelo de São Jorge', lat: 38.71, lng: -9.13, types: ['tourist_attraction'] }];
+      sql(
+        ['FROM itinerary.trip_itineraries', [cidade]],
+        ['FROM itinerary.itinerary_stops s', [{ ...parada, id: 's9', title: 'Castelo de São Jorge', location_name: null, location_lat: null, location_lng: null, city: 'Lisbon' }]],
+        ['FROM geography.cities', [{ id: 'outra', name: 'Porto', latitude: 41.1, longitude: -8.6 }]],
+        ['FROM catalog.places', []],
+        ['UPDATE itinerary.itinerary_stops', []],
+        ['UPDATE catalog.places SET city_id', []],
+      );
+      const r = await servico().resolverDoRoteiro('it-1');
+      expect(google.buscasText).toBe(1);
+      expect(r[0]).toMatchObject({ stopId: 's9', fonte: 'google' });
+    });
+
+    it('chave do Places ausente gera aviso claro com o nome da variável, sem valor, e segue Redis → BD', async () => {
+      const { Logger } = await import('@nestjs/common');
+      const aviso = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      sql(
+        ['FROM itinerary.trip_itineraries', [cidade]],
+        ['FROM itinerary.itinerary_stops s', [parada]],
+        ['FROM geography.cities', [cidade]],
+        ['FROM catalog.places', []],
+      );
+      await servico().resolverDoRoteiro('it-2');
+      const textos = aviso.mock.calls.map((c) => String(c[0]));
+      expect(textos.some((m) => m.includes('GOOGLE_PLACES_API_KEY') && m.includes('chave ausente'))).toBe(true);
+      const comChave = new ResolucaoLugarService({ query } as never, google as never, catalogo as never, cache as never, { ...placesCfg, apiKey: 'valor-secreto-teste' } as never);
+      aviso.mockClear();
+      await comChave.resolverDoRoteiro('it-3');
+      expect(comChave.googleConfigurado).toBe(true);
+      expect(aviso.mock.calls.map((c) => String(c[0])).join(' ')).not.toContain('valor-secreto-teste');
+      aviso.mockRestore();
+    });
+  });
 });
