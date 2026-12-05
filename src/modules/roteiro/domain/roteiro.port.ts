@@ -39,6 +39,11 @@ export interface DiaLido {
 export interface RoteiroLido {
   id: string | null;
   days: DiaLido[];
+  /**
+   * KAN-194 (QA 10538): o último job falhou e o roteiro não tem paradas → o app mostra o erro e «Tentar de novo».
+   * (Na stage o mesmo campo também expõe o job em curso, `status: 'running'`, que é da KAN-170 e não vai neste grupo.)
+   */
+  generation?: { jobId: string; status: 'failed'; code: string; message: string } | null;
 }
 
 export interface DiaNovo {
