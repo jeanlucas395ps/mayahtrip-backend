@@ -204,8 +204,9 @@ export function normalizarDia(brutasTodas: AtividadeValida[], opcoes: OpcoesNorm
           resultado.push({ ...a, fromCity: de });
           atual = a.toCity;
         } else {
-          // Já estamos no destino: a transição não muda nada, fica como a IA mandou.
-          resultado.push(a);
+          // KAN-153 (QA 10551): já estamos no destino (ex.: a chegada passou para o início do dia).
+          // Uma «Transição para X» estando em X não leva a lugar nenhum: sai do dia.
+          removidas.push(a.title);
         }
         continue;
       }
@@ -241,12 +242,47 @@ export function normalizarDia(brutasTodas: AtividadeValida[], opcoes: OpcoesNorm
     finais = limitado.atividades;
     removidas.push(...limitado.removidas);
   }
-  const ajustadas = ajustarHorarios(finais);
+  // KAN-153 (QA 10551): o teto e o ajuste de horários tiram paradas depois da normalização; a regra
+  // das transições roda por último, sobre o dia que vai de facto ser gravado.
+  const invariante = garantirTransicoes(ajustarHorarios(finais));
+  removidas.push(...invariante.removidas);
+  const ajustadas = invariante.atividades;
   return {
     atividades: ajustadas,
-    cidadeFinal: cidadeFinalDoDia(ajustadas, atual),
+    // Sem nada que mude de cidade no dia final, o viajante continua onde começou (não onde a IA queria ir).
+    cidadeFinal: cidadeFinalDoDia(ajustadas, inicial ?? cidade),
     removidas,
     transicaoInserida: !!inserir,
+  };
+}
+
+/**
+ * KAN-153 (QA 10551): invariante das transições, aplicado no último passo antes de gravar um dia.
+ *  1) a transição nunca é a última parada do dia;
+ *  2) troca de destino sem paradas no destino neste dia sai daqui: o viajante dorme na origem e a
+ *     transição vai para o início do dia seguinte (a normalização desse dia insere-a, se ele for no destino);
+ *  3) bate-volta (cidade fora dos destinos) só fica se houver paradas no destino depois dela.
+ * Na prática: toda transição precisa de pelo menos uma parada (não transição) depois dela na cidade de
+ * chegada, ou de uma transição seguinte, mantida, que parta dessa cidade. Idempotente; não mexe em horários.
+ */
+export function garantirTransicoes(atividades: AtividadeValida[]): { atividades: AtividadeValida[]; removidas: string[] } {
+  const ordenadas = ordenar(atividades);
+  const manter = ordenadas.map(() => true);
+  for (let i = ordenadas.length - 1; i >= 0; i -= 1) {
+    const t = ordenadas[i];
+    if (!t.transition) continue;
+    let ok = false;
+    for (let j = i + 1; j < ordenadas.length && !ok; j += 1) {
+      const p = ordenadas[j];
+      if (!manter[j]) continue;
+      if (!p.transition && mesmaCidade(p.city, t.toCity)) ok = true;
+      else if (p.transition && mesmaCidade(p.fromCity, t.toCity)) ok = true;
+    }
+    manter[i] = ok;
+  }
+  return {
+    atividades: ordenadas.filter((_, i) => manter[i]),
+    removidas: ordenadas.filter((_, i) => !manter[i]).map((a) => a.title),
   };
 }
 
