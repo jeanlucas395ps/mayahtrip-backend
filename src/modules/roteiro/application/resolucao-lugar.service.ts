@@ -72,7 +72,18 @@ export class ResolucaoLugarService {
     return (this.placesCfg?.language || 'pt-BR').trim() || 'pt-BR';
   }
 
+  /** Google só é consultado com cliente injetado e chave configurada (nome da variável, nunca o valor). */
+  get googleConfigurado(): boolean {
+    return Boolean(this.google) && Boolean((this.placesCfg?.apiKey ?? '').trim());
+  }
+
   async resolverDoRoteiro(itineraryId: string): Promise<ResultadoResolucao[]> {
+    if (!this.googleConfigurado) {
+      this.log.warn(
+        `Resolução ${itineraryId}: Google Places desligado (${this.google ? 'chave ausente: GOOGLE_PLACES_API_KEY ou GOOGLE_MAPS_API_KEY' : 'cliente GOOGLE_PLACES não injetado'}); só Redis e catalog.places.`,
+      );
+    }
+    const destinos = await this.cidadesDoRoteiro(itineraryId);
     const paradas = await this.dados.query<ParadaAlvo[]>(
       `SELECT s.id, s.title, s.city, s.style,
               s.location_name, s.location_address, s.location_lat, s.location_lng,
@@ -84,16 +95,51 @@ export class ResolucaoLugarService {
        ORDER BY d.day_number, s.sort_order, s.id`,
       [itineraryId],
     );
-    return mapearComLimite(paradas, CONCORRENCIA_RESOLUCAO, (parada) => this.resolverParada(parada));
+    const resultados = await mapearComLimite(paradas, CONCORRENCIA_RESOLUCAO, (parada) =>
+      this.resolverParada(parada, destinos),
+    );
+    const contar = (f: FonteResolucao) => resultados.filter((r) => r.fonte === f).length;
+    this.log.log(
+      JSON.stringify({
+        evento: 'resolucao_roteiro',
+        itineraryId,
+        paradas: resultados.length,
+        redis: contar('redis'),
+        catalog: contar('catalog'),
+        google: contar('google'),
+        notFound: contar('not_found'),
+        buscasGoogle: resultados.reduce((s, r) => s + r.buscasGoogle, 0),
+        googleConfigurado: this.googleConfigurado,
+      }),
+    );
+    return resultados;
   }
 
-  async resolverParada(parada: ParadaAlvo): Promise<ResultadoResolucao> {
+  /** Cidades (com coordenadas) dos destinos da viagem do roteiro: viés e city_id de fallback. */
+  private async cidadesDoRoteiro(itineraryId: string): Promise<CidadeRef[]> {
+    try {
+      const linhas = await this.dados.query<{ id: string; name: string; latitude: string | number | null; longitude: string | number | null }[]>(
+        `SELECT c.id, c.name, c.latitude, c.longitude
+         FROM itinerary.trip_itineraries i
+         JOIN travel.trip_destinations td ON td.trip_id = i.trip_id
+         JOIN geography.cities c ON c.id = td.city_id
+         WHERE i.id = $1
+         ORDER BY td.sort_order, td.id`,
+        [itineraryId],
+      );
+      return linhas.map((c) => ({ id: c.id, name: c.name, lat: numero(c.latitude), lng: numero(c.longitude) }));
+    } catch {
+      return [];
+    }
+  }
+
+  async resolverParada(parada: ParadaAlvo, destinos: CidadeRef[] = []): Promise<ResultadoResolucao> {
     const nome = (parada.location_name || parada.title || '').trim();
     if (!nome) return this.marcarNaoEncontrada(parada, 0, 'sem nome');
 
     const lat = numero(parada.location_lat);
     const lng = numero(parada.location_lng);
-    const cidade = await this.resolverCidade(parada.city);
+    const cidade = await this.resolverCidade(parada.city, destinos);
     const chave = chaveCacheRoteiroLugar({
       nome,
       cityId: cidade?.id ?? null,
@@ -280,15 +326,20 @@ export class ResolucaoLugarService {
     return placeId;
   }
 
-  private async resolverCidade(nome: string | null): Promise<CidadeRef | null> {
+  private async resolverCidade(nome: string | null, destinos: CidadeRef[] = []): Promise<CidadeRef | null> {
     const chave = normalizarChaveLugar(nome ?? '');
-    if (!chave) return null;
+    const doDestino = chave ? destinos.find((d) => normalizarChaveLugar(d.name) === chave) : undefined;
+    if (doDestino) return doDestino;
+    // KAN-192 (retrabalho): o modelo pode devolver a cidade noutro idioma («Lisbon»);
+    // sem casar, usa o destino da viagem para o viés da busca em vez de desistir do Google.
+    const fallback = destinos.find((d) => d.lat != null && d.lng != null) ?? destinos[0] ?? null;
+    if (!chave) return fallback;
     const linhas = await this.dados.query<{ id: string; name: string; latitude: string | number | null; longitude: string | number | null }[]>(
       `SELECT id, name, latitude, longitude FROM geography.cities ORDER BY name LIMIT 500`,
       [],
     );
     const hit = linhas.find((c) => normalizarChaveLugar(c.name) === chave);
-    if (!hit) return null;
+    if (!hit) return fallback;
     return { id: hit.id, name: hit.name, lat: numero(hit.latitude), lng: numero(hit.longitude) };
   }
 
