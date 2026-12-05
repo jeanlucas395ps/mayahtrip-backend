@@ -40,6 +40,7 @@ import {
   mensagemDeErroGeracao,
   orcamentoTotalMs,
 } from '../domain/progresso-geracao';
+import { ajustarHorarios, cidadeFinalDoDia, normalizarDia } from '../domain/normalizacao-dia';
 import { comTimeout } from '../domain/resolucao-lugar';
 
 export type { EventoGeracao, StatsGeracao } from '../domain/progresso-geracao';
@@ -506,6 +507,8 @@ export class GeracaoProgressivaService {
       let tokensEntrada = 0;
       let tokensSaida = 0;
       const diasFalhos: number[] = [];
+      // KAN-189: cidade em que o viajante termina o dia anterior (null antes do dia 1).
+      let cidadeAtual: string | null = null;
       const criadas: { id: string; title: string | null; place_id: string | null; day_number: number }[] = [];
       let codigoDominante: ReturnType<typeof codigoDeErroGeracao> | null = null;
       const limiteTotal = orcamentoTotalMs(dias.length);
@@ -549,6 +552,7 @@ export class GeracaoProgressivaService {
               date: dia.date,
               isFirstDay: dayNumber === 1,
               isLastDay: dayNumber === dias.length,
+              startingCity: cidadeAtual,
             },
             totalDays: dias.length,
             previousDaysSummary: previous,
@@ -580,10 +584,31 @@ export class GeracaoProgressivaService {
           tokensSaida += resposta.tokensSaida ?? 0;
           const lido = parseRespostaDia(resposta.conteudo);
           atividades = lido.activities
-            .map((item) => validarAtividade(item, lido.city || cityFallback))
+            .map((item) => validarAtividade(item, lido.city || cityAtualOuPadrao(cidadeAtual, cityFallback)))
             .filter((item): item is AtividadeValida => !!item);
           atividades = filtrarTitulosRepetidos(atividades, titulosAnteriores);
-          const cidadeDoDia = lido.city || cityFallback;
+          const cidadeDoDia = lido.city || cityAtualOuPadrao(cidadeAtual, cityFallback);
+          // KAN-189: cidade coerente, transição só quando a cidade muda, horários sem sobreposição.
+          const normalizar = (lista: AtividadeValida[]) => {
+            const r = normalizarDia(lista, {
+              cidadeInicial: cidadeAtual,
+              cidadeDoDia: lido.city,
+              destinos: contexto.trip.destinations,
+            });
+            if (r.removidas.length > 0 || r.transicaoInserida) {
+              this.log.log(
+                JSON.stringify({
+                  jobId,
+                  dia: dayNumber,
+                  normalizacao: true,
+                  removidas: r.removidas,
+                  transicaoInserida: r.transicaoInserida,
+                }),
+              );
+            }
+            return r.atividades;
+          };
+          atividades = normalizar(atividades);
           // KAN-191 AC-O1: dia abaixo do mínimo → um pedido de complemento ao modelo.
           if (contarAtividadesReais(atividades) < MIN_ATIVIDADES_POR_DIA) {
             try {
@@ -606,7 +631,7 @@ export class GeracaoProgressivaService {
                 const novas = lidoExtra.activities
                   .map((item) => validarAtividade(item, cidadeDoDia))
                   .filter((item): item is AtividadeValida => !!item);
-                atividades = juntarAtividades(atividades, novas, titulosAnteriores);
+                atividades = normalizar(juntarAtividades(atividades, novas, titulosAnteriores));
               }
             } catch (erroExtra) {
               this.log.warn(
@@ -614,7 +639,7 @@ export class GeracaoProgressivaService {
               );
             }
             if (atividades.length > 0) {
-              atividades = completarAteMinimo(atividades, cidadeDoDia);
+              atividades = ajustarHorarios(completarAteMinimo(atividades, cidadeFinalDoDia(atividades, cidadeDoDia) ?? cidadeDoDia));
             }
             this.log.log(
               JSON.stringify({ jobId, dia: dayNumber, complemento: true, atividades: contarAtividadesReais(atividades) }),
@@ -623,7 +648,8 @@ export class GeracaoProgressivaService {
           if (atividades.length === 0) {
             codigoDoDia = 'invalid_ai_response';
             erroDoDia = mensagemDeErroGeracao(codigoDoDia);
-            atividades = fallbackDiaLivre(lido.city || cityFallback, cityFallback);
+            const cidadeLivre = lido.city || cityAtualOuPadrao(cidadeAtual, cityFallback);
+            atividades = fallbackDiaLivre(cidadeLivre, cityFallback);
           }
         } catch (erro) {
           const codigo = codigoDeErroGeracao(erro);
@@ -633,8 +659,9 @@ export class GeracaoProgressivaService {
           codigoDoDia = codigo;
           erroDoDia = mensagemDeErroGeracao(codigo);
           this.log.warn(`Geração ${jobId} dia ${dayNumber}: ${erro instanceof Error ? erro.message : String(erro)}`);
-          atividades = fallbackDiaLivre(cityFallback, cityFallback);
+          atividades = fallbackDiaLivre(cityAtualOuPadrao(cidadeAtual, cityFallback), cityFallback);
         }
+        cidadeAtual = cidadeFinalDoDia(atividades, cidadeAtual);
 
         await this.dados.query(`DELETE FROM itinerary.itinerary_transfers WHERE itinerary_day_id = $1`, [dia.id]);
         await this.dados.query(`DELETE FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1`, [dia.id]);
@@ -653,7 +680,7 @@ export class GeracaoProgressivaService {
           this.emitir(jobId, { type: 'day_failed', jobId, dayNumber, code: codigoDoDia });
         }
         const titulos = atividades.map((a) => a.title);
-        previous.push({ dayNumber, titles: titulos });
+        previous.push({ dayNumber, titles: titulos, city: cidadeAtual });
         titulosAnteriores.push(...titulos);
       }
 
@@ -1073,4 +1100,9 @@ function parseStats(valor: StatsGeracao | string | null | undefined): StatsGerac
   }
   if (typeof valor === 'object' && typeof valor.days === 'number') return valor;
   return null;
+}
+
+
+function cityAtualOuPadrao(atual: string | null, padrao: string): string {
+  return atual || padrao;
 }

@@ -337,6 +337,84 @@ describe('GeracaoProgressivaService', () => {
       for (const linhas of porDia.values()) expect(new Set(linhas).size).toBe(linhas.length);
     });
 
+    it('KAN-189 (retrabalho 10457): Lisboa+Porto em 5 dias — uma cidade por dia, transição só na troca e sem horários repetidos', async () => {
+      const dia = (city: string, paradas: [string, string, string][], extra: Record<string, unknown>[] = []) =>
+        JSON.stringify({
+          city,
+          activities: [
+            ...paradas.map(([title, c, time]) => atividade(title, c, { time })),
+            ...extra,
+          ],
+        });
+      const transicaoLP = {
+        time: '14:00',
+        title: 'Transição para Porto',
+        city: 'Lisboa',
+        style: 'transporte',
+        duration: '3h',
+        from_city: 'Lisboa',
+        to_city: 'Porto',
+        mode: 'trem',
+      };
+      const openai = new FakeOpenAi([
+        dia('Lisboa', [['Torre de Belém', 'Lisboa', '09:00'], ['Alfama', 'Lisboa', '11:00'], ['Ribeira', 'Porto', '18:00']], [transicaoLP]),
+        // dias 2-4: o modelo alterna as cidades no mesmo dia e repete horários
+        dia('Porto', [['Café Majestic', 'Porto', '09:00'], ['Livraria Lello', 'Porto', '09:00'], ['Estação de São Bento', 'Porto', '15:30'], ['Castelo de São Jorge', 'Lisboa', '17:00'], ['Praça do Comércio', 'Lisboa', '17:00']]),
+        dia('Porto', [['Jardim do Morro', 'Porto', '09:00'], ['Cais da Ribeira', 'Porto', '11:00'], ['Palácio da Bolsa', 'Porto', '15:00'], ['Museu Gulbenkian', 'Lisboa', '17:00']]),
+        dia('Lisboa', [['Mosteiro dos Jerónimos', 'Lisboa', '09:00'], ['LX Factory', 'Lisboa', '11:00'], ['Cervejaria Ramiro', 'Porto', '13:00'], ['Time Out Market', 'Lisboa', '19:00']]),
+        dia('Porto', [['Casa da Música', 'Porto', '10:00'], ['Serralves', 'Porto', '12:00'], ['Foz do Douro', 'Porto', '16:00']]),
+      ]);
+      sql(...contextoPadrao(5).rotas);
+      await servicoIa(openai).rodar('j', 'v', 'it');
+
+      type Gravada = { dia: string; title: string; time: string; city: string; transition: boolean; para: string | null };
+      const gravadas: Gravada[] = query.mock.calls
+        .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
+        .map((c) => {
+          const a = c[1] as string[];
+          return { dia: a[0], title: a[1], time: a[3], city: a[7], transition: a[14] != null && a[15] != null, para: a[15] };
+        });
+      const porDia = new Map<string, Gravada[]>();
+      for (const g of gravadas) porDia.set(g.dia, [...(porDia.get(g.dia) ?? []), g]);
+      expect(porDia.size).toBe(5);
+      let atual: string | null = null;
+      for (const [, paradas] of porDia) {
+        const horas = paradas.map((p) => p.time);
+        expect(new Set(horas).size).toBe(horas.length); // sem horários repetidos
+        for (const p of paradas) {
+          if (p.transition) {
+            atual = p.para;
+            continue;
+          }
+          // a cidade só muda por uma transição
+          if (atual && p.city !== atual) throw new Error(`cidade mudou sem transição em ${p.title}`);
+          atual = p.city;
+        }
+      }
+      const cidadesPorDia = [...porDia.values()].map((ps) => new Set(ps.filter((p) => !p.transition).map((p) => p.city)));
+      // dias 2..5 têm uma cidade só; o dia 4 volta para Lisboa e o 5 para o Porto, com transição inserida
+      for (const c of cidadesPorDia.slice(1)) expect(c.size).toBe(1);
+      const transicoes = gravadas.filter((g) => g.transition);
+      expect(transicoes.map((g) => g.title)).toEqual(['Transição para Porto', 'Transição para Lisboa', 'Transição para Porto']);
+      expect(gravadas.map((g) => g.title)).not.toContain('Castelo de São Jorge');
+      expect(gravadas.map((g) => g.title)).not.toContain('Cervejaria Ramiro');
+    });
+
+    it('KAN-189: o prompt de cada dia informa a cidade onde o viajante começa e exige uma cidade por dia', async () => {
+      const openai = new FakeOpenAi([
+        payloadDia('Lisboa', ['Castelo', 'Miradouro', 'Pastéis de Belém']),
+        payloadDia('Lisboa', ['Alfama', 'Chiado', 'Bairro Alto']),
+      ]);
+      sql(...contextoPadrao(2).rotas);
+      await servicoIa(openai).rodar('j', 'v', 'it');
+      const dia1 = openai.pedidos[0].mensagens.map((m) => m.content).join('\n');
+      const dia2 = openai.pedidos[1].mensagens.map((m) => m.content).join('\n');
+      expect(dia1).toMatch(/UMA cidade/);
+      expect(dia1).not.toMatch(/starting_city/);
+      expect(dia2).toMatch(/começa este dia em Lisboa/);
+      expect(dia2).toMatch(/"starting_city":"Lisboa"/);
+    });
+
     it('KAN-153: depois de o job terminar, o guard liberta o jobId', async () => {
       const openai = new FakeOpenAi([payloadDia('Lisboa', ['Castelo'])]);
       sql(...contextoPadrao(1).rotas);
@@ -398,7 +476,8 @@ describe('GeracaoProgressivaService', () => {
         .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
         .map((c) => (c[1] as unknown[])[1]);
       const doDia3 = titulos.slice(6);
-      expect(doDia3).toEqual(['Ribeira', 'Livraria Lello', 'Francesinha']);
+      // KAN-189: o dia 3 muda de Lisboa para o Porto sem transição da IA → o pós-processamento a insere.
+      expect(doDia3).toEqual(['Transição para Porto', 'Ribeira', 'Livraria Lello', 'Francesinha']);
       expect(doDia3).not.toContain('Castelo');
     });
 
