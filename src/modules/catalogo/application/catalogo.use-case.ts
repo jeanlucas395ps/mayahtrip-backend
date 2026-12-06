@@ -102,7 +102,7 @@ export class CatalogoUseCase {
       lng: coordenadas.lng,
     });
     const cached = await this.cache.ler(chaveCache);
-    if (cached) return cached;
+    if (cached) return apresentarPagina(cached);
 
     const googlePage =
       busca.length === 0
@@ -135,8 +135,9 @@ export class CatalogoUseCase {
         lat: coordenadas.lat,
         lng: coordenadas.lng,
       });
-      await this.cache.gravar(chaveCache, local);
-      return local;
+      const apresentado = apresentarPagina(local);
+      await this.cache.gravar(chaveCache, apresentado);
+      return apresentado;
     }
 
     const items: LugarBuscado[] = [];
@@ -144,12 +145,12 @@ export class CatalogoUseCase {
       items.push(await this.deGoogleHit(hit, idiomaOk, coordenadas));
     }
 
-    const paginaOut: PaginaDeLugares = {
+    const paginaOut = apresentarPagina({
       items,
       total: items.length,
       page: pagina,
       pageSize: tamanho,
-    };
+    });
     await this.cache.gravar(chaveCache, paginaOut);
     return paginaOut;
   }
@@ -630,12 +631,12 @@ export class CatalogoUseCase {
       .sort((a, b) => (a.distanceKm ?? 999999) - (b.distanceKm ?? 999999))
       .slice(0, ctx.pageSize);
 
-    return {
+    return apresentarPagina({
       items,
       total: Math.max(local.total, local.total + extras.length),
       page: local.page,
       pageSize: local.pageSize,
-    };
+    });
   }
 
   private async registrarBusca(userId: string, query: string, lat: number | null, lng: number | null): Promise<void> {
@@ -869,6 +870,54 @@ async function baixarUrlImagem(
   } catch {
     return null;
   }
+}
+
+function categoriaUtil(item: LugarBuscado): boolean {
+  const slug = (item.categorySlug ?? '').toLowerCase();
+  if (slug && !['outros', 'other', 'unidentified'].includes(slug)) return true;
+  return item.categories.some((c) => {
+    const nome = c.name.toLowerCase();
+    return nome.length > 0 && !nome.includes('outros') && !nome.includes('não identific') && !nome.includes('nao identific') && nome !== 'other';
+  });
+}
+
+function pontuacaoCatalogo(item: LugarBuscado): number {
+  const temFoto = Boolean(item.coverMediaId || item.googlePhotoReference || item.mediaCount > 0);
+  const temNota = (item.averageRating ?? 0) > 0;
+  return (temFoto ? 4 : 0) + (temNota ? 2 : 0) + (categoriaUtil(item) ? 1 : 0);
+}
+
+function entradaIncompleta(item: LugarBuscado): boolean {
+  const semFoto = !item.coverMediaId && !item.googlePhotoReference && item.mediaCount === 0;
+  return semFoto && (item.averageRating ?? 0) <= 0 && !categoriaUtil(item);
+}
+
+function chaveCatalogo(item: LugarBuscado): string {
+  const nome = (item.name ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '');
+  if (!nome) return `id:${item.id}`;
+  const cidade = (item.cityName ?? '').trim().toLowerCase();
+  return `${nome}|${cidade}`;
+}
+
+/** KAN-223: um resultado por nome+cidade, o mais completo; incompletos vão para o fim. */
+export function apresentarCatalogo(items: LugarBuscado[]): LugarBuscado[] {
+  const porChave = new Map<string, LugarBuscado>();
+  for (const item of items) {
+    const chave = chaveCatalogo(item);
+    const atual = porChave.get(chave);
+    if (!atual || pontuacaoCatalogo(item) > pontuacaoCatalogo(atual)) porChave.set(chave, item);
+  }
+  const unicos = [...porChave.values()];
+  return [...unicos.filter((item) => !entradaIncompleta(item)), ...unicos.filter(entradaIncompleta)];
+}
+
+function apresentarPagina(pagina: PaginaDeLugares): PaginaDeLugares {
+  const items = apresentarCatalogo(pagina.items);
+  return { ...pagina, items, total: items.length };
 }
 
 /** KAN-214: a cidade do dia entra na consulta. Sem texto, a busca é a própria cidade. */
