@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { idEstavelOsm } from '../domain/categoria-lugar';
-import { CatalogoUseCase, LugarAusenteError, MidiaAusenteError, consultaComCidade } from './catalogo.use-case';
+import { CatalogoUseCase, LugarAusenteError, MidiaAusenteError, apresentarCatalogo, consultaComCidade } from './catalogo.use-case';
+import { LugarBuscado } from '../domain/ports/catalogo.port';
 
 const ID = '11111111-1111-4111-8111-111111111111';
 const MIDIA = '22222222-2222-4222-8222-222222222222';
@@ -15,6 +16,51 @@ describe('consultaComCidade (KAN-214)', () => {
     expect(consultaComCidade('museu', 'Budapeste')).toBe('museu Budapeste');
     expect(consultaComCidade('Museu de Budapeste', 'Budapeste')).toBe('Museu de Budapeste');
     expect(consultaComCidade('museu', '')).toBe('museu');
+  });
+});
+
+function lugar(parcial: Partial<LugarBuscado> & Pick<LugarBuscado, 'id' | 'name'>): LugarBuscado {
+  return {
+    slug: parcial.id,
+    cityId: null,
+    cityName: 'Roma',
+    categories: [],
+    categorySlug: null,
+    averageRating: null,
+    totalReviews: 0,
+    mediaCount: 0,
+    coverMediaId: null,
+    ...parcial,
+  };
+}
+
+describe('apresentarCatalogo (KAN-223)', () => {
+  it('fica com a entrada mais completa e manda a incompleta para o fim', () => {
+    const incompleto = lugar({
+      id: 'a',
+      name: 'Coliseu',
+      averageRating: 0,
+      categorySlug: 'outros',
+      categories: [{ id: 'c', slug: 'outros', name: 'Outros e não identificados', parentId: null }],
+    });
+    const completo = lugar({
+      id: 'b',
+      name: 'Coliseu',
+      averageRating: 4.7,
+      mediaCount: 2,
+      coverMediaId: 'foto',
+      categorySlug: 'historico',
+      categories: [{ id: 'h', slug: 'historico', name: 'Histórico', parentId: null }],
+    });
+    const outro = lugar({
+      id: 'c',
+      name: 'Trevi',
+      averageRating: 4.5,
+      categorySlug: 'atracao',
+      categories: [{ id: 't', slug: 'atracao', name: 'Atração', parentId: null }],
+    });
+    const lista = apresentarCatalogo([incompleto, outro, completo]);
+    expect(lista.map((item) => item.id)).toEqual(['b', 'c']);
   });
 });
 
@@ -62,8 +108,8 @@ describe('CatalogoUseCase', () => {
       catalogo.enfileirarUpsertOsm.mockRejectedValueOnce(new Error('outbox'));
       const r = await uc.buscar(undefined, 'xx', 'abc', '999', 'zz', 'yy');
       expect(google.nearby).toHaveBeenCalledWith(expect.objectContaining({ lat: -23.5505, idioma: 'pt-BR', page: 1, pageSize: 50 }));
-      expect(r.items).toHaveLength(2);
-      expect(r.items[0]).toMatchObject({ source: 'google_places', cityName: null });
+      expect(r.items).toHaveLength(1);
+      expect(r.items[0]).toMatchObject({ source: 'google_places', cityName: null, name: 'Praça' });
       expect(catalogo.buscar).not.toHaveBeenCalled();
       expect(cache.gravarPendente).toHaveBeenCalledTimes(2);
       expect(cache.gravar).toHaveBeenCalledOnce();
