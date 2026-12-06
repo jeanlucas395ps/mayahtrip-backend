@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsOptional,
@@ -121,6 +122,11 @@ export class PlanejamentoParadaDto {
   @IsString()
   @MaxLength(2000)
   notes?: string;
+}
+
+export class AlternativaParadaDto {
+  @IsBoolean()
+  alternative!: boolean;
 }
 
 export class ReordenarParadasDto {
