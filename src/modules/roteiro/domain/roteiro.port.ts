@@ -32,6 +32,8 @@ export interface DiaLido {
   title: string | null;
   destinationId: string | null;
   generationError?: string | null;
+  /** Nome da cidade-base do bloco (KAN-207). Paradas podem ser de outra cidade. */
+  cityName?: string | null;
   stops: ParadaLida[];
   transfers: DeslocamentoLido[];
 }
@@ -97,6 +99,8 @@ export interface RoteiroRepositorio {
   /** Leitura sem checar participação — só para o painel admin (acesso via `AdminGuard`). */
   lerComoAdmin(viagemId: string): Promise<RoteiroLido | 'ausente'>;
   criarDia(userId: string, viagemId: string, dia: DiaNovo): Promise<RoteiroLido | FalhaRoteiro>;
+  /** KAN-207: troca a cidade-base de um dia, sem mexer nas paradas. */
+  definirCidadeDoDia(userId: string, viagemId: string, diaId: string, cityName: string): Promise<RoteiroLido | FalhaRoteiro>;
   criarParada(userId: string, viagemId: string, diaId: string, parada: ParadaNova): Promise<RoteiroLido | FalhaRoteiro>;
   criarDeslocamento(userId: string, viagemId: string, diaId: string, deslocamento: DeslocamentoNovo): Promise<RoteiroLido | FalhaRoteiro>;
   marcarFeito(userId: string, viagemId: string, paradaId: string, feito: boolean): Promise<RoteiroLido | FalhaRoteiro>;

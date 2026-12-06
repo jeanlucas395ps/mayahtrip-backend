@@ -167,8 +167,9 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
       const convites = await gravarConvites(tx, id, entrada.ownerId, nomeDoDono, entrada.title, entrada.invites);
       for (const [ordem, destino] of entrada.destinations.entries()) {
         await tx.query(
-          `INSERT INTO travel.trip_destinations (trip_id, city_id, custom_name, sort_order) VALUES ($1, $2, $3, $4)`,
-          [id, destino.cityId, destino.customName, ordem],
+          `INSERT INTO travel.trip_destinations (trip_id, city_id, custom_name, arrival_date, departure_date, sort_order)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [id, destino.cityId, destino.customName, destino.arrivalDate ?? null, destino.departureDate ?? null, ordem],
         );
       }
       return { id, convites };

@@ -24,7 +24,7 @@ import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface
 import { RoteiroUseCase } from '../../application/roteiro.use-case';
 import { mensagemDeErroGeracao } from '../../domain/progresso-geracao';
 import { FalhaRoteiro, GeracaoLida, RoteiroLido } from '../../domain/roteiro.port';
-import { DeslocamentoDto, DiaDto, GerarDto, ParadaDto, ReordenarParadasDto } from './dto/roteiro.dto';
+import { CidadeDoDiaDto, DeslocamentoDto, DiaDto, GerarDto, ParadaDto, ReordenarParadasDto } from './dto/roteiro.dto';
 
 @ApiTags('trips')
 @Controller('trips/:id/itinerary')
@@ -44,6 +44,16 @@ export class RoteiroController {
   @HttpCode(HttpStatus.CREATED)
   async criarDia(@Req() request: RequestComConta, @Param('id') id: string, @Body(corpo(DiaDto)) dto: DiaDto): Promise<RoteiroLido> {
     return responder(this.roteiros.criarDia(request.contaId, id, dto));
+  }
+
+  @Patch('days/:dayId/city')
+  async definirCidade(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Param('dayId') dayId: string,
+    @Body(corpo(CidadeDoDiaDto)) dto: CidadeDoDiaDto,
+  ): Promise<RoteiroLido> {
+    return responder(this.roteiros.definirCidadeDoDia(request.contaId, id, dayId, dto.cityName));
   }
 
   @Post('days/:dayId/stops')
