@@ -32,6 +32,8 @@ export interface Marcacao {
 export interface ViagemParaMapa {
   id: string;
   donoId: string;
+  /** Dono + participantes joined (para gravar visitas de todos). */
+  userIds: string[];
   encerrada: boolean;
   quando: string | null;
   destinos: { cidadeId: string; paisId: string }[];
@@ -45,6 +47,8 @@ export interface VisitaRepositorio {
   listarPaises(userId: string, locale: string): Promise<VisitaPais[]>;
   listarCidades(userId: string, locale: string): Promise<VisitaCidade[]>;
   contarPlanejados(userId: string): Promise<number>;
+  /** Países de viagens futuras/atuais ainda não visitados (KAN-205). */
+  listarPlanejados(userId: string, locale: string): Promise<{ paisId: string; nome: string; iso2: string | null }[]>;
   /** Viagens encerradas do usuário (para backfill do mapa). */
   viagensEncerradasDoUsuario(userId: string): Promise<string[]>;
   marcarPais(paisId: string, marcacao: Marcacao): Promise<void>;
