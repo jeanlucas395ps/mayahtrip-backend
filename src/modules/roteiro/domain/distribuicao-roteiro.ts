@@ -90,8 +90,8 @@ export function casarPlaceIdDoCatalogo(
 }
 
 /**
- * 1 destino por dia; nunca mistura cidades no mesmo dia (AC-D1).
- * Distribuição proporcional: sobras vão para os primeiros destinos (cidade principal).
+ * Sugestão de overnight/destino «base» por dia (proporcional).
+ * KAN-202: não é exclusividade — o dia pode ter paradas de qualquer cidade.
  */
 export function atribuirDestinosAosDias<T extends DestinoViagem>(dias: number, destinos: T[]): (T | null)[] {
   if (dias <= 0) return [];
@@ -227,9 +227,8 @@ export function planejarParadasDoCatalogo(entrada: {
 }
 
 /**
- * Redistribui sugestões (ex. OpenAI) pelos dias do período respeitando ritmo e AC-D1.
- * Cidade que é destino da viagem → dia(s) dessa cidade.
- * Cidade extra (passeio) → dia próprio / dia inteiro, sem misturar com a principal.
+ * Redistribui sugestões (ex. OpenAI) pelos dias respeitando ritmo.
+ * Prefere dias cujo overnight coincide com a cidade da parada; KAN-202 permite misturar cidades no mesmo dia.
  * Espalha pelo alvo (dias vazios primeiro); não despeja tudo no primeiro dia até o teto.
  * Com `candidatosCatalogo`, tenta anexar placeId por nome+cidade normalizados.
  */
@@ -318,15 +317,6 @@ export function redistribuirParadasSugeridas(entrada: {
   return plano;
 }
 
-function misturaCidade(fila: ItemFila[], item: ItemFila): boolean {
-  return fila.some(
-    (p) =>
-      p.cityName &&
-      item.cityName &&
-      normalizarChaveLugar(p.cityName) !== normalizarChaveLugar(item.cityName),
-  );
-}
-
 function colocarEmDiaDaCidade(
   filas: Map<number, ItemFila[]>,
   porDia: (DestinoViagem | null)[],
@@ -342,18 +332,16 @@ function colocarEmDiaDaCidade(
   }
   diasCidade.sort((a, b) => (filas.get(a)?.length ?? 0) - (filas.get(b)?.length ?? 0));
 
-  // Preferir dias vazios / abaixo do alvo antes de usar a folga até o teto.
+  // Preferir overnight da cidade; misturar cidades no dia é permitido (KAN-202).
   for (const dayNumber of diasCidade) {
     const fila = filas.get(dayNumber)!;
     if (fila.length >= alvo) continue;
-    if (misturaCidade(fila, item)) continue;
     fila.push(item);
     return true;
   }
   for (const dayNumber of diasCidade) {
     const fila = filas.get(dayNumber)!;
     if (fila.length >= teto) continue;
-    if (misturaCidade(fila, item)) continue;
     fila.push(item);
     return true;
   }
@@ -368,12 +356,12 @@ function escolherDiaPasseio(
   teto: number,
 ): number | null {
   const key = normalizarChaveLugar(cityName);
-  // Preferir dia que já seja «passeio» dessa cidade (ainda sob o alvo).
+  // Preferir dia que já tem paradas dessa cidade (ainda sob o alvo/teto).
   for (let i = 0; i < porDia.length; i += 1) {
     const dayNumber = i + 1;
     const fila = filas.get(dayNumber)!;
     if (fila.length === 0) continue;
-    if (fila.every((p) => p.cityName && normalizarChaveLugar(p.cityName) === key) && fila.length < alvo) {
+    if (fila.some((p) => p.cityName && normalizarChaveLugar(p.cityName) === key) && fila.length < alvo) {
       return dayNumber;
     }
   }
@@ -381,11 +369,11 @@ function escolherDiaPasseio(
     const dayNumber = i + 1;
     const fila = filas.get(dayNumber)!;
     if (fila.length === 0) continue;
-    if (fila.every((p) => p.cityName && normalizarChaveLugar(p.cityName) === key) && fila.length < teto) {
+    if (fila.some((p) => p.cityName && normalizarChaveLugar(p.cityName) === key) && fila.length < teto) {
       return dayNumber;
     }
   }
-  // Senão, dia ainda vazio (dia próprio / dia inteiro).
+  // Senão, dia ainda vazio — pode receber esta ou outras cidades depois.
   for (let i = 0; i < porDia.length; i += 1) {
     const dayNumber = i + 1;
     if ((filas.get(dayNumber)?.length ?? 0) === 0) return dayNumber;

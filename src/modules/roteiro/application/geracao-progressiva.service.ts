@@ -250,7 +250,7 @@ export class GeracaoProgressivaService {
               content:
                 'Você monta roteiros de viagem. Responda só JSON: {"stops":[{"dayNumber":1,"title":"Nome do lugar","cityName":"Cidade"}]}. ' +
                 `Distribua pelos ${dias} dias (cada dia 1..${dias} com paradas). Ritmo ${ritmo}: no máximo ${teto} paradas por dia. ` +
-                'Não misture cidades diferentes no mesmo dia. Títulos curtos de POIs reais.',
+                'Um dia pode ter paradas de cidades diferentes (deslocamento no mesmo dia). Títulos curtos de POIs reais.',
             },
             {
               role: 'user',
