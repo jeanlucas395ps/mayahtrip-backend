@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import sharp from 'sharp';
 import { CatalogoUseCase } from '../../catalogo/application/catalogo.use-case';
 import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
@@ -201,7 +201,10 @@ export class ComunidadeUseCase {
           const causa = erroStorage instanceof Error ? erroStorage.message : String(erroStorage);
           this.log.error(`review upload storage failed placeId=${placeId}: ${causa}`);
           for (const antiga of chaves) await this.arquivos.apagar(antiga);
-          throw erroStorage;
+          // KAN-200: storage (GCS/local) não pode virar 500 opaco «Erro interno».
+          throw new ServiceUnavailableException({
+            message: 'Não foi possível enviar a mídia. Tente de novo em instantes.',
+          });
         }
         chaves.push(chave);
         midias.push({
