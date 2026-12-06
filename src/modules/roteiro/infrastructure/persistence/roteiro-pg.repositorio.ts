@@ -108,8 +108,8 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     await this.dados.query(
       `INSERT INTO itinerary.itinerary_stops (
          itinerary_day_id, place_id, title, sort_order, start_time, end_time, duration_minutes,
-         kind, carrier, service_number, origin_label, destination_label)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+         kind, carrier, service_number, origin_label, destination_label, description)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
       [
         diaId,
         parada.placeId ?? null,
@@ -123,6 +123,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
         parada.serviceNumber ?? null,
         parada.originLabel ?? null,
         parada.destinationLabel ?? null,
+        parada.description ?? null,
       ],
     );
     return this.montar(viagemId);
@@ -416,7 +417,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     const paradas = await tx.query<ParadaLinha[]>(
       `SELECT s.id, s.itinerary_day_id, s.place_id, s.title, s.sort_order, s.start_time::text AS start_time,
               s.end_time::text AS end_time, s.duration_minutes, s.completed_at, s.enrichment_status,
-              s.kind, s.carrier, s.service_number, s.origin_label, s.destination_label
+              s.kind, s.carrier, s.service_number, s.origin_label, s.destination_label, s.description
        FROM itinerary.itinerary_stops s
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
        WHERE d.itinerary_id = $1
@@ -645,6 +646,7 @@ function paradaDe(linha: ParadaLinha): ParadaLida {
     serviceNumber: linha.service_number ?? null,
     originLabel: linha.origin_label ?? null,
     destinationLabel: linha.destination_label ?? null,
+    description: linha.description ?? null,
   };
 }
 
@@ -683,6 +685,7 @@ interface ParadaLinha {
   service_number?: string | null;
   origin_label?: string | null;
   destination_label?: string | null;
+  description?: string | null;
 }
 
 function codigoDe(erro: unknown): string | undefined {
