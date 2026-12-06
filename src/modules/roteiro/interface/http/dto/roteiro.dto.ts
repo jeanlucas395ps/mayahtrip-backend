@@ -102,6 +102,27 @@ export class ParadaDto {
   placeId?: string;
 }
 
+export class PlanejamentoParadaDto {
+  @IsOptional()
+  @Type(() => Number)
+  @Min(0)
+  estimatedCost?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  ticketUrl?: string;
+
+  @IsOptional()
+  @IsIn(['pago', 'reservar', 'verificar'])
+  planningStatus?: 'pago' | 'reservar' | 'verificar';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  notes?: string;
+}
+
 export class ReordenarParadasDto {
   @IsArray()
   @ArrayMaxSize(100)

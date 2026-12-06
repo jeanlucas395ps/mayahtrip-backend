@@ -57,6 +57,15 @@ export class RoteiroUseCase {
     return this.roteiros.removerParada(userId, viagemId, paradaId);
   }
 
+  atualizarPlanejamento(
+    userId: string,
+    viagemId: string,
+    paradaId: string,
+    campos: { estimatedCost?: number | null; ticketUrl?: string | null; planningStatus?: string | null; notes?: string | null },
+  ): Promise<RoteiroLido | FalhaRoteiro> {
+    return this.roteiros.atualizarPlanejamento(userId, viagemId, paradaId, campos);
+  }
+
   reordenarParadas(
     userId: string,
     viagemId: string,
