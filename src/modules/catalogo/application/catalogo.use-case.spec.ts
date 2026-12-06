@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { idEstavelOsm } from '../domain/categoria-lugar';
-import { CatalogoUseCase, LugarAusenteError, MidiaAusenteError } from './catalogo.use-case';
+import { CatalogoUseCase, LugarAusenteError, MidiaAusenteError, consultaComCidade } from './catalogo.use-case';
 
 const ID = '11111111-1111-4111-8111-111111111111';
 const MIDIA = '22222222-2222-4222-8222-222222222222';
@@ -8,6 +8,15 @@ const MIDIA = '22222222-2222-4222-8222-222222222222';
 const pagina = (items: unknown[] = [], total = items.length) => ({ items, total, page: 1, pageSize: 50 });
 const hit = (extra: Record<string, unknown> = {}) => ({ placeId: 'g1', name: 'Praça', lat: -23.55, lng: -46.63, types: ['park'], address: 'Rua X', rating: 4.5, userRatingsTotal: 9, photoReference: 'ph', ...extra });
 const osm = (extra: Record<string, unknown> = {}) => ({ osmType: 'node', osmId: '1', name: 'Bar do Zé', lat: -23.56, lng: -46.64, classe: 'amenity', tipo: 'bar', cityName: 'SP', countryCode: 'BR', neighborhood: 'Centro', line1: 'Rua Y', displayName: 'Bar do Zé, SP', ...extra });
+
+describe('consultaComCidade (KAN-214)', () => {
+  it('junta o texto com a cidade e não duplica', () => {
+    expect(consultaComCidade('', 'Budapeste')).toBe('Budapeste');
+    expect(consultaComCidade('museu', 'Budapeste')).toBe('museu Budapeste');
+    expect(consultaComCidade('Museu de Budapeste', 'Budapeste')).toBe('Museu de Budapeste');
+    expect(consultaComCidade('museu', '')).toBe('museu');
+  });
+});
 
 describe('CatalogoUseCase', () => {
   const catalogo = {
@@ -60,6 +69,14 @@ describe('CatalogoUseCase', () => {
       expect(cache.gravar).toHaveBeenCalledOnce();
       catalogo.enfileirarUpsertOsm.mockRejectedValueOnce('texto');
       await uc.buscar(undefined, 'en', 1, 5, 10, 20);
+    });
+
+    it('KAN-214: cidade do dia vira text search, não nearby do GPS', async () => {
+      google.textSearch.mockResolvedValue({ items: [hit({ name: 'Parlamento' })], total: 1, temMais: false });
+      catalogo.cidadeMaisProxima.mockResolvedValue({ id: 'c-bud', name: 'Budapeste' });
+      await uc.buscar(undefined, 'pt-BR', 1, 10, -23.55, -46.63, null, 'Budapeste');
+      expect(google.nearby).not.toHaveBeenCalled();
+      expect(google.textSearch).toHaveBeenCalledWith(expect.objectContaining({ query: 'Budapeste' }));
     });
 
     it('preenche cityId/cityName no nearby quando a geografia resolve', async () => {
