@@ -56,6 +56,7 @@ import { SessaoTypeOrmRepositorio } from './infrastructure/persistence/repositor
 import { Argon2HashDeSenhaAdapter } from './infrastructure/security/argon2-hash-de-senha.adapter';
 import { GoogleValidadorTokenAdapter } from './infrastructure/security/google-validador-token.adapter';
 import { RedisListaDeRevogacao } from './infrastructure/security/redis-lista-de-revogacao.adapter';
+import { deveUsarGcs } from './infrastructure/storage/escolher-armazenamento';
 import { GcsArmazenamento } from './infrastructure/storage/gcs-armazenamento.adapter';
 import { LocalArmazenamento } from './infrastructure/storage/local-armazenamento.adapter';
 import { SistemaRelogioAdapter } from './infrastructure/time/sistema-relogio.adapter';
@@ -111,13 +112,10 @@ import { AccessTokenGuard, AccessTokenOpcionalGuard } from './interface/http/gua
       provide: ARMAZENAMENTO,
       inject: [storageConfig.KEY],
       useFactory: (storage: ConfigType<typeof storageConfig>) => {
+        // GCS tem prioridade: UPLOADS_DIR não pode silenciar o bucket.
+        if (deveUsarGcs(storage)) return new GcsArmazenamento(storage);
         const local = (storage.uploadsDir || '').trim();
         if (local) return new LocalArmazenamento(storage);
-        // KAN-185: GCS só com bucket; senão pasta local (HML sem secret UPLOADS_DIR).
-        const bucket = (storage.bucket || storage.bucketPlaces || '').trim();
-        if (bucket && ((storage.keyFile || '').trim() || (storage.projectId || '').trim())) {
-          return new GcsArmazenamento(storage);
-        }
         return new LocalArmazenamento({ ...storage, uploadsDir: resolve(process.cwd(), 'uploads') });
       },
     },

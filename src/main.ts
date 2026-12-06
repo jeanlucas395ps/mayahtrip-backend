@@ -9,11 +9,15 @@ import { prepararAplicacao } from './common/http/preparar-aplicacao';
 import { createLogger } from './common/logging/winston.factory';
 
 async function bootstrap(): Promise<void> {
-  // KAN-185: pasta de uploads no arranque (evita ENOENT/EACCES opacos no HML).
-  const uploads = (process.env.UPLOADS_DIR ?? '').trim() || resolve(process.cwd(), 'uploads');
-  await mkdir(uploads, { recursive: true });
-  if (!(process.env.UPLOADS_DIR ?? '').trim()) {
-    process.env.UPLOADS_DIR = uploads;
+  // Só cria pasta local quando NÃO há GCS (UPLOADS_DIR preenchido forçava local e escondia o bucket).
+  const bucket = (process.env.GCS_BUCKET || process.env.GCS_BUCKET_PLACES || '').trim();
+  const temGcs = Boolean(bucket && ((process.env.GCS_KEY_FILE ?? '').trim() || (process.env.GCS_PROJECT_ID ?? '').trim()));
+  if (!temGcs) {
+    const uploads = (process.env.UPLOADS_DIR ?? '').trim() || resolve(process.cwd(), 'uploads');
+    await mkdir(uploads, { recursive: true });
+    if (!(process.env.UPLOADS_DIR ?? '').trim()) {
+      process.env.UPLOADS_DIR = uploads;
+    }
   }
 
   const app = await NestFactory.create(AppModule, {

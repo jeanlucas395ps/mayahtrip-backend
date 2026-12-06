@@ -10,8 +10,8 @@ export interface StorageConfig {
   /** Caminho do JSON da service account (`GCS_KEY_FILE`). */
   keyFile: string;
   /**
-   * Pasta local com a mesma árvore do bucket (`countries/…/cities/…/lugar/…`).
-   * Quando definida, o adapter local é usado no lugar do GCS.
+   * Pasta local (fallback só se GCS não estiver configurado).
+   * Com GCS_BUCKET + credenciais, a API usa Cloud Storage mesmo com UPLOADS_DIR preenchido.
    */
   uploadsDir: string;
 }
