@@ -54,6 +54,16 @@ export class DestinoDto {
   @IsString()
   @MaxLength(150)
   customName?: string | null;
+
+  /** KAN-207: primeiro dia deste bloco (inclusive). */
+  @IsOptional()
+  @Matches(DATA)
+  arrivalDate?: string | null;
+
+  /** KAN-207: último dia deste bloco (inclusive). */
+  @IsOptional()
+  @Matches(DATA)
+  departureDate?: string | null;
 }
 
 export class AtualizarViagemDto {

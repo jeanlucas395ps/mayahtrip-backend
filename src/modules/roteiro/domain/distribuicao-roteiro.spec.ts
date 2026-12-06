@@ -6,6 +6,7 @@ import {
   casarPlaceIdDoCatalogo,
   DestinoViagem,
   horariosDoDia,
+  idDestinoDoDia,
   normalizarChaveLugar,
   normalizarRitmo,
   ordenarPorBairro,
@@ -76,6 +77,25 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
     it('mais destinos que dias usa só os primeiros', () => {
       const extra = { id: 'x', cityId: 'cx', cityName: 'Sintra' };
       expect(atribuirDestinosAosDias(2, [lisboa, cascais, extra]).map((d) => d?.cityName)).toEqual(['Lisboa', 'Cascais']);
+    });
+  });
+
+  describe('idDestinoDoDia (KAN-207 blocos contíguos)', () => {
+    const bud = { id: 'bud', arrivalDate: '2026-06-01', departureDate: '2026-06-06' };
+    const vie = { id: 'vie', arrivalDate: '2026-06-07', departureDate: '2026-06-10' };
+
+    it('respeita chegada e saída em vez de intercalar cidades', () => {
+      const dias = ['2026-06-01', '2026-06-06', '2026-06-07', '2026-06-10'];
+      expect(dias.map((data, i) => idDestinoDoDia(i, data, dias.length, [bud, vie]))).toEqual(['bud', 'bud', 'vie', 'vie']);
+    });
+
+    it('sem datas reparte em fatias seguidas', () => {
+      const destinos = [
+        { id: 'bud', arrivalDate: null, departureDate: null },
+        { id: 'vie', arrivalDate: null, departureDate: null },
+      ];
+      const ids = Array.from({ length: 10 }, (_, i) => idDestinoDoDia(i, null, 10, destinos));
+      expect(ids).toEqual(['bud', 'bud', 'bud', 'bud', 'bud', 'vie', 'vie', 'vie', 'vie', 'vie']);
     });
   });
 

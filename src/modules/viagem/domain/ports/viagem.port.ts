@@ -40,6 +40,8 @@ export type IdiomaDoConvite = 'pt-BR' | 'en' | 'es';
 export interface DestinoNovo {
   cityId: string | null;
   customName: string | null;
+  arrivalDate?: string | null;
+  departureDate?: string | null;
 }
 
 export interface CriarViagem {

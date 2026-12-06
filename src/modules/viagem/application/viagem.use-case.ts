@@ -40,7 +40,7 @@ export interface NovaViagem {
   childCount?: number;
   budgetAmount?: number | null;
   budgetCurrency?: string | null;
-  destinations: { cityId?: string | null; customName?: string | null }[];
+  destinations: { cityId?: string | null; customName?: string | null; arrivalDate?: string | null; departureDate?: string | null }[];
   invites?: { email: string; role: PapelDoConvite }[];
 }
 
@@ -260,6 +260,8 @@ export class ViagemUseCase {
     const destinos = entrada.destinations.map((item) => ({
       cityId: item.cityId ?? null,
       customName: item.customName?.trim() || null,
+      arrivalDate: item.arrivalDate ?? null,
+      departureDate: item.departureDate ?? null,
     }));
     if (destinos.length === 0 || destinos.some((item) => !item.cityId && !item.customName)) return 'destino';
     const ids = destinos.flatMap((item) => (item.cityId ? [item.cityId] : []));
