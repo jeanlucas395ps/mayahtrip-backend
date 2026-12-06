@@ -1,5 +1,17 @@
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsInt,
+  IsOptional,
+  IsString,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+  ValidateNested,
+} from 'class-validator';
 
 export class DiaDto {
   @Type(() => Number)
@@ -75,6 +87,56 @@ export class GerarDto {
   @IsString()
   @MaxLength(40)
   pace?: string;
+}
+
+export class ParadaImportadaDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(255)
+  title!: string;
+
+  @IsOptional()
+  @Matches(/^\d{2}:\d{2}$/)
+  startTime?: string;
+}
+
+export class DiaImportadoDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(366)
+  dayNumber!: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  cityName?: string;
+
+  @IsArray()
+  @ArrayMaxSize(40)
+  @ValidateNested({ each: true })
+  @Type(() => ParadaImportadaDto)
+  stops!: ParadaImportadaDto[];
+}
+
+export class ImportarPreviaDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(20000)
+  text?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(8_000_000)
+  pdfBase64?: string;
+}
+
+export class ImportarConfirmarDto {
+  @IsArray()
+  @ArrayMaxSize(31)
+  @ValidateNested({ each: true })
+  @Type(() => DiaImportadoDto)
+  days!: DiaImportadoDto[];
 }
 
 export class DeslocamentoDto {

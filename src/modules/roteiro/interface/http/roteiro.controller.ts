@@ -24,7 +24,16 @@ import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface
 import { RoteiroUseCase } from '../../application/roteiro.use-case';
 import { mensagemDeErroGeracao } from '../../domain/progresso-geracao';
 import { FalhaRoteiro, GeracaoLida, RoteiroLido } from '../../domain/roteiro.port';
-import { CidadeDoDiaDto, DeslocamentoDto, DiaDto, GerarDto, ParadaDto, ReordenarParadasDto } from './dto/roteiro.dto';
+import {
+  CidadeDoDiaDto,
+  DeslocamentoDto,
+  DiaDto,
+  GerarDto,
+  ImportarConfirmarDto,
+  ImportarPreviaDto,
+  ParadaDto,
+  ReordenarParadasDto,
+} from './dto/roteiro.dto';
 
 @ApiTags('trips')
 @Controller('trips/:id/itinerary')
@@ -121,6 +130,36 @@ export class RoteiroController {
       });
       return () => off();
     });
+  }
+
+  /** KAN-228: proposta a partir de texto ou PDF. O arquivo não é armazenado. */
+  @Post('import/preview')
+  async preverImportacao(@Body(corpo(ImportarPreviaDto)) dto: ImportarPreviaDto) {
+    const proposta = this.roteiros.preverImportacao(dto);
+    if (proposta === 'vazio') {
+      throw new HttpException({ message: 'Não reconhecemos dias nesse texto.' }, HttpStatus.BAD_REQUEST);
+    }
+    return proposta;
+  }
+
+  /** KAN-228: grava somente a versão que o usuário revisou. */
+  @Post('import/confirm')
+  async confirmarImportacao(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Body(corpo(ImportarConfirmarDto)) dto: ImportarConfirmarDto,
+  ): Promise<RoteiroLido> {
+    return responder(
+      this.roteiros.confirmarImportacao(
+        request.contaId,
+        id,
+        dto.days.map((dia) => ({
+          dayNumber: dia.dayNumber,
+          cityName: dia.cityName ?? null,
+          stops: dia.stops.map((parada) => ({ title: parada.title, startTime: parada.startTime ?? null })),
+        })),
+      ),
+    );
   }
 
   @Post('optimize')
