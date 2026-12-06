@@ -22,6 +22,13 @@ export class DiaDto {
   destinationId?: string;
 }
 
+export class CidadeDoDiaDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(150)
+  cityName!: string;
+}
+
 export class ParadaDto {
   @IsString()
   @MinLength(1)

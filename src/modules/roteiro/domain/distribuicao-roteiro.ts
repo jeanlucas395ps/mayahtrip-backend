@@ -109,6 +109,33 @@ export function atribuirDestinosAosDias<T extends DestinoViagem>(dias: number, d
   return saida;
 }
 
+/**
+ * KAN-207: cidade do dia em bloco contíguo.
+ * Se o destino tiver chegada e saída, a data do dia manda.
+ * Senão, reparte os dias em fatias seguidas (nunca round-robin).
+ */
+export function idDestinoDoDia(
+  indiceZero: number,
+  data: string | null,
+  totalDias: number,
+  destinos: { id: string; arrivalDate?: string | null; departureDate?: string | null }[],
+): string | null {
+  if (totalDias <= 0 || destinos.length === 0 || indiceZero < 0 || indiceZero >= totalDias) return null;
+  if (data) {
+    const porData = destinos.find((d) => {
+      const chegada = d.arrivalDate ?? null;
+      const saida = d.departureDate ?? null;
+      return !!chegada && !!saida && data >= chegada && data <= saida;
+    });
+    if (porData) return porData.id;
+  }
+  const blocos = atribuirDestinosAosDias(
+    totalDias,
+    destinos.map((d) => ({ id: d.id, cityId: null, cityName: null })),
+  );
+  return blocos[indiceZero]?.id ?? null;
+}
+
 export function horariosDoDia(quantidade: number): string[] {
   const n = Math.max(0, quantidade);
   return Array.from({ length: n }, (_, i) => HORARIOS[Math.min(i, HORARIOS.length - 1)]);
