@@ -92,8 +92,8 @@ export class CatalogoUseCase {
     const chaveCache = hashBusca({
       src: 'google',
       q: busca,
-      // KAN-129: v2 exclui itens sem cidade da lista pública.
-      filtro: busca.length === 0 ? 'nearby-inicial-v2-city' : 'text-v2-city',
+      // v3: city_id/cityName opcionais na lista (preenche quando houver).
+      filtro: busca.length === 0 ? 'nearby-inicial-v3' : 'text-v3',
       idioma: idiomaOk,
       page: pagina,
       pageSize: tamanho,
@@ -101,7 +101,7 @@ export class CatalogoUseCase {
       lng: coordenadas.lng,
     });
     const cached = await this.cache.ler(chaveCache);
-    if (cached) return filtrarPaginaComCidade(cached);
+    if (cached) return cached;
 
     const googlePage =
       busca.length === 0
@@ -122,47 +122,25 @@ export class CatalogoUseCase {
           });
 
     if (googlePage.items.length === 0) {
-      // Google sem billing/key/erro → OSM (digitação) ou base local (vazio).
+      // Google sem billing/key/erro → OSM (digitação) ou base local (nearby vazio).
       if (busca.length > 0) {
-        return filtrarPaginaComCidade(await this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, coordenadas));
+        return this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, coordenadas);
       }
-      const local = filtrarPaginaComCidade(
-        await this.catalogo.buscar({
-          texto: '',
-          idioma: idiomaOk,
-          page: pagina,
-          pageSize: tamanho,
-          lat: coordenadas.lat,
-          lng: coordenadas.lng,
-        }),
-      );
+      const local = await this.catalogo.buscar({
+        texto: '',
+        idioma: idiomaOk,
+        page: pagina,
+        pageSize: tamanho,
+        lat: coordenadas.lat,
+        lng: coordenadas.lng,
+      });
       await this.cache.gravar(chaveCache, local);
       return local;
     }
 
     const items: LugarBuscado[] = [];
     for (const hit of googlePage.items) {
-      const item = await this.deGoogleHit(hit, idiomaOk, coordenadas);
-      if (temCidade(item)) items.push(item);
-    }
-
-    // Hits Google hoje vêm sem cityName → caem no fallback local/OSM (KAN-129, sem backfill).
-    if (items.length === 0) {
-      if (busca.length > 0) {
-        return filtrarPaginaComCidade(await this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, coordenadas));
-      }
-      const local = filtrarPaginaComCidade(
-        await this.catalogo.buscar({
-          texto: '',
-          idioma: idiomaOk,
-          page: pagina,
-          pageSize: tamanho,
-          lat: coordenadas.lat,
-          lng: coordenadas.lng,
-        }),
-      );
-      await this.cache.gravar(chaveCache, local);
-      return local;
+      items.push(await this.deGoogleHit(hit, idiomaOk, coordenadas));
     }
 
     const paginaOut: PaginaDeLugares = {
@@ -443,6 +421,7 @@ export class CatalogoUseCase {
     const catMeta = categoriaPorSlug(categorySlug);
     const categoryId = idEstavelCategoria(categorySlug);
     const dist = distanciaKm(coordenadas.lat, coordenadas.lng, hit.lat, hit.lng);
+    const cidade = await this.resolverCidade(hit.lat, hit.lng, idioma);
 
     const payload: PayloadUpsertOsm = {
       placeId,
@@ -454,7 +433,8 @@ export class CatalogoUseCase {
       lat: hit.lat,
       lng: hit.lng,
       categorySlug,
-      cityName: null,
+      cityId: cidade?.id ?? null,
+      cityName: cidade?.name ?? null,
       countryCode: null,
       neighborhood: null,
       line1: hit.address ?? null,
@@ -482,8 +462,8 @@ export class CatalogoUseCase {
       id: placeId,
       slug: `gplace-${hit.placeId}`.slice(0, 180),
       name: hit.name,
-      cityId: null,
-      cityName: null,
+      cityId: cidade?.id ?? null,
+      cityName: cidade?.name ?? null,
       categories: [
         {
           id: categoryId,
@@ -503,6 +483,21 @@ export class CatalogoUseCase {
       googlePlaceId: hit.placeId,
       googlePhotoReference: hit.photoReference ?? null,
     };
+  }
+
+  /** Preenche cidade quando a geografia tem match; nearby/lista não exigem. */
+  private async resolverCidade(
+    lat: number,
+    lng: number,
+    idioma: IdiomaCatalogo,
+  ): Promise<{ id: string; name: string } | null> {
+    if (!this.catalogo.cidadeMaisProxima) return null;
+    try {
+      return await this.catalogo.cidadeMaisProxima(lat, lng, idioma);
+    } catch (erro) {
+      this.log.warn(`cidadeMaisProxima falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
+      return null;
+    }
   }
 
   private async buscarOsmFallback(
@@ -570,13 +565,15 @@ export class CatalogoUseCase {
       const catMeta = categoriaPorSlug(categorySlug);
       const categoryId = idEstavelCategoria(categorySlug);
       const dist = distanciaKm(ctx.lat, ctx.lng, hit.lat, hit.lng);
+      const cidade = await this.resolverCidade(hit.lat, hit.lng, ctx.idioma);
+      const cityName = cidade?.name ?? hit.cityName ?? null;
 
       const item: LugarBuscado = {
         id: placeId,
         slug: `osm-${hit.osmType}-${hit.osmId}`.slice(0, 180),
         name: hit.name,
-        cityId: null,
-        cityName: hit.cityName ?? null,
+        cityId: cidade?.id ?? null,
+        cityName,
         categories: [
           {
             id: categoryId,
@@ -606,7 +603,8 @@ export class CatalogoUseCase {
         lat: hit.lat,
         lng: hit.lng,
         categorySlug,
-        cityName: hit.cityName ?? null,
+        cityId: cidade?.id ?? null,
+        cityName,
         countryCode: hit.countryCode ?? null,
         neighborhood: hit.neighborhood ?? null,
         line1: hit.line1 ?? null,
@@ -628,7 +626,6 @@ export class CatalogoUseCase {
     }
 
     const items = [...local.items, ...extras]
-      .filter(temCidade)
       .sort((a, b) => (a.distanceKm ?? 999999) - (b.distanceKm ?? 999999))
       .slice(0, ctx.pageSize);
 
@@ -806,17 +803,6 @@ function fichaSkeleton(payload: PayloadUpsertOsm, idioma: IdiomaCatalogo): Lugar
     ],
     communityTips: [],
   };
-}
-
-/** KAN-129: lista pública exige cidade utilizável. */
-function temCidade(item: { cityName?: string | null }): boolean {
-  return typeof item.cityName === 'string' && item.cityName.trim().length > 0;
-}
-
-function filtrarPaginaComCidade(pagina: PaginaDeLugares): PaginaDeLugares {
-  const items = pagina.items.filter(temCidade);
-  if (items.length === pagina.items.length) return pagina;
-  return { ...pagina, items, total: items.length };
 }
 
 function idiomaDe(valor: string | undefined): IdiomaCatalogo {
