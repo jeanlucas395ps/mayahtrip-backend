@@ -62,8 +62,8 @@ export class ParadaDto {
   endTime?: string;
 
   @IsOptional()
-  @IsIn(['flight', 'train'])
-  kind?: 'flight' | 'train';
+  @IsIn(['flight', 'train', 'lodging'])
+  kind?: 'flight' | 'train' | 'lodging';
 
   @IsOptional()
   @IsString()
