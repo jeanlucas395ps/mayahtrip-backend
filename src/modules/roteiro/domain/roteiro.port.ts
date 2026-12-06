@@ -79,6 +79,8 @@ export interface ParadaNova {
   serviceNumber?: string;
   originLabel?: string;
   destinationLabel?: string;
+  /** Endereço livre quando a parada não vem do catálogo (KAN-231). */
+  description?: string;
 }
 
 export interface DeslocamentoNovo {

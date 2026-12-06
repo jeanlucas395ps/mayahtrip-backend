@@ -109,8 +109,8 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     await this.dados.query(
       `INSERT INTO itinerary.itinerary_stops (
          itinerary_day_id, place_id, title, sort_order, start_time, end_time, duration_minutes,
-         kind, carrier, service_number, origin_label, destination_label)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+         kind, carrier, service_number, origin_label, destination_label, description)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
       [
         diaId,
         parada.placeId ?? null,
@@ -124,6 +124,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
         parada.serviceNumber ?? null,
         parada.originLabel ?? null,
         parada.destinationLabel ?? null,
+        parada.description ?? null,
       ],
     );
     return this.montar(viagemId);
