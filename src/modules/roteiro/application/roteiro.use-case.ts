@@ -10,6 +10,7 @@ import {
   RoteiroLido,
   RoteiroRepositorio,
 } from '../domain/roteiro.port';
+import { DiaImportado, proporRoteiro, textoDePdf } from '../domain/importar-roteiro';
 import { EventoGeracao, GeracaoProgressivaService } from './geracao-progressiva.service';
 
 @Injectable()
@@ -87,5 +88,53 @@ export class RoteiroUseCase {
 
   otimizar(userId: string, viagemId: string): Promise<RoteiroLido | FalhaRoteiro> {
     return this.roteiros.otimizar(userId, viagemId);
+  }
+
+  /**
+   * KAN-228: devolve a proposta e esquece o PDF. Não grava roteiro nem arquivo.
+   * `vazio` quando não há texto reconhecível.
+   */
+  preverImportacao(entrada: { text?: string; pdfBase64?: string }): { days: DiaImportado[] } | 'vazio' {
+    const colado = entrada.text?.trim() ?? '';
+    const doPdf = entrada.pdfBase64 ? textoDePdf(Buffer.from(entrada.pdfBase64, 'base64')).trim() : '';
+    const texto = [colado, doPdf].filter(Boolean).join('\n');
+    if (!texto) return 'vazio';
+    const days = proporRoteiro(texto);
+    return days.length > 0 ? { days } : 'vazio';
+  }
+
+  /** Grava só a versão revisada que o cliente confirmou. */
+  async confirmarImportacao(
+    userId: string,
+    viagemId: string,
+    days: DiaImportado[],
+  ): Promise<RoteiroLido | FalhaRoteiro> {
+    let roteiro = await this.roteiros.ler(userId, viagemId);
+    if (roteiro === 'ausente') return 'ausente';
+    for (const dia of days) {
+      let alvo = roteiro.days.find((item) => item.dayNumber === dia.dayNumber);
+      if (!alvo) {
+        const criado = await this.roteiros.criarDia(userId, viagemId, {
+          dayNumber: dia.dayNumber,
+          title: dia.cityName ?? undefined,
+        });
+        if (typeof criado === 'string') return criado;
+        roteiro = criado;
+        alvo = roteiro.days.find((item) => item.dayNumber === dia.dayNumber);
+        if (!alvo) return 'dia';
+      }
+      for (let i = 0; i < dia.stops.length; i++) {
+        const parada = dia.stops[i];
+        const gravado = await this.roteiros.criarParada(userId, viagemId, alvo.id, {
+          title: parada.title,
+          sortOrder: alvo.stops.length + i,
+          startTime: parada.startTime ?? undefined,
+        });
+        if (typeof gravado === 'string') return gravado;
+        roteiro = gravado;
+        alvo = roteiro.days.find((item) => item.id === alvo!.id) ?? alvo;
+      }
+    }
+    return roteiro;
   }
 }
