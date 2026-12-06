@@ -110,6 +110,14 @@ export class ViagemController {
     return responder(this.viagens.remover(request.contaId, id, participantId));
   }
 
+  /** Soft-delete da viagem — só o dono (KAN-203). */
+  @Delete(':id')
+  async excluir(@Req() request: RequestComConta, @Param('id') id: string): Promise<{ status: 'deleted' }> {
+    const resultado = await this.viagens.excluir(request.contaId, id);
+    if (resultado !== 'ok') throw httpDe(resultado);
+    return { status: 'deleted' };
+  }
+
   @Post(':id/leave')
   async sair(@Req() request: RequestComConta, @Param('id') id: string): Promise<{ status: 'left' }> {
     const resultado = await this.viagens.sair(request.contaId, id);

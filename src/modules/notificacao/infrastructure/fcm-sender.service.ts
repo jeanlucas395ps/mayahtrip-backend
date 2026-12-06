@@ -88,9 +88,12 @@ export class FcmSenderService {
   }
 
   private async marcar(deliveryId: string, status: 'sent' | 'failed', erro?: string): Promise<void> {
+    // Cast explícito: status é enum notification.delivery_status; sem ::text o
+    // Postgres falha com «inconsistent types deduced for parameter $2» (KAN-203).
     await this.dados.query(
       `UPDATE notification.notification_deliveries
-       SET status = $2, sent_at = CASE WHEN $2 = 'sent' THEN clock_timestamp() ELSE sent_at END,
+       SET status = $2::notification.delivery_status,
+           sent_at = CASE WHEN $2::text = 'sent' THEN clock_timestamp() ELSE sent_at END,
            error_message = $3
        WHERE id = $1`,
       [deliveryId, status, erro ?? null],

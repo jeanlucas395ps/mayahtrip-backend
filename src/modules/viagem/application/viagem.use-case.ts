@@ -173,6 +173,11 @@ export class ViagemUseCase {
     return (await this.viagens.ficha(userId, viagemId, idiomaDaRequisicao())) ?? 'ausente';
   }
 
+  /** Soft-delete — só o dono (KAN-203). */
+  async excluir(userId: string, viagemId: string): Promise<'ok' | FalhaViagem> {
+    return this.viagens.excluir(userId, viagemId);
+  }
+
   async sair(userId: string, viagemId: string): Promise<'ok' | FalhaViagem> {
     return this.viagens.sair(userId, viagemId);
   }

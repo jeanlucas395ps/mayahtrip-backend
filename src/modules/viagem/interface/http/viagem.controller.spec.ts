@@ -10,7 +10,7 @@ const V = '11111111-1111-4111-8111-111111111111';
 const P = '22222222-2222-4222-8222-222222222222';
 const CIDADE = '33333333-3333-4333-8333-333333333333';
 const FICHA = { id: V };
-const METODOS = ['carteira', 'criar', 'atualizar', 'convidar', 'capa', 'guardarCapa', 'alterarPapel', 'remover', 'sair', 'publicar', 'clonar', 'passarPosse', 'renomear', 'ficha', 'abrirConvite', 'aceitarConvite', 'recusarConvite', 'aceitarConvitePorId', 'recusarConvitePorId'];
+const METODOS = ['carteira', 'criar', 'atualizar', 'convidar', 'capa', 'guardarCapa', 'alterarPapel', 'remover', 'excluir', 'sair', 'publicar', 'clonar', 'passarPosse', 'renomear', 'ficha', 'abrirConvite', 'aceitarConvite', 'recusarConvite', 'aceitarConvitePorId', 'recusarConvitePorId'];
 
 describe('ViagemController e ConviteController (HTTP)', () => {
   const viagens = Object.fromEntries(METODOS.map((nome) => [nome, vi.fn()])) as Record<string, ReturnType<typeof vi.fn>>;
@@ -231,6 +231,16 @@ describe('ViagemController e ConviteController (HTTP)', () => {
       expect((await http().post(`/v1/trips/${V}/leave`).expect(201)).body).toEqual({ status: 'left' });
       viagens.sair.mockResolvedValueOnce('saida');
       expect((await http().post(`/v1/trips/${V}/leave`).expect(409)).body.message).toMatch(/dono não sai/);
+    });
+
+    it('KAN-203: excluir responde { status: "deleted" }; não-dono → 403', async () => {
+      viagens.excluir.mockResolvedValueOnce('ok');
+      expect((await http().delete(`/v1/trips/${V}`).expect(200)).body).toEqual({ status: 'deleted' });
+      expect(viagens.excluir).toHaveBeenCalledWith(CONTA_DE_TESTE, V);
+      viagens.excluir.mockResolvedValueOnce('proibido');
+      expect((await http().delete(`/v1/trips/${V}`).expect(403)).body.message).toMatch(/não pode editar/);
+      viagens.excluir.mockResolvedValueOnce('ausente');
+      await http().delete(`/v1/trips/${V}`).expect(404);
     });
 
     it('publica/despublica e clona (201)', async () => {
