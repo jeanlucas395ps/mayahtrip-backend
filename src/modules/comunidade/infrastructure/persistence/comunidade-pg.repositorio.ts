@@ -553,12 +553,32 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
         );
       }
       const lista = await this.listar(`WHERE p.id = $2 AND p.user_id = $1`, [userId, postId]);
-      return lista[0];
+      if (lista[0]) return lista[0];
+      // KAN-200: sem perfil o JOIN antigo sumia a linha e virava resposta vazia/500 no cliente.
+      const nome = await this.nomeDe(userId);
+      return {
+        id: postId,
+        authorId: userId,
+        username: nome || 'voce',
+        displayName: nome || 'Você',
+        content: texto,
+        visibility: 'public',
+        origin: 'review',
+        liked: false,
+        saved: false,
+        likeCount: 0,
+        commentCount: 0,
+        viewCount: 0,
+        places: [],
+        mentions: [],
+        cover: null,
+      };
     } catch (erro) {
       const codigo = codigoDe(erro);
       if (codigo === '23514') return 'midia';
       if (codigo === '22001') return 'legenda';
       if (codigo === '22P02') return 'midia'; // uuid/enum inválido
+      if (codigo === '23503') return 'lugar'; // FK (lugar/stop/user)
       throw erro;
     }
   }
@@ -612,14 +632,17 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
       comments: string;
       views: string;
     }[]>(
-      `SELECT p.id, p.user_id, perfil.username, perfil.display_name, p.content, p.visibility::text AS visibility, p.origin::text AS origin,
+      `SELECT p.id, p.user_id,
+              COALESCE(perfil.username, '') AS username,
+              COALESCE(perfil.display_name, '') AS display_name,
+              p.content, p.visibility::text AS visibility, p.origin::text AS origin,
               EXISTS (SELECT 1 FROM community.post_likes curtida WHERE curtida.post_id = p.id AND curtida.user_id = $1) AS liked,
               EXISTS (SELECT 1 FROM community.saved_posts salvo WHERE salvo.post_id = p.id AND salvo.user_id = $1) AS saved,
               (SELECT count(*) FROM community.post_likes curtida WHERE curtida.post_id = p.id)::text AS likes,
               (SELECT count(*) FROM community.comments comentario WHERE comentario.post_id = p.id AND comentario.parent_comment_id IS NULL AND comentario.deleted_at IS NULL)::text AS comments,
               (SELECT count(*) FROM community.post_views visualizacao WHERE visualizacao.post_id = p.id)::text AS views
        FROM community.posts p
-       JOIN identity.user_profiles perfil ON perfil.user_id = p.user_id
+       LEFT JOIN identity.user_profiles perfil ON perfil.user_id = p.user_id
        ${where}`,
       params,
     );
@@ -642,14 +665,17 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
       comments: string;
       views: string;
     }[]>(
-      `SELECT p.id, p.user_id, perfil.username, perfil.display_name, p.content, p.visibility::text AS visibility, p.origin::text AS origin,
+      `SELECT p.id, p.user_id,
+              COALESCE(perfil.username, '') AS username,
+              COALESCE(perfil.display_name, '') AS display_name,
+              p.content, p.visibility::text AS visibility, p.origin::text AS origin,
               false AS liked,
               false AS saved,
               (SELECT count(*) FROM community.post_likes curtida WHERE curtida.post_id = p.id)::text AS likes,
               (SELECT count(*) FROM community.comments comentario WHERE comentario.post_id = p.id AND comentario.parent_comment_id IS NULL AND comentario.deleted_at IS NULL)::text AS comments,
               (SELECT count(*) FROM community.post_views visualizacao WHERE visualizacao.post_id = p.id)::text AS views
        FROM community.posts p
-       JOIN identity.user_profiles perfil ON perfil.user_id = p.user_id
+       LEFT JOIN identity.user_profiles perfil ON perfil.user_id = p.user_id
        ${where}`,
       params,
     );
