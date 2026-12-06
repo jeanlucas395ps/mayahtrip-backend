@@ -206,6 +206,32 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     });
   }
 
+  async atualizarPlanejamento(
+    userId: string,
+    viagemId: string,
+    paradaId: string,
+    campos: { estimatedCost?: number | null; ticketUrl?: string | null; planningStatus?: string | null; notes?: string | null },
+  ): Promise<RoteiroLido | FalhaRoteiro> {
+    const edicao = await this.podeEditar(viagemId, userId);
+    if (edicao !== 'ok') return edicao;
+    const alvo = await this.dados.query<{ id: string }[]>(
+      `SELECT s.id
+       FROM itinerary.itinerary_stops s
+       JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
+       JOIN itinerary.trip_itineraries i ON i.id = d.itinerary_id
+       WHERE s.id = $1 AND i.trip_id = $2`,
+      [paradaId, viagemId],
+    );
+    if (alvo.length === 0) return 'parada';
+    await this.dados.query(
+      `UPDATE itinerary.itinerary_stops
+       SET estimated_cost = $2, ticket_url = $3, planning_status = $4, notes = $5
+       WHERE id = $1`,
+      [paradaId, campos.estimatedCost ?? null, campos.ticketUrl ?? null, campos.planningStatus ?? null, campos.notes ?? null],
+    );
+    return this.montar(viagemId);
+  }
+
   async reordenarParadas(
     userId: string,
     viagemId: string,
@@ -453,7 +479,8 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
       `SELECT s.id, s.itinerary_day_id, s.place_id, s.title, s.sort_order, s.start_time::text AS start_time,
               s.end_time::text AS end_time, s.duration_minutes, s.completed_at, s.enrichment_status, s.description,
               s.city, s.style, s.from_city, s.to_city,
-              s.kind, s.carrier, s.service_number, s.origin_label, s.destination_label
+              s.kind, s.carrier, s.service_number, s.origin_label, s.destination_label,
+              s.estimated_cost, s.ticket_url, s.planning_status, s.notes
        FROM itinerary.itinerary_stops s
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
        WHERE d.itinerary_id = $1
@@ -795,6 +822,10 @@ function paradaDe(linha: ParadaLinha): ParadaLida {
     serviceNumber: linha.service_number ?? null,
     originLabel: linha.origin_label ?? null,
     destinationLabel: linha.destination_label ?? null,
+    estimatedCost: linha.estimated_cost == null ? null : Number(linha.estimated_cost),
+    ticketUrl: linha.ticket_url ?? null,
+    planningStatus: linha.planning_status ?? null,
+    notes: linha.notes ?? null,
   };
 }
 
@@ -839,6 +870,10 @@ interface ParadaLinha {
   service_number?: string | null;
   origin_label?: string | null;
   destination_label?: string | null;
+  estimated_cost?: string | number | null;
+  ticket_url?: string | null;
+  planning_status?: string | null;
+  notes?: string | null;
 }
 
 function codigoDe(erro: unknown): string | undefined {

@@ -32,6 +32,7 @@ import {
   ImportarConfirmarDto,
   ImportarPreviaDto,
   ParadaDto,
+  PlanejamentoParadaDto,
   ReordenarParadasDto,
 } from './dto/roteiro.dto';
 
@@ -175,6 +176,16 @@ export class RoteiroController {
   @Delete('stops/:stopId/done')
   async desfazer(@Req() request: RequestComConta, @Param('id') id: string, @Param('stopId') stopId: string): Promise<RoteiroLido> {
     return responder(this.roteiros.marcarFeito(request.contaId, id, stopId, false));
+  }
+
+  @Patch('stops/:stopId')
+  async atualizarPlanejamento(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Param('stopId') stopId: string,
+    @Body(corpo(PlanejamentoParadaDto)) dto: PlanejamentoParadaDto,
+  ): Promise<RoteiroLido> {
+    return responder(this.roteiros.atualizarPlanejamento(request.contaId, id, stopId, dto));
   }
 
   @Delete('stops/:stopId')

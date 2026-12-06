@@ -21,6 +21,10 @@ export interface ParadaLida {
   serviceNumber?: string | null;
   originLabel?: string | null;
   destinationLabel?: string | null;
+  estimatedCost?: number | null;
+  ticketUrl?: string | null;
+  planningStatus?: string | null;
+  notes?: string | null;
 }
 
 export interface DeslocamentoLido {
@@ -120,6 +124,13 @@ export interface RoteiroRepositorio {
   criarDeslocamento(userId: string, viagemId: string, diaId: string, deslocamento: DeslocamentoNovo): Promise<RoteiroLido | FalhaRoteiro>;
   marcarFeito(userId: string, viagemId: string, paradaId: string, feito: boolean): Promise<RoteiroLido | FalhaRoteiro>;
   removerParada(userId: string, viagemId: string, paradaId: string): Promise<RoteiroLido | FalhaRoteiro>;
+  /** KAN-232: preço, link, status e notas de uma parada já existente. */
+  atualizarPlanejamento(
+    userId: string,
+    viagemId: string,
+    paradaId: string,
+    campos: { estimatedCost?: number | null; ticketUrl?: string | null; planningStatus?: string | null; notes?: string | null },
+  ): Promise<RoteiroLido | FalhaRoteiro>;
   reordenarParadas(
     userId: string,
     viagemId: string,
