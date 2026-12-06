@@ -37,6 +37,32 @@ describe('RoteiroUseCase', () => {
     expect(repo.otimizar).toHaveBeenCalledWith('u', 'v');
   });
 
+  it('KAN-228: a prévia não grava nada e a confirmação persiste só o texto revisado', async () => {
+    const previa = uc.preverImportacao({ text: 'Dia 1 — Roma\n09:00 Coliseu\n\nDia 2 — Paris\n10:00 Louvre' });
+    expect(previa).toMatchObject({
+      days: [
+        { cityName: 'Roma', stops: [{ title: 'Coliseu' }] },
+        { cityName: 'Paris', stops: [{ title: 'Louvre' }] },
+      ],
+    });
+    const pdf = Buffer.from('BT (Dia 1 - Roma) Tj (15:00 Fontana di Trevi) Tj', 'latin1').toString('base64');
+    expect(uc.preverImportacao({ pdfBase64: pdf })).toMatchObject({
+      days: [{ stops: [{ title: 'Fontana di Trevi', startTime: '15:00' }] }],
+    });
+    expect(uc.preverImportacao({})).toBe('vazio');
+    expect(repo.ler).not.toHaveBeenCalled();
+    expect(repo.criarParada).not.toHaveBeenCalled();
+
+    repo.ler.mockResolvedValue({ id: 'r', days: [] });
+    repo.criarDia.mockResolvedValue({ id: 'r', days: [{ id: 'd1', dayNumber: 1, stops: [] }] });
+    repo.criarParada.mockResolvedValue({ id: 'r', days: [{ id: 'd1', dayNumber: 1, stops: [{ id: 's1' }] }] });
+    await uc.confirmarImportacao('u', 'v', [
+      { dayNumber: 1, cityName: 'Roma', stops: [{ title: 'Fórum Romano', startTime: '09:00' }] },
+    ]);
+    expect(repo.criarParada).toHaveBeenCalledTimes(1);
+    expect(repo.criarParada).toHaveBeenCalledWith('u', 'v', 'd1', expect.objectContaining({ title: 'Fórum Romano', startTime: '09:00' }));
+  });
+
   describe('gerar', () => {
     const pedido = { mode: 'ai' } as never;
 
