@@ -12,6 +12,7 @@ import {
   slugDeTagsOsm,
   slugDeTypesGoogle,
 } from '../domain/categoria-lugar';
+import { nomeVisivel, textoCanonico } from '../domain/aliases-lugar';
 import { CACHE_BUSCA_CATALOGO, CacheBuscaCatalogo } from '../domain/ports/cache-busca.port';
 import {
   CATALOGO,
@@ -81,7 +82,10 @@ export class CatalogoUseCase {
     userId?: string | null,
     city?: string,
   ): Promise<PaginaDeLugares> {
-    const busca = consultaComCidade(texto?.trim().slice(0, 80) ?? '', city?.trim().slice(0, 80) ?? '');
+    const busca = consultaComCidade(
+      textoCanonico(texto?.trim().slice(0, 80) ?? '').slice(0, 80),
+      city?.trim().slice(0, 80) ?? '',
+    );
     const coordenadas = coordenadasDe(lat, lng);
     const idiomaOk = idiomaDe(idioma);
     const pagina = paginaDe(page);
@@ -884,7 +888,8 @@ function chaveCatalogo(item: LugarBuscado): string {
 /** KAN-223: um resultado por nome+cidade, o mais completo; incompletos vão para o fim. */
 export function apresentarCatalogo(items: LugarBuscado[]): LugarBuscado[] {
   const porChave = new Map<string, LugarBuscado>();
-  for (const item of items) {
+  for (const bruto of items) {
+    const item = typeof bruto.name === 'string' ? { ...bruto, name: nomeVisivel(bruto.name) } : bruto;
     const chave = chaveCatalogo(item);
     const atual = porChave.get(chave);
     if (!atual || pontuacaoCatalogo(item) > pontuacaoCatalogo(atual)) porChave.set(chave, item);
