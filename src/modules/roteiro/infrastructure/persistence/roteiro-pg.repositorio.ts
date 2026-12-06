@@ -107,9 +107,24 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
       if (lugares.length === 0) return 'parada';
     }
     await this.dados.query(
-      `INSERT INTO itinerary.itinerary_stops (itinerary_day_id, place_id, title, sort_order, start_time, duration_minutes)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [diaId, parada.placeId ?? null, parada.title, parada.sortOrder, parada.startTime ?? null, parada.durationMinutes ?? null],
+      `INSERT INTO itinerary.itinerary_stops (
+         itinerary_day_id, place_id, title, sort_order, start_time, end_time, duration_minutes,
+         kind, carrier, service_number, origin_label, destination_label)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+      [
+        diaId,
+        parada.placeId ?? null,
+        parada.title,
+        parada.sortOrder,
+        parada.startTime ?? null,
+        parada.endTime ?? null,
+        parada.durationMinutes ?? null,
+        parada.kind ?? 'place',
+        parada.carrier ?? null,
+        parada.serviceNumber ?? null,
+        parada.originLabel ?? null,
+        parada.destinationLabel ?? null,
+      ],
     );
     return this.montar(viagemId);
   }
@@ -435,8 +450,9 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     );
     const paradas = await tx.query<ParadaLinha[]>(
       `SELECT s.id, s.itinerary_day_id, s.place_id, s.title, s.sort_order, s.start_time::text AS start_time,
-              s.duration_minutes, s.completed_at, s.enrichment_status, s.description,
-              s.city, s.style, s.from_city, s.to_city
+              s.end_time::text AS end_time, s.duration_minutes, s.completed_at, s.enrichment_status, s.description,
+              s.city, s.style, s.from_city, s.to_city,
+              s.kind, s.carrier, s.service_number, s.origin_label, s.destination_label
        FROM itinerary.itinerary_stops s
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
        WHERE d.itinerary_id = $1
@@ -763,6 +779,7 @@ function paradaDe(linha: ParadaLinha): ParadaLida {
     title: linha.title,
     sortOrder: linha.sort_order,
     startTime: linha.start_time ? linha.start_time.slice(0, 5) : null,
+    endTime: linha.end_time ? linha.end_time.slice(0, 5) : null,
     durationMinutes: linha.duration_minutes,
     done: linha.completed_at !== null,
     enrichmentStatus: linha.enrichment_status === 'skeleton' || linha.enrichment_status === 'not_found' ? linha.enrichment_status : 'ready',
@@ -772,6 +789,11 @@ function paradaDe(linha: ParadaLinha): ParadaLida {
     transition: eParadaTransicao({ style, from_city: fromCity, to_city: toCity }),
     fromCity,
     toCity,
+    kind: linha.kind ?? 'place',
+    carrier: linha.carrier ?? null,
+    serviceNumber: linha.service_number ?? null,
+    originLabel: linha.origin_label ?? null,
+    destinationLabel: linha.destination_label ?? null,
   };
 }
 
@@ -802,6 +824,7 @@ interface ParadaLinha {
   title: string | null;
   sort_order: number;
   start_time: string | null;
+  end_time?: string | null;
   duration_minutes: number | null;
   completed_at: Date | string | null;
   enrichment_status?: string | null;
@@ -810,6 +833,11 @@ interface ParadaLinha {
   style?: string | null;
   from_city?: string | null;
   to_city?: string | null;
+  kind?: string | null;
+  carrier?: string | null;
+  service_number?: string | null;
+  origin_label?: string | null;
+  destination_label?: string | null;
 }
 
 function codigoDe(erro: unknown): string | undefined {
