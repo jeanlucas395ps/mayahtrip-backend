@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { idEstavelOsm } from '../domain/categoria-lugar';
+import { textoCanonico } from '../domain/aliases-lugar';
 import { CatalogoUseCase, LugarAusenteError, MidiaAusenteError, apresentarCatalogo, consultaComCidade } from './catalogo.use-case';
 import { LugarBuscado } from '../domain/ports/catalogo.port';
 
@@ -33,6 +34,23 @@ function lugar(parcial: Partial<LugarBuscado> & Pick<LugarBuscado, 'id' | 'name'
     ...parcial,
   };
 }
+
+describe('aliases (KAN-235)', () => {
+  it('apelido em português ou inglês vira o nome local, e o resto fica', () => {
+    expect(textoCanonico('coliseu')).toBe('Colosseo');
+    expect(textoCanonico('Colosseum')).toBe('Colosseo');
+    expect(textoCanonico('museu')).toBe('museu');
+    expect(consultaComCidade(textoCanonico('torre eiffel'), 'Paris')).toBe('Tour Eiffel Paris');
+  });
+
+  it('a lista mostra o nome original, não a tradução', () => {
+    const traduzido = lugar({ id: 'a', name: 'Colosseum', cityName: 'Roma', averageRating: 4, mediaCount: 1, coverMediaId: 'f' });
+    const local = lugar({ id: 'b', name: 'Colosseo', cityName: 'Roma', averageRating: 5, mediaCount: 3, coverMediaId: 'g' });
+    const lista = apresentarCatalogo([traduzido, local]);
+    expect(lista).toHaveLength(1);
+    expect(lista[0].name).toBe('Colosseo');
+  });
+});
 
 describe('apresentarCatalogo (KAN-223)', () => {
   it('fica com a entrada mais completa e manda a incompleta para o fim', () => {
