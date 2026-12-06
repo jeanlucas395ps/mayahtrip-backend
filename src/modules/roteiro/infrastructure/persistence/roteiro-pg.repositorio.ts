@@ -232,6 +232,27 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     return this.montar(viagemId);
   }
 
+  async definirAlternativa(
+    userId: string,
+    viagemId: string,
+    paradaId: string,
+    alternativa: boolean,
+  ): Promise<RoteiroLido | FalhaRoteiro> {
+    const edicao = await this.podeEditar(viagemId, userId);
+    if (edicao !== 'ok') return edicao;
+    const alvo = await this.dados.query<{ id: string }[]>(
+      `SELECT s.id
+       FROM itinerary.itinerary_stops s
+       JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
+       JOIN itinerary.trip_itineraries i ON i.id = d.itinerary_id
+       WHERE s.id = $1 AND i.trip_id = $2`,
+      [paradaId, viagemId],
+    );
+    if (alvo.length === 0) return 'parada';
+    await this.dados.query(`UPDATE itinerary.itinerary_stops SET is_alternative = $2 WHERE id = $1`, [paradaId, alternativa]);
+    return this.montar(viagemId);
+  }
+
   async reordenarParadas(
     userId: string,
     viagemId: string,
@@ -480,7 +501,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
               s.end_time::text AS end_time, s.duration_minutes, s.completed_at, s.enrichment_status, s.description,
               s.city, s.style, s.from_city, s.to_city,
               s.kind, s.carrier, s.service_number, s.origin_label, s.destination_label,
-              s.estimated_cost, s.ticket_url, s.planning_status, s.notes
+              s.estimated_cost, s.ticket_url, s.planning_status, s.notes, s.is_alternative
        FROM itinerary.itinerary_stops s
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
        WHERE d.itinerary_id = $1
@@ -826,6 +847,7 @@ function paradaDe(linha: ParadaLinha): ParadaLida {
     ticketUrl: linha.ticket_url ?? null,
     planningStatus: linha.planning_status ?? null,
     notes: linha.notes ?? null,
+    isAlternative: linha.is_alternative === true,
   };
 }
 
@@ -874,6 +896,7 @@ interface ParadaLinha {
   ticket_url?: string | null;
   planning_status?: string | null;
   notes?: string | null;
+  is_alternative?: boolean | null;
 }
 
 function codigoDe(erro: unknown): string | undefined {
