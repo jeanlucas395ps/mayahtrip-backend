@@ -6,9 +6,15 @@ export interface ParadaLida {
   title: string | null;
   sortOrder: number;
   startTime: string | null;
+  endTime?: string | null;
   durationMinutes: number | null;
   done: boolean;
   enrichmentStatus?: 'skeleton' | 'ready';
+  kind?: string | null;
+  carrier?: string | null;
+  serviceNumber?: string | null;
+  originLabel?: string | null;
+  destinationLabel?: string | null;
 }
 
 export interface DeslocamentoLido {
@@ -47,8 +53,15 @@ export interface ParadaNova {
   title: string;
   sortOrder: number;
   startTime?: string;
+  endTime?: string;
   durationMinutes?: number;
   placeId?: string;
+  /** `flight` ou `train` (KAN-229). Ausente = lugar. */
+  kind?: string;
+  carrier?: string;
+  serviceNumber?: string;
+  originLabel?: string;
+  destinationLabel?: string;
 }
 
 export interface DeslocamentoNovo {
