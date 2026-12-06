@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -55,6 +56,34 @@ export class ParadaDto {
   @IsOptional()
   @Matches(/^\d{2}:\d{2}$/)
   startTime?: string;
+
+  @IsOptional()
+  @Matches(/^\d{2}:\d{2}$/)
+  endTime?: string;
+
+  @IsOptional()
+  @IsIn(['flight', 'train'])
+  kind?: 'flight' | 'train';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  carrier?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  serviceNumber?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(180)
+  originLabel?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(180)
+  destinationLabel?: string;
 
   @IsOptional()
   @Type(() => Number)
