@@ -79,8 +79,9 @@ export class CatalogoUseCase {
     lat?: string | number,
     lng?: string | number,
     userId?: string | null,
+    city?: string,
   ): Promise<PaginaDeLugares> {
-    const busca = texto?.trim().slice(0, 80) ?? '';
+    const busca = consultaComCidade(texto?.trim().slice(0, 80) ?? '', city?.trim().slice(0, 80) ?? '');
     const coordenadas = coordenadasDe(lat, lng);
     const idiomaOk = idiomaDe(idioma);
     const pagina = paginaDe(page);
@@ -868,6 +869,16 @@ async function baixarUrlImagem(
   } catch {
     return null;
   }
+}
+
+/** KAN-214: a cidade do dia entra na consulta. Sem texto, a busca é a própria cidade. */
+export function consultaComCidade(texto: string, cidade: string): string {
+  const busca = texto.trim();
+  const city = cidade.trim();
+  if (!city) return busca;
+  if (!busca) return city;
+  if (busca.toLowerCase().includes(city.toLowerCase())) return busca.slice(0, 80);
+  return `${busca} ${city}`.slice(0, 80);
 }
 
 function ehProviderGoogle(provider: string | null | undefined): boolean {

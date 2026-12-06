@@ -32,8 +32,9 @@ export class CatalogoController {
     @Query('pageSize') pageSize?: string,
     @Query('lat') lat?: string,
     @Query('lng') lng?: string,
+    @Query('city') city?: string,
   ) {
-    return this.catalogo.buscar(q, idioma, page, pageSize, lat, lng, request.contaId);
+    return this.catalogo.buscar(q, idioma, page, pageSize, lat, lng, request.contaId, city);
   }
 
   @Get(':id/cover')
