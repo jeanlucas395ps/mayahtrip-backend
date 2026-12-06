@@ -74,7 +74,7 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
       END
     `;
 
-    // KAN-129: lista pública só com cidade (city_id preenchido).
+    // city_id é opcional na lista (nearby/texto): preenche quando houver; não exclui sem cidade.
     const [contagem] = await this.dados.query<{ total: string }[]>(
       `SELECT COUNT(*)::int AS total
        FROM catalog.places p
@@ -82,7 +82,7 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
        LEFT JOIN geography.cities c ON c.id = p.city_id
        LEFT JOIN geography.geographic_translations tc
          ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $1
-       WHERE p.status = 'active' AND p.city_id IS NOT NULL ${filtroTexto('$2')}`,
+       WHERE p.status = 'active' ${filtroTexto('$2')}`,
       temBusca ? [idioma, comoBusca(texto)] : [idioma],
     );
 
@@ -112,7 +112,6 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
            ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $1
          LEFT JOIN catalog.place_ratings_summary rs ON rs.place_id = p.id
          WHERE p.status = 'active'
-           AND p.city_id IS NOT NULL
            ${filtroTexto(qList ?? "''")}
        )
        SELECT id, slug, name, description, latitude, longitude, website_url, phone, city_id, city_name,
@@ -214,8 +213,8 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
 
     await this.dados.query(
       `INSERT INTO catalog.places
-         (id, slug, name, description, latitude, longitude, website_url, phone, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active')
+         (id, city_id, slug, name, description, latitude, longitude, website_url, phone, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active')
        ON CONFLICT (id) DO UPDATE
          SET name = EXCLUDED.name,
              description = COALESCE(EXCLUDED.description, catalog.places.description),
@@ -223,9 +222,11 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
              longitude = EXCLUDED.longitude,
              website_url = COALESCE(EXCLUDED.website_url, catalog.places.website_url),
              phone = COALESCE(EXCLUDED.phone, catalog.places.phone),
+             city_id = COALESCE(EXCLUDED.city_id, catalog.places.city_id),
              updated_at = clock_timestamp()`,
       [
         placeId,
+        payload.cityId ?? null,
         slug,
         payload.name,
         payload.description ?? null,

@@ -165,6 +165,8 @@ export interface PayloadUpsertOsm {
   lat: number;
   lng: number;
   categorySlug: string;
+  /** Preenchido quando a geografia resolve a cidade; upsert grava se vier. */
+  cityId?: string | null;
   cityName: string | null;
   countryCode: string | null;
   neighborhood: string | null;

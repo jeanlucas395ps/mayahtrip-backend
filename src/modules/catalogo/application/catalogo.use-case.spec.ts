@@ -18,6 +18,7 @@ describe('CatalogoUseCase', () => {
     idsPorOsm: vi.fn(),
     enfileirarUpsertOsm: vi.fn(),
     upsertDeOsm: vi.fn(),
+    cidadeMaisProxima: vi.fn(),
   };
   const arquivos = { ler: vi.fn() };
   const google = { nearby: vi.fn(), textSearch: vi.fn(), detalhes: vi.fn(), foto: vi.fn(), urlFotoSeOk: vi.fn() };
@@ -42,24 +43,34 @@ describe('CatalogoUseCase', () => {
       expect(google.nearby).not.toHaveBeenCalled();
     });
 
-    it('KAN-129: hits Google sem cidade caem no fallback local (sem backfill)', async () => {
+    it('nearby devolve hits Google mesmo sem cidade (city opcional)', async () => {
       google.nearby.mockResolvedValue({
         items: [hit(), hit({ placeId: 'g2', photoReference: null, rating: null, userRatingsTotal: null, address: null })],
         total: 2,
         temMais: false,
       });
+      catalogo.cidadeMaisProxima.mockResolvedValue(null);
       catalogo.enfileirarUpsertOsm.mockRejectedValueOnce(new Error('outbox'));
-      catalogo.buscar.mockResolvedValue(pagina([{ id: 'local-com-cidade', cityName: 'São Paulo' }]));
       const r = await uc.buscar(undefined, 'xx', 'abc', '999', 'zz', 'yy');
       expect(google.nearby).toHaveBeenCalledWith(expect.objectContaining({ lat: -23.5505, idioma: 'pt-BR', page: 1, pageSize: 50 }));
-      expect(r.items).toEqual([expect.objectContaining({ id: 'local-com-cidade', cityName: 'São Paulo' })]);
+      expect(r.items).toHaveLength(2);
+      expect(r.items[0]).toMatchObject({ source: 'google_places', cityName: null });
+      expect(catalogo.buscar).not.toHaveBeenCalled();
       expect(cache.gravarPendente).toHaveBeenCalledTimes(2);
       expect(cache.gravar).toHaveBeenCalledOnce();
       catalogo.enfileirarUpsertOsm.mockRejectedValueOnce('texto');
       await uc.buscar(undefined, 'en', 1, 5, 10, 20);
     });
 
-    it('KAN-129: exclui itens sem cityName da lista pública', async () => {
+    it('preenche cityId/cityName no nearby quando a geografia resolve', async () => {
+      google.nearby.mockResolvedValue({ items: [hit()], total: 1, temMais: false });
+      catalogo.cidadeMaisProxima.mockResolvedValue({ id: 'c-sp', name: 'São Paulo' });
+      const r = await uc.buscar(undefined, 'pt-BR', 1, 10, -23.55, -46.63);
+      expect(r.items[0]).toMatchObject({ cityId: 'c-sp', cityName: 'São Paulo', source: 'google_places' });
+      expect(catalogo.upsertDeOsm).toHaveBeenCalledWith(expect.objectContaining({ cityId: 'c-sp', cityName: 'São Paulo' }));
+    });
+
+    it('cache devolve a página completa (itens sem cidade incluídos)', async () => {
       cache.ler.mockResolvedValueOnce(
         pagina([
           { id: 'ok', cityName: 'Lisboa' },
@@ -68,8 +79,8 @@ describe('CatalogoUseCase', () => {
         ]),
       );
       const r = await uc.buscar('x', 'en', 1, 10);
-      expect(r.items).toEqual([{ id: 'ok', cityName: 'Lisboa' }]);
-      expect(r.total).toBe(1);
+      expect(r.items).toHaveLength(3);
+      expect(r.total).toBe(3);
     });
 
     it('com texto usa text search e registra o sinal do usuário (só na página 1)', async () => {
@@ -103,10 +114,11 @@ describe('CatalogoUseCase', () => {
       expect(cache.gravar).toHaveBeenCalledOnce();
     });
 
-    it('com texto sem resultado do Google mescla a base local com o OSM (só com cidade)', async () => {
+    it('com texto sem resultado do Google mescla a base local com o OSM (cidade opcional)', async () => {
       google.textSearch.mockResolvedValue({ items: [], total: 0, temMais: false });
       const local = { ...pagina([{ id: 'local-1', cityName: 'SP', distanceKm: 50 }], 1), pageSize: 10 };
       catalogo.buscar.mockResolvedValue(local);
+      catalogo.cidadeMaisProxima.mockResolvedValue(null);
       osmCliente.buscar.mockResolvedValue([
         osm({ osmId: '1' }),
         osm({ osmId: '2' }),
@@ -119,8 +131,8 @@ describe('CatalogoUseCase', () => {
       const ids = r.items.map((i) => i.id);
       expect(ids).toContain('local-1');
       expect(ids).toContain('existente-1');
-      // osmId 3 sem cityName é excluído (KAN-129)
-      expect(ids).not.toContain(idEstavelOsm('node', '3'));
+      // osmId 3 sem cityName continua na lista (cidade opcional)
+      expect(ids).toContain(idEstavelOsm('node', '3'));
       expect(r.items.find((i) => i.id === 'existente-1')).toMatchObject({ skeleton: true, source: 'osm', cityName: 'SP' });
     });
 
