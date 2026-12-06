@@ -28,6 +28,7 @@ import {
   DeslocamentoDto,
   DiaDto,
   GerarDto,
+  AlternativaParadaDto,
   ImportarConfirmarDto,
   ImportarPreviaDto,
   ParadaDto,
@@ -184,6 +185,16 @@ export class RoteiroController {
     @Body(corpo(PlanejamentoParadaDto)) dto: PlanejamentoParadaDto,
   ): Promise<RoteiroLido> {
     return responder(this.roteiros.atualizarPlanejamento(request.contaId, id, stopId, dto));
+  }
+
+  @Patch('stops/:stopId/alternative')
+  async definirAlternativa(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Param('stopId') stopId: string,
+    @Body(corpo(AlternativaParadaDto)) dto: AlternativaParadaDto,
+  ): Promise<RoteiroLido> {
+    return responder(this.roteiros.definirAlternativa(request.contaId, id, stopId, dto.alternative));
   }
 
   @Delete('stops/:stopId')

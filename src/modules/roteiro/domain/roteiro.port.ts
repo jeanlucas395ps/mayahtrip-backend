@@ -20,6 +20,7 @@ export interface ParadaLida {
   ticketUrl?: string | null;
   planningStatus?: string | null;
   notes?: string | null;
+  isAlternative?: boolean;
 }
 
 export interface DeslocamentoLido {
@@ -109,6 +110,13 @@ export interface RoteiroRepositorio {
     viagemId: string,
     paradaId: string,
     campos: { estimatedCost?: number | null; ticketUrl?: string | null; planningStatus?: string | null; notes?: string | null },
+  ): Promise<RoteiroLido | FalhaRoteiro>;
+  /** KAN-233: marca ou promove uma parada do plano B. */
+  definirAlternativa(
+    userId: string,
+    viagemId: string,
+    paradaId: string,
+    alternativa: boolean,
   ): Promise<RoteiroLido | FalhaRoteiro>;
   reordenarParadas(
     userId: string,

@@ -66,6 +66,10 @@ export class RoteiroUseCase {
     return this.roteiros.atualizarPlanejamento(userId, viagemId, paradaId, campos);
   }
 
+  definirAlternativa(userId: string, viagemId: string, paradaId: string, alternativa: boolean): Promise<RoteiroLido | FalhaRoteiro> {
+    return this.roteiros.definirAlternativa(userId, viagemId, paradaId, alternativa);
+  }
+
   reordenarParadas(
     userId: string,
     viagemId: string,
