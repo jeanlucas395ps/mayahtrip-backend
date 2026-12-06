@@ -15,6 +15,7 @@ export interface ParadaLida {
   serviceNumber?: string | null;
   originLabel?: string | null;
   destinationLabel?: string | null;
+  description?: string | null;
 }
 
 export interface DeslocamentoLido {
@@ -62,6 +63,8 @@ export interface ParadaNova {
   serviceNumber?: string;
   originLabel?: string;
   destinationLabel?: string;
+  /** Endereço livre quando a parada não vem do catálogo (KAN-231). */
+  description?: string;
 }
 
 export interface DeslocamentoNovo {

@@ -49,7 +49,7 @@ describe('KAN-229 transporte', () => {
       destinationLabel: 'CDG',
     });
     const insert = chamadas.find((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'));
-    expect(insert?.[1]).toEqual(['dia', null, 'ITA AZ123', 0, '08:00', '10:10', null, 'flight', 'ITA', 'AZ123', 'FCO', 'CDG']);
+    expect(insert?.[1]).toEqual(['dia', null, 'ITA AZ123', 0, '08:00', '10:10', null, 'flight', 'ITA', 'AZ123', 'FCO', 'CDG', null]);
     expect(lido).toMatchObject({
       days: [
         {
@@ -66,6 +66,52 @@ describe('KAN-229 transporte', () => {
           ],
         },
       ],
+    });
+  });
+
+  it('KAN-231: grava nome e endereço sem placeId e devolve os dois', async () => {
+    const chamadas: unknown[][] = [];
+    const query = vi.fn(async (sql: string) => {
+      chamadas.push([sql]);
+      if (sql.includes('FROM travel.trips')) return [{ role: 'owner' }];
+      if (sql.includes('SELECT d.id FROM')) return [{ id: 'dia' }];
+      if (sql.includes('city_name')) {
+        return [{ id: 'dia', day_number: 1, date: null, title: null, trip_destination_id: null, city_name: 'Roma' }];
+      }
+      if (sql.includes('FROM itinerary.itinerary_stops')) {
+        return [
+          {
+            id: 's2',
+            itinerary_day_id: 'dia',
+            place_id: null,
+            title: 'Encontro na praça',
+            description: 'Piazza Navona, 1',
+            sort_order: 0,
+            start_time: '16:00:00',
+            end_time: null,
+            duration_minutes: null,
+            completed_at: null,
+            enrichment_status: 'ready',
+            kind: 'custom',
+          },
+        ];
+      }
+      if (sql.includes('itinerary_transfers')) return [];
+      if (sql.includes('trip_itineraries')) return [{ id: 'rot' }];
+      return [];
+    });
+    const repo = new RoteiroPgRepositorio({ query } as never);
+    const lido = await repo.criarParada('u', 'v', 'dia', {
+      title: 'Encontro na praça',
+      sortOrder: 0,
+      startTime: '16:00',
+      kind: 'custom',
+      description: 'Piazza Navona, 1',
+    });
+    const insert = chamadas.find((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'));
+    expect(String(insert?.[0])).toContain('description');
+    expect(lido).toMatchObject({
+      days: [{ stops: [{ placeId: null, title: 'Encontro na praça', description: 'Piazza Navona, 1', kind: 'custom' }] }],
     });
   });
 });
