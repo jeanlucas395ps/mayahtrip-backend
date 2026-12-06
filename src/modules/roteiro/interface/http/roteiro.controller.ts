@@ -12,6 +12,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Req,
   Sse,
   UseGuards,
@@ -22,6 +23,7 @@ import { Observable } from 'rxjs';
 import { DataSource } from 'typeorm';
 import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface/http/guards/access-token.guard';
 import { RoteiroUseCase } from '../../application/roteiro.use-case';
+import { contextoDoDia, ContextoDiaLido } from '../../domain/contexto-dia';
 import { FalhaRoteiro, GeracaoLida, RoteiroLido } from '../../domain/roteiro.port';
 import {
   CidadeDoDiaDto,
@@ -44,6 +46,12 @@ export class RoteiroController {
     @Inject(RoteiroUseCase) private readonly roteiros: RoteiroUseCase,
     @Inject(DataSource) private readonly dados: DataSource,
   ) {}
+
+  /** KAN-234: tempo (Open-Meteo) e feriado nacional (Nager.Date) do dia. */
+  @Get('context')
+  contexto(@Query('city') city?: string, @Query('date') date?: string): Promise<ContextoDiaLido> {
+    return contextoDoDia({ cidade: city ?? '', data: date ?? '' });
+  }
 
   @Get()
   async ler(@Req() request: RequestComConta, @Param('id') id: string): Promise<RoteiroLido> {
