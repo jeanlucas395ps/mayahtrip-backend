@@ -23,7 +23,7 @@ describe('CatalogoController (HTTP)', () => {
     catalogo.buscar.mockResolvedValue({ items: [] });
     const res = await http().get('/v1/catalog/places?q=praia&idioma=en&page=2&pageSize=5&lat=1.5&lng=-2.5');
     expect(res.body).toEqual({ items: [] });
-    expect(catalogo.buscar).toHaveBeenCalledWith('praia', 'en', '2', '5', '1.5', '-2.5', CONTA_DE_TESTE);
+    expect(catalogo.buscar).toHaveBeenCalledWith('praia', 'en', '2', '5', '1.5', '-2.5', CONTA_DE_TESTE, undefined);
   });
 
   it('devolve a capa com o tipo da imagem, ETag forte e Cache-Control', async () => {
