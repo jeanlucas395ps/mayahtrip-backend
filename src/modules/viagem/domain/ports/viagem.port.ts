@@ -143,6 +143,8 @@ export interface ViagemLida {
   destinations: DestinoLido[];
   participants: ParticipanteLido[];
   view: VisaoDaViagem;
+  /** Papel de quem pediu a lista (`trip_participants.role`). Null se a viagem não tem linha da conta. */
+  callerRole: Papel | null;
 }
 
 export interface Carteira {
