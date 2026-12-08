@@ -120,6 +120,14 @@ export class ParadaDto {
   attachmentDocId?: string;
 
   @IsOptional()
+  @IsUUID('4')
+  lodgingId?: string;
+
+  @ValidateIf((parada: ParadaDto) => !!parada.lodgingId)
+  @IsIn(['breakfast', 'break', 'check_in', 'check_out', 'overnight', 'other'])
+  lodgingMoment?: 'breakfast' | 'break' | 'check_in' | 'check_out' | 'overnight' | 'other';
+
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)

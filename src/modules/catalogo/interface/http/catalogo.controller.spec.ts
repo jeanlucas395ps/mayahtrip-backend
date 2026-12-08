@@ -23,13 +23,13 @@ describe('CatalogoController (HTTP)', () => {
     catalogo.buscar.mockResolvedValue({ items: [] });
     const res = await http().get('/v1/catalog/places?q=praia&idioma=en&page=2&pageSize=5&lat=1.5&lng=-2.5');
     expect(res.body).toEqual({ items: [] });
-    expect(catalogo.buscar).toHaveBeenCalledWith('praia', 'en', '2', '5', '1.5', '-2.5', CONTA_DE_TESTE, undefined, undefined, undefined);
+    expect(catalogo.buscar).toHaveBeenCalledWith('praia', 'en', '2', '5', '1.5', '-2.5', CONTA_DE_TESTE, undefined, undefined, undefined, undefined);
   });
 
   it('KAN-243: repete city ou cities e aceita a viagem quando o dia não tem cidade', async () => {
     catalogo.buscar.mockResolvedValue({ items: [] });
     await http().get('/v1/catalog/places?city=Viena&city=Bratislava');
-    expect(catalogo.buscar).toHaveBeenCalledWith(undefined, undefined, undefined, undefined, undefined, undefined, CONTA_DE_TESTE, ['Viena', 'Bratislava'], undefined, undefined);
+    expect(catalogo.buscar).toHaveBeenCalledWith(undefined, undefined, undefined, undefined, undefined, undefined, CONTA_DE_TESTE, ['Viena', 'Bratislava'], undefined, undefined, undefined);
     await http().get('/v1/catalog/places?cities=Praga&tripId=11111111-1111-4111-8111-111111111111');
     expect(catalogo.buscar).toHaveBeenLastCalledWith(
       undefined,
@@ -42,7 +42,14 @@ describe('CatalogoController (HTTP)', () => {
       undefined,
       ['Praga'],
       '11111111-1111-4111-8111-111111111111',
+      undefined,
     );
+  });
+
+  it('KAN-254: pede hospedagem ao catálogo com category=lodging', async () => {
+    catalogo.buscar.mockResolvedValue({ items: [] });
+    await http().get('/v1/catalog/places?q=Neubau&category=lodging');
+    expect(catalogo.buscar).toHaveBeenCalledWith('Neubau', undefined, undefined, undefined, undefined, undefined, CONTA_DE_TESTE, undefined, undefined, undefined, 'lodging');
   });
 
   it('devolve a capa com o tipo da imagem, ETag forte e Cache-Control', async () => {

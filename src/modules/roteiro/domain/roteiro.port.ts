@@ -1,4 +1,5 @@
 import type { CidadeDoDia } from './cidades-do-dia';
+import type { HospedagemNoItem } from './estadia';
 
 export const ROTEIRO = Symbol('ROTEIRO');
 
@@ -36,6 +37,8 @@ export interface ParadaLida {
   seat?: string | null;
   attachment?: { id: string; name: string } | null;
   arrivesNextDay?: boolean;
+  /** KAN-254: preenchido quando a parada aponta para uma estadia da viagem. */
+  lodging?: HospedagemNoItem;
 }
 
 export interface DeslocamentoLido {
@@ -103,6 +106,9 @@ export interface ParadaNova {
   arrivalAt?: string;
   seat?: string;
   attachmentDocId?: string;
+  /** Momento manual numa hospedagem já cadastrada (KAN-254). */
+  lodgingId?: string;
+  lodgingMoment?: string;
 }
 
 export interface DeslocamentoNovo {
@@ -125,7 +131,8 @@ export type FalhaTransporte =
   | { falha: 'transporteDatas' }
   | { falha: 'transporteChegada' }
   | { falha: 'transporteDia' }
-  | { falha: 'anexo' };
+  | { falha: 'anexo' }
+  | { falha: 'hospedagem' };
 
 export type ResultadoParada = RoteiroLido | FalhaRoteiro | FalhaTransporte;
 

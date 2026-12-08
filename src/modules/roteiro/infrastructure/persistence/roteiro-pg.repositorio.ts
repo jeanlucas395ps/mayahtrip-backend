@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { visaoDe } from '../../../viagem/domain/visao';
 import { Papel } from '../../../viagem/domain/ports/viagem.port';
+import { hospedagemNoItem } from '../../domain/estadia';
 import { apresentarTransporte, ehTransporte, validarTransporte } from '../../domain/transporte';
 import {
   CandidatoParada,
@@ -156,12 +157,19 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     }
     const transporte = await this.prepararTransporte(viagemId, diaId, parada);
     if (transporte && 'falha' in transporte) return transporte;
+    if (parada.lodgingId) {
+      const hospedagens = await this.dados.query<{ id: string }[]>(
+        `SELECT id FROM itinerary.trip_lodgings WHERE id = $1 AND trip_id = $2`,
+        [parada.lodgingId, viagemId],
+      );
+      if (hospedagens.length === 0) return { falha: 'hospedagem' };
+    }
     await this.dados.query(
       `INSERT INTO itinerary.itinerary_stops (
          itinerary_day_id, place_id, title, sort_order, start_time, end_time, duration_minutes,
          kind, carrier, service_number, origin_label, destination_label, description,
-         departure_at, arrival_at, seat, attachment_doc_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+         departure_at, arrival_at, seat, attachment_doc_id, lodging_id, lodging_moment, lodging_auto)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
       [
         diaId,
         parada.placeId ?? null,
@@ -180,6 +188,9 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
         transporte?.arrivalAt ?? null,
         parada.seat ?? null,
         parada.attachmentDocId ?? null,
+        parada.lodgingId ?? null,
+        parada.lodgingMoment ?? null,
+        false,
       ],
     );
     return this.montar(viagemId);
@@ -662,6 +673,35 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
       });
       cidadesPorDia.set(cidade.day_id, lista);
     }
+    const hospedagens = await tx.query<HospedagemLinha[]>(
+      `SELECT s.id AS stop_id, d.date::text AS day_date, l.id AS lodging_id, l.name, l.address, l.photo_url,
+              l.check_in_at, l.check_out_at, COALESCE(c.timezone, 'UTC') AS fuso
+       FROM itinerary.itinerary_stops s
+       JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
+       JOIN itinerary.trip_lodgings l ON l.id = s.lodging_id
+       LEFT JOIN travel.trip_destinations td ON td.trip_id = l.trip_id
+       LEFT JOIN geography.cities c ON c.id = td.city_id
+       WHERE d.itinerary_id = $1 AND s.lodging_id IS NOT NULL
+       ORDER BY s.id, td.sort_order NULLS LAST`,
+      [roteiros[0].id],
+    );
+    const hospedagemPorParada = new Map<string, DiaLido['stops'][number]['lodging']>();
+    for (const linha of hospedagens) {
+      if (!linha.lodging_id || hospedagemPorParada.has(linha.stop_id)) continue;
+      hospedagemPorParada.set(
+        linha.stop_id,
+        hospedagemNoItem({
+          id: linha.lodging_id,
+          name: linha.name,
+          address: linha.address,
+          photoUrl: linha.photo_url,
+          checkInAt: new Date(linha.check_in_at),
+          checkOutAt: new Date(linha.check_out_at),
+          dayDate: linha.day_date,
+          timeZone: linha.fuso || 'UTC',
+        }),
+      );
+    }
     const days: DiaLido[] = dias.map((dia) => ({
       id: dia.id,
       dayNumber: dia.day_number,
@@ -671,7 +711,14 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
       generationError: dia.generation_error ?? null,
       cityName: dia.city_name,
       cities: cidadesPorDia.get(dia.id) ?? [],
-      stops: paradas.filter((parada) => parada.itinerary_day_id === dia.id).map(paradaDe),
+      stops: paradas
+        .filter((parada) => parada.itinerary_day_id === dia.id)
+        .map((parada) => {
+          const lida = paradaDe(parada);
+          const lodging = hospedagemPorParada.get(parada.id);
+          if (lodging) lida.lodging = lodging;
+          return lida;
+        }),
       transfers: deslocamentos.filter((item) => item.itinerary_day_id === dia.id).map(deslocamentoDe),
     }));
     // KAN-170 (retrabalho 10401): expõe o job activo para o app mostrar «Gerando…».
@@ -1108,6 +1155,18 @@ function codigoDe(erro: unknown): string | undefined {
   if (typeof direto === 'string') return direto;
   const driver = 'driverError' in erro ? (erro as { driverError?: { code?: unknown } }).driverError : undefined;
   return typeof driver?.code === 'string' ? driver.code : undefined;
+}
+
+interface HospedagemLinha {
+  stop_id: string;
+  day_date: string | null;
+  lodging_id?: string | null;
+  name: string;
+  address: string | null;
+  photo_url: string | null;
+  check_in_at: Date | string;
+  check_out_at: Date | string;
+  fuso?: string | null;
 }
 
 interface DeslocamentoLinha {

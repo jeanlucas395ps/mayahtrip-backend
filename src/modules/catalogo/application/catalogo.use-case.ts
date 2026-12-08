@@ -84,6 +84,7 @@ export class CatalogoUseCase {
     city?: string | string[] | null,
     cities?: string[],
     tripId?: string,
+    category?: string,
   ): Promise<PaginaDeLugares> {
     const pedidas = normalizarCidadesPedido(city, cities);
     let efetivas = pedidas;
@@ -91,7 +92,7 @@ export class CatalogoUseCase {
       efetivas = cidadesDaBusca([], await this.nomesDasCidadesDaViagem(tripId, userId));
     }
     if (efetivas.length > 1) {
-      return this.buscarVarias(texto, idioma, page, pageSize, lat, lng, efetivas);
+      return this.buscarVarias(texto, idioma, page, pageSize, lat, lng, efetivas, category);
     }
     const cidadeTxt = (efetivas[0] ?? '').trim().slice(0, 80);
     const temCoord = coordenadaValida(lat, lng);
@@ -123,7 +124,7 @@ export class CatalogoUseCase {
       src: 'google',
       q: busca,
       // v3: city_id/cityName opcionais na lista (preenche quando houver).
-      filtro: busca.length === 0 ? 'nearby-inicial-v3' : 'text-v3',
+      filtro: category === 'lodging' ? 'text-lodging-v1' : busca.length === 0 ? 'nearby-inicial-v3' : 'text-v3',
       idioma: idiomaOk,
       page: pagina,
       pageSize: tamanho,
@@ -149,6 +150,7 @@ export class CatalogoUseCase {
             idioma: idiomaOk,
             page: pagina,
             pageSize: tamanho,
+            includedType: category === 'lodging' ? 'lodging' : undefined,
           });
 
     if (googlePage.items.length === 0) {
@@ -193,10 +195,11 @@ export class CatalogoUseCase {
     lat: string | number | undefined,
     lng: string | number | undefined,
     cidades: string[],
+    category?: string,
   ): Promise<PaginaDeLugares> {
     const paginas: PaginaDeLugares[] = [];
     for (const nome of cidades) {
-      paginas.push(await this.buscar(texto, idioma, page, pageSize, lat, lng, null, nome));
+      paginas.push(await this.buscar(texto, idioma, page, pageSize, lat, lng, null, nome, undefined, undefined, category));
     }
     const porId = new Map<string, LugarBuscado>();
     for (const pagina of paginas) {
