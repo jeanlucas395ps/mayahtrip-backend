@@ -590,6 +590,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
               s.kind, s.carrier, s.service_number, s.origin_label, s.destination_label, s.description,
               s.estimated_cost, s.ticket_url, s.planning_status, s.notes, s.is_alternative,
               s.departure_at, s.arrival_at, s.seat, s.attachment_doc_id, doc.name AS attachment_name,
+              s.lodging_moment,
               COALESCE((
                 SELECT c.timezone
                 FROM itinerary.itinerary_day_cities dc
@@ -917,6 +918,7 @@ function paradaDe(linha: ParadaLinha): ParadaLida {
     planningStatus: linha.planning_status ?? null,
     notes: linha.notes ?? null,
     isAlternative: linha.is_alternative === true,
+    lodgingMoment: linha.lodging_moment ?? null,
   };
   if (!linha.departure_at && !linha.arrival_at) return base;
   const fuso = linha.fuso || 'UTC';
@@ -994,6 +996,7 @@ interface ParadaLinha {
   attachment_doc_id?: string | null;
   attachment_name?: string | null;
   fuso?: string | null;
+  lodging_moment?: string | null;
 }
 
 function codigoDe(erro: unknown): string | undefined {
