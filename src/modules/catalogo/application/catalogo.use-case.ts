@@ -82,11 +82,18 @@ export class CatalogoUseCase {
     userId?: string | null,
     city?: string,
   ): Promise<PaginaDeLugares> {
-    const busca = consultaComCidade(
-      textoCanonico(texto?.trim().slice(0, 80) ?? '').slice(0, 80),
-      city?.trim().slice(0, 80) ?? '',
-    );
-    const coordenadas = coordenadasDe(lat, lng);
+    const cidadeTxt = city?.trim().slice(0, 80) ?? '';
+    const temCoord = coordenadaValida(lat, lng);
+    // KAN-214: sem lat/lng, o fallback era São Paulo e «Porto» virava Porto Geral.
+    const ancora = !temCoord && cidadeTxt ? await this.ancoraDaCidade(cidadeTxt) : null;
+    const coordenadas = ancora
+      ? { lat: ancora.lat, lng: ancora.lng }
+      : coordenadasDe(lat, lng);
+    const textoPedido = textoCanonico(texto?.trim().slice(0, 80) ?? '').slice(0, 80);
+    const textoEfetivo =
+      ancora && textoPedido.toLowerCase() === ancora.nome.toLowerCase() ? '' : textoPedido;
+    const cidadeConsulta = ancora ? `${ancora.nome}, ${ancora.pais}` : cidadeTxt;
+    const busca = consultaComCidade(textoEfetivo, cidadeConsulta);
     const idiomaOk = idiomaDe(idioma);
     const pagina = paginaDe(page);
     const tamanho = tamanhoDe(pageSize);
@@ -148,10 +155,11 @@ export class CatalogoUseCase {
     for (const hit of googlePage.items) {
       items.push(await this.deGoogleHit(hit, idiomaOk, coordenadas));
     }
+    const daCidade = ancora ? itensDaCidade(items, ancora.nome) : items;
 
     const paginaOut = apresentarPagina({
-      items,
-      total: items.length,
+      items: daCidade,
+      total: daCidade.length,
       page: pagina,
       pageSize: tamanho,
     });
@@ -491,6 +499,31 @@ export class CatalogoUseCase {
     };
   }
 
+  /** Cidade do dia → centro geográfico, para não herdar o viés de São Paulo. */
+  private async ancoraDaCidade(nome: string): Promise<{ nome: string; pais: string; lat: number; lng: number } | null> {
+    try {
+      const linhas = await this.dados.query<
+        { nome: string; pais: string; latitude: string | number | null; longitude: string | number | null }[]
+      >(
+        `SELECT c.name AS nome, p.name AS pais, c.latitude, c.longitude
+         FROM geography.cities c
+         JOIN geography.countries p ON p.id = c.country_id
+         WHERE lower(c.name) = lower($1)
+         ORDER BY c.is_relevant DESC, c.relevant_sort ASC, c.is_popular DESC
+         LIMIT 1`,
+        [nome],
+      );
+      const linha = linhas[0];
+      const lat = Number(linha?.latitude);
+      const lng = Number(linha?.longitude);
+      if (!linha || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+      return { nome: linha.nome, pais: linha.pais, lat, lng };
+    } catch (erro) {
+      this.log.warn(`ancoraDaCidade falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
+      return null;
+    }
+  }
+
   /** Preenche cidade quando a geografia tem match; nearby/lista não exigem. */
   private async resolverCidade(
     lat: number,
@@ -826,6 +859,21 @@ function tamanhoDe(valor: string | number | undefined): number {
   const n = Number(valor ?? PAGE_SIZE);
   if (!Number.isFinite(n) || n < 1) return PAGE_SIZE;
   return Math.min(Math.floor(n), PAGE_SIZE_MAX);
+}
+
+function coordenadaValida(lat: string | number | undefined, lng: string | number | undefined): boolean {
+  const la = Number(lat);
+  const lo = Number(lng);
+  return Number.isFinite(la) && Number.isFinite(lo) && Math.abs(la) <= 90 && Math.abs(lo) <= 180;
+}
+
+/** Mantém a cidade pedida. Cidade vazia no item continua (a API às vezes não nomeia). */
+function itensDaCidade(items: LugarBuscado[], nome: string): LugarBuscado[] {
+  const pedido = nome.trim().toLowerCase();
+  return items.filter((item) => {
+    const cidade = (item.cityName ?? '').trim().toLowerCase();
+    return !cidade || cidade === pedido;
+  });
 }
 
 function coordenadasDe(
