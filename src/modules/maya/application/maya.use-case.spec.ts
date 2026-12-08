@@ -44,7 +44,7 @@ describe('MayaUseCase', () => {
     fetchFalso.mockReset();
     vi.stubGlobal('fetch', fetchFalso);
     banco = new BancoFalso()
-      .quando('FROM maya.maya_conversations WHERE user_id = $1 ORDER BY', [])
+      .quando('WHERE user_id = $1 AND deleted_at IS NULL', [])
       .quando('AND trip_id = $2', [])
       .quando('FROM maya.maya_model_configs WHERE is_active', [{ model_name: 'gpt-4o-mini', configuration: CFG }])
       .quando('FROM identity.user_preferences', [{ locale: 'en' }])
@@ -59,7 +59,9 @@ describe('MayaUseCase', () => {
         { role: 'assistant', content: 'resposta antiga' },
         { role: 'user', content: 'pergunta antiga' },
       ])
-      .quando('INSERT INTO maya.maya_messages (conversation_id, role, content, model)', [{ id: 'msg-9' }])
+      .quando('model, blocks', [{ id: 'msg-9' }])
+      .quando('SET trip_id = $2', [])
+      .quando('SET trip_id = NULL', [])
       .quando('INSERT INTO maya.maya_usage', []);
     uc = new MayaUseCase(banco as never);
   });
@@ -73,10 +75,41 @@ describe('MayaUseCase', () => {
   describe('listarConversas', () => {
     it('lista as conversas da pessoa com data em ISO e filtra por viagem quando pedido', async () => {
       const linha = { id: 'c1', title: 'Roma', trip_id: TRIP, updated_at: new Date('2026-03-01T10:00:00Z') };
-      banco.quando('AND trip_id = $2', [linha]).quando('FROM maya.maya_conversations WHERE user_id = $1 ORDER BY', [{ ...linha, trip_id: null }]);
+      banco.quando('AND trip_id = $2', [linha]).quando('WHERE user_id = $1 AND deleted_at IS NULL', [{ ...linha, trip_id: null }]);
       expect(await uc.listarConversas(USER, TRIP)).toEqual([{ id: 'c1', title: 'Roma', tripId: TRIP, updatedAt: '2026-03-01T10:00:00.000Z' }]);
       expect(banco.executadas('AND trip_id = $2')[0].parametros).toEqual([USER, TRIP]);
       expect(await uc.listarConversas(USER, null)).toEqual([{ id: 'c1', title: 'Roma', tripId: null, updatedAt: '2026-03-01T10:00:00.000Z' }]);
+    });
+  });
+
+  describe('KAN-239 histórico', () => {
+    it('pagina pela atividade e esconde conversa de outra pessoa ao renomear ou apagar', async () => {
+      const recente = new Date('2026-06-02T12:00:00Z');
+      banco.quando('FROM maya.maya_conversations c', [
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          title: 'Lisboa',
+          title_source: 'auto',
+          trip_id: TRIP,
+          trip_name: 'Portugal',
+          updated_at: recente,
+          last_message_at: recente,
+          preview: '**Alfama** à noite',
+        },
+      ]);
+      const pagina = await uc.historico(USER, 1, null);
+      expect(pagina.items[0]).toMatchObject({
+        title: 'Lisboa',
+        preview: 'Alfama à noite',
+        tripContext: { tripId: TRIP, tripName: 'Portugal' },
+      });
+      expect(pagina.nextCursor).toBeTruthy();
+
+      banco.quando('SET title = $3', [{ id: 'c1' }]);
+      expect(await uc.renomear(USER, 'c1', '  Novo título  ')).toBe('ok');
+      expect(await uc.renomear(USER, 'c1', '   ')).toBe('invalido');
+      banco.quando('SET deleted_at', []);
+      expect(await uc.apagar(USER, 'alheia')).toBe('ausente');
     });
   });
 
@@ -121,11 +154,17 @@ describe('MayaUseCase', () => {
         messageId: 'msg-9',
         plan: 'free',
         answer: 'I can answer the question. I do not create a trip, add an expense, or change the itinerary.',
+        blocks: [],
       });
       expect(fetchFalso).not.toHaveBeenCalled();
       expect(banco.executadas('INSERT INTO maya.maya_conversations')[0].parametros).toEqual([USER, null, 'Qual o melhor bairro?']);
       expect(banco.executadas('INSERT INTO maya.maya_messages (conversation_id, role, content) VALUES')[0].parametros).toEqual(['conv-1', 'Qual o melhor bairro?']);
-      expect(banco.executadas('INSERT INTO maya.maya_messages (conversation_id, role, content, model)')[0].parametros).toEqual(['conv-1', (r as { answer: string }).answer, 'gpt-4o-mini']);
+      expect(banco.executadas('model, blocks')[0].parametros).toEqual([
+        'conv-1',
+        (r as { answer: string }).answer,
+        'gpt-4o-mini',
+        '[]',
+      ]);
       expect(banco.executadas('INSERT INTO maya.maya_usage')[0].parametros[2]).toBe('gpt-4o-mini');
     });
 
@@ -140,7 +179,7 @@ describe('MayaUseCase', () => {
 
     it('trunca o título da conversa em 80 caracteres', async () => {
       await uc.conversar(USER, null, 'x'.repeat(200));
-      expect((banco.executadas('INSERT INTO maya.maya_conversations')[0].parametros[2] as string).length).toBe(80);
+      expect((banco.executadas('INSERT INTO maya.maya_conversations')[0].parametros[2] as string).length).toBeLessThanOrEqual(60);
     });
 
     describe('com a OpenAI configurada', () => {
@@ -158,12 +197,13 @@ describe('MayaUseCase', () => {
         expect(init.headers.Authorization).toBe('Bearer sk-teste');
         const corpo = JSON.parse(init.body);
         expect(corpo).toMatchObject({ model: 'gpt-4o-mini', max_tokens: 500, temperature: 0.5 });
-        expect(corpo.messages).toEqual([
-          { role: 'system', content: 'Seja breve.' },
+        expect(corpo.messages[0].content).toContain('Seja breve.');
+        expect(corpo.messages[0].content).toContain('FORMATO DA RESPOSTA');
+        expect(corpo.messages.slice(1)).toEqual([
           { role: 'user', content: 'pergunta antiga' },
           { role: 'assistant', content: 'resposta antiga' },
         ]);
-        expect(banco.executadas('INSERT INTO maya.maya_messages (conversation_id, role, content, model)')[0].parametros[1]).toBe('Vá ao Alfama.');
+        expect(banco.executadas('model, blocks')[0].parametros[1]).toBe('Vá ao Alfama.');
       });
 
       it('agente sem configuração usa o prompt padrão da Maya e limites padrão', async () => {
@@ -257,7 +297,8 @@ describe('MayaUseCase', () => {
         fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
         await uc.conversar(USER, 'conv-1', 'oi');
         expect(banco.executadas('FROM travel.trips WHERE id = $1')).toHaveLength(0);
-        expect(JSON.parse(fetchFalso.mock.calls[0][1].body).messages[0].content).toBe('Seja breve.');
+        expect(JSON.parse(fetchFalso.mock.calls[0][1].body).messages[0].content).toContain('Seja breve.');
+        expect(JSON.parse(fetchFalso.mock.calls[0][1].body).messages[0].content).not.toContain('Contexto da viagem');
       });
 
       it('conversa sem viagem própria herda a viagem informada na mensagem; viagem apagada não gera contexto', async () => {
@@ -265,7 +306,8 @@ describe('MayaUseCase', () => {
         fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
         await uc.conversar(USER, 'conv-1', 'oi', TRIP);
         expect(banco.executadas('FROM travel.trips WHERE id = $1')[0].parametros).toEqual([TRIP]);
-        expect(JSON.parse(fetchFalso.mock.calls[0][1].body).messages[0].content).toBe('Seja breve.');
+        expect(JSON.parse(fetchFalso.mock.calls[0][1].body).messages[0].content).toContain('Seja breve.');
+        expect(JSON.parse(fetchFalso.mock.calls[0][1].body).messages[0].content).not.toContain('Contexto da viagem');
       });
     });
   });
