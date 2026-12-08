@@ -691,6 +691,7 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
       destinations: porViagem.get(linha.id) ?? [],
       participants: pessoas.get(linha.id) ?? [],
       view: visaoDe(linha.caller_role ?? 'owner'),
+      callerRole: linha.caller_role,
     }));
   }
 }
