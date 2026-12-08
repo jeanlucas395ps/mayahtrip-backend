@@ -35,6 +35,7 @@ export class CatalogoController {
     @Query('city') city?: string | string[],
     @Query('cities') cities?: string | string[],
     @Query('tripId') tripId?: string,
+    @Query('category') category?: string,
   ) {
     return this.catalogo.buscar(
       q,
@@ -47,6 +48,7 @@ export class CatalogoController {
       city,
       cities === undefined ? undefined : Array.isArray(cities) ? cities : [cities],
       tripId,
+      category,
     );
   }
 

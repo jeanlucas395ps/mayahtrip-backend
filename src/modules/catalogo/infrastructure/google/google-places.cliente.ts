@@ -84,6 +84,7 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
     idioma: string;
     page: number;
     pageSize: number;
+    includedType?: string;
   }): Promise<{ items: ResultadoGooglePlace[]; total: number; temMais: boolean }> {
     if (!this.cfg.apiKey || opcoes.query.trim().length < 1) {
       return { items: [], total: 0, temMais: false };
@@ -94,6 +95,7 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
       lat: opcoes.lat,
       lng: opcoes.lng,
       idioma: opcoes.idioma,
+      includedType: opcoes.includedType,
     });
     return fatiar(lote, opcoes.page, opcoes.pageSize);
   }
@@ -218,6 +220,7 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
     lat: number;
     lng: number;
     idioma: string;
+    includedType?: string;
   }): Promise<ResultadoGooglePlace[]> {
     const hash = createHash('sha1')
       .update(
@@ -228,7 +231,7 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
           lng: arred(opcoes.lng),
           lang: opcoes.idioma,
           // Nearby inicial: filtro de tipos (restaurante / atração / histórico).
-          tipos: opcoes.modo === 'nearby' ? TIPOS_NEARBY_INICIAL.join(',') : '',
+          tipos: opcoes.modo === 'nearby' ? TIPOS_NEARBY_INICIAL.join(',') : (opcoes.includedType ?? ''),
         }),
       )
       .digest('hex')
@@ -245,7 +248,8 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
       for (const raw of pagina.places) {
         const item = mapearResultado(raw);
         if (!item) continue;
-        const aceito = opcoes.modo === 'nearby' ? ehPoiNearbyInicial(item.types) : ehPoiUtil(item.types);
+        const aceito =
+          opcoes.modo === 'nearby' ? ehPoiNearbyInicial(item.types) : opcoes.includedType === 'lodging' ? ehHospedagem(item.types) : ehPoiUtil(item.types);
         if (!aceito) continue;
         if (acumulado.some((a) => a.placeId === item.placeId)) continue;
         acumulado.push(item);
@@ -326,6 +330,7 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
     lng: number;
     idioma: string;
     pageToken?: string;
+    includedType?: string;
   }): Promise<PaginaNova | null> {
     const languageCode = opcoes.idioma || this.cfg.language;
     const path = opcoes.modo === 'nearby' ? 'places:searchNearby' : 'places:searchText';
@@ -349,6 +354,7 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
       };
     } else {
       corpo.textQuery = opcoes.query ?? '';
+      if (opcoes.includedType) corpo.includedType = opcoes.includedType;
       corpo.locationBias = {
         circle: {
           center: { latitude: opcoes.lat, longitude: opcoes.lng },
@@ -566,6 +572,11 @@ const TIPOS_NEARBY_INICIAL_SET = new Set<string>(TIPOS_NEARBY_INICIAL);
 
 function ehPoiNearbyInicial(types: string[]): boolean {
   return types.some((t) => TIPOS_NEARBY_INICIAL_SET.has(t.toLowerCase()));
+}
+
+function ehHospedagem(types: string[]): boolean {
+  const tipos = new Set(['lodging', 'hotel', 'guest_house', 'hostel', 'campground', 'motel', 'resort_hotel', 'bed_and_breakfast', 'cottage']);
+  return types.length === 0 || types.some((tipo) => tipos.has(tipo));
 }
 
 function ehPoiUtil(types: string[]): boolean {

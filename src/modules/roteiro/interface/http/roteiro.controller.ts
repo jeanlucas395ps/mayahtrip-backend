@@ -267,6 +267,7 @@ function httpDeCidades(falha: FalhaCidadesLista): HttpException {
 }
 
 function httpDeTransporte(falha: FalhaTransporte): HttpException {
+  if (falha.falha === 'hospedagem') return new HttpException({ message: 'Hospedagem não encontrada.' }, HttpStatus.NOT_FOUND);
   const motivo: MotivoTransporte =
     falha.falha === 'transporteChegada' ? 'chegada' : falha.falha === 'transporteDia' ? 'dia' : falha.falha === 'anexo' ? 'anexo' : 'datas';
   return new HttpException({ message: mensagemTransporte(currentLocale(), motivo) }, HttpStatus.UNPROCESSABLE_ENTITY);
