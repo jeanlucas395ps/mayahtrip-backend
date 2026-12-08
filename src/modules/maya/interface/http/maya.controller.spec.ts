@@ -9,7 +9,17 @@ import { MayaController } from './maya.controller';
 const TRIP = '5f0d6f2c-1b0e-4a52-9d4f-1d6a8c6e2b11';
 
 describe('MayaController (HTTP)', () => {
-  const maya = { listarConversas: vi.fn(), conversar: vi.fn(), ler: vi.fn(), opinar: vi.fn(), conversaDaViagem: vi.fn(), limparDaViagem: vi.fn() };
+  const maya = {
+    listarConversas: vi.fn(),
+    historico: vi.fn(),
+    conversar: vi.fn(),
+    ler: vi.fn(),
+    opinar: vi.fn(),
+    renomear: vi.fn(),
+    apagar: vi.fn(),
+    conversaDaViagem: vi.fn(),
+    limparDaViagem: vi.fn(),
+  };
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
 
@@ -20,9 +30,10 @@ describe('MayaController (HTTP)', () => {
   afterEach(() => app.close());
 
   it('lista as conversas da conta logada, filtrando pela viagem (aparada) quando enviada', async () => {
+    maya.historico.mockResolvedValue({ items: [{ id: 'c1' }], nextCursor: null });
+    expect((await http().get('/v1/maya/conversations')).body).toEqual({ items: [{ id: 'c1' }], nextCursor: null });
+    expect(maya.historico).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 20, null);
     maya.listarConversas.mockResolvedValue([{ id: 'c1' }]);
-    expect((await http().get('/v1/maya/conversations')).body).toEqual([{ id: 'c1' }]);
-    expect(maya.listarConversas).toHaveBeenLastCalledWith(CONTA_DE_TESTE, null);
     await http().get('/v1/maya/conversations?tripId=%20t1%20');
     expect(maya.listarConversas).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 't1');
   });
@@ -32,14 +43,14 @@ describe('MayaController (HTTP)', () => {
     const res = await http().post('/v1/maya/conversations').send({ content: '  Onde jantar?  ', tripId: TRIP });
     expect(res.status).toBe(201);
     expect(res.body).toEqual({ conversationId: 'c1', answer: 'oi' });
-    expect(maya.conversar).toHaveBeenCalledWith(CONTA_DE_TESTE, null, 'Onde jantar?', TRIP);
+    expect(maya.conversar).toHaveBeenCalledWith(CONTA_DE_TESTE, null, 'Onde jantar?', TRIP, undefined);
   });
 
   it('continua uma conversa existente', async () => {
     maya.conversar.mockResolvedValue({ conversationId: 'c1' });
     const res = await http().post('/v1/maya/conversations/c1/messages').send({ content: 'e amanhã?' });
     expect(res.status).toBe(201);
-    expect(maya.conversar).toHaveBeenCalledWith(CONTA_DE_TESTE, 'c1', 'e amanhã?', null);
+    expect(maya.conversar).toHaveBeenCalledWith(CONTA_DE_TESTE, 'c1', 'e amanhã?', null, undefined);
   });
 
   it.each([
@@ -68,7 +79,7 @@ describe('MayaController (HTTP)', () => {
       maya.conversar.mockResolvedValue({ conversationId: 'c1', answer: 'oi' });
       const res = await http().post(`/v1/maya/trips/${TRIP}/messages`).send({ content: '  e o dia 2?  ' });
       expect(res.status).toBe(201);
-      expect(maya.conversar).toHaveBeenCalledWith(CONTA_DE_TESTE, null, 'e o dia 2?', TRIP);
+      expect(maya.conversar).toHaveBeenCalledWith(CONTA_DE_TESTE, null, 'e o dia 2?', TRIP, { reutilizar: true });
     });
 
     it('AC-O3: GET trips/:tripId/conversation devolve as boas-vindas do use case', async () => {

@@ -13,6 +13,7 @@ import {
 } from '../domain/contexto-maya';
 import { normalizarRitmo } from '../../roteiro/domain/distribuicao-roteiro';
 import { TIMEOUT_MAYA_DRAWER_S } from '../../admin/infrastructure/persistence/seeds/agente-maya-drawer';
+import { BlocoMaya, formatarRespostaMaya, textoPlano, tituloAutomatico } from './maya-format';
 
 export interface Agente {
   id: string;
@@ -72,6 +73,16 @@ NÃO crie viagem, NÃO lance gasto, NÃO altere roteiro, mala nem documentos.
 Responda no idioma de quem pergunta. Tom amigável e prático.
 Se faltar contexto da viagem, peça um esclarecimento curto.`;
 
+const PROMPT_FORMATO = `FORMATO DA RESPOSTA
+- Responda no idioma do usuário.
+- Primeiro parágrafo: resposta direta em 1–2 frases. Depois: detalhes em lista ou com subtítulos curtos.
+- Use apenas este markdown: **negrito**, *itálico*, listas com "-" ou "1.", subtítulos "##"/"###" (no máximo 2 por resposta), links [texto](https://...), citação ">" quando útil, tabela simples quando comparar itens. Não use HTML, imagens, nem títulos "#".
+- Não deixe marcadores sem par. Feche todo negrito e todo link.
+- Use no máximo 3 emojis na resposta.
+- Quando citar lugares do contexto, acrescente ao final um único bloco \`\`\`maya-blocks\`\`\` com JSON {"v":1,"blocks":[...]} usando só ids fornecidos. Não invente ids.
+- Inclua em "suggestions" 2 ou 3 perguntas curtas de continuação, no idioma do usuário.
+- Não altere o roteiro do usuário; apenas sugira.`;
+
 /** Limite diário Free (mensagens do usuário). PRO = ilimitado prático (1000/dia). Override via env. */
 const COTA_FREE_DIA = Number(process.env.MAYA_FREE_DAILY_LIMIT || 20);
 const COTA_PRO_DIA = Number(process.env.MAYA_PRO_DAILY_LIMIT || 1000);
@@ -85,6 +96,93 @@ export class MayaUseCase {
     @Inject(OpenAiCliente) private readonly openai: OpenAiCliente,
   ) {}
 
+  /** KAN-239: histórico geral, paginado, sem conversas apagadas. */
+  async historico(
+    userId: string,
+    limit = 20,
+    cursor: string | null = null,
+  ): Promise<{
+    items: {
+      id: string;
+      title: string | null;
+      titleSource: string;
+      preview: string;
+      lastMessageAt: string;
+      updatedAt: string;
+      tripId: string | null;
+      tripContext: { tripId: string; tripName: string } | null;
+    }[];
+    nextCursor: string | null;
+  }> {
+    const limite = Math.min(Math.max(Number(limit) || 20, 1), 50);
+    const marca = decodificarCursor(cursor);
+    const linhas = await this.dados.query<
+      {
+        id: string;
+        title: string | null;
+        title_source: string | null;
+        trip_id: string | null;
+        trip_name: string | null;
+        updated_at: Date;
+        last_message_at: Date;
+        preview: string | null;
+      }[]
+    >(
+      `SELECT c.id, c.title, c.title_source, c.trip_id, c.updated_at,
+              COALESCE(c.last_message_at, c.updated_at) AS last_message_at,
+              t.title AS trip_name,
+              (SELECT m.content FROM maya.maya_messages m
+                WHERE m.conversation_id = c.id
+                ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS preview
+       FROM maya.maya_conversations c
+       LEFT JOIN travel.trips t ON t.id = c.trip_id AND t.deleted_at IS NULL
+       WHERE c.user_id = $1 AND c.deleted_at IS NULL
+         AND ($3::timestamptz IS NULL OR (COALESCE(c.last_message_at, c.updated_at), c.id) < ($3::timestamptz, $4::uuid))
+       ORDER BY COALESCE(c.last_message_at, c.updated_at) DESC, c.id DESC
+       LIMIT $2`,
+      [userId, limite, marca?.em ?? null, marca?.id ?? null],
+    );
+    const items = linhas.map((linha) => ({
+      id: linha.id,
+      title: linha.title,
+      titleSource: linha.title_source ?? 'auto',
+      preview: textoPlano(linha.preview ?? '').slice(0, 140),
+      lastMessageAt: new Date(linha.last_message_at).toISOString(),
+      updatedAt: new Date(linha.updated_at).toISOString(),
+      tripId: linha.trip_id,
+      tripContext: linha.trip_id && linha.trip_name ? { tripId: linha.trip_id, tripName: linha.trip_name } : null,
+    }));
+    const ultimo = linhas.length === limite ? linhas[linhas.length - 1] : null;
+    return {
+      items,
+      nextCursor: ultimo ? codificarCursor(new Date(ultimo.last_message_at).toISOString(), ultimo.id) : null,
+    };
+  }
+
+  async renomear(userId: string, conversationId: string, title: string): Promise<'ok' | 'ausente' | 'invalido'> {
+    const nome = title.replace(/\s+/g, ' ').trim();
+    if (nome.length < 1 || nome.length > 80) return 'invalido';
+    const linhas = await this.dados.query(
+      `UPDATE maya.maya_conversations
+       SET title = $3, title_source = 'user', updated_at = clock_timestamp()
+       WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL
+       RETURNING id`,
+      [conversationId, userId, nome],
+    );
+    return linhasRetornadas(linhas).length > 0 ? 'ok' : 'ausente';
+  }
+
+  async apagar(userId: string, conversationId: string): Promise<'ok' | 'ausente'> {
+    const linhas = await this.dados.query(
+      `UPDATE maya.maya_conversations
+       SET deleted_at = clock_timestamp()
+       WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL
+       RETURNING id`,
+      [conversationId, userId],
+    );
+    return linhasRetornadas(linhas).length > 0 ? 'ok' : 'ausente';
+  }
+
   async listarConversas(
     userId: string,
     tripId: string | null,
@@ -93,7 +191,7 @@ export class MayaUseCase {
       ? await this.dados.query<{ id: string; title: string | null; trip_id: string | null; updated_at: Date }[]>(
           `SELECT id, title, trip_id, updated_at
            FROM maya.maya_conversations
-           WHERE user_id = $1 AND trip_id = $2
+           WHERE user_id = $1 AND trip_id = $2 AND deleted_at IS NULL
            ORDER BY updated_at DESC
            LIMIT 40`,
           [userId, tripId],
@@ -101,7 +199,7 @@ export class MayaUseCase {
       : await this.dados.query<{ id: string; title: string | null; trip_id: string | null; updated_at: Date }[]>(
           `SELECT id, title, trip_id, updated_at
            FROM maya.maya_conversations
-           WHERE user_id = $1
+           WHERE user_id = $1 AND deleted_at IS NULL
            ORDER BY updated_at DESC
            LIMIT 40`,
           [userId],
@@ -119,8 +217,9 @@ export class MayaUseCase {
     conversationId: string | null,
     content: string,
     tripId: string | null = null,
+    opcoes?: { limparContexto?: boolean; contextScreen?: string | null; reutilizar?: boolean },
   ): Promise<
-    | { conversationId: string; messageId: string; answer: string; plan: 'free' | 'pro' }
+    | { conversationId: string; messageId: string; answer: string; blocks: BlocoMaya[]; plan: 'free' | 'pro' }
     | MayaIndisponivel
     | 'ausente'
     | 'sem-agente'
@@ -137,24 +236,31 @@ export class MayaUseCase {
     if (!conversa) {
       // KAN-197 AC-O5: viagem alheia → 404 sem gravar nada.
       if (tripId && !(await this.participaDaViagem(userId, tripId))) return 'viagem';
-      // KAN-197: 1 conversa por (usuário, viagem), reaproveitada como no PHP.
-      const existente = tripId ? await this.conversaIdDaViagem(userId, tripId) : null;
+      // KAN-197: o endpoint da viagem reaproveita a conversa. O chat geral (KAN-239) cria outra.
+      const existente = opcoes?.reutilizar && tripId ? await this.conversaIdDaViagem(userId, tripId) : null;
       if (existente) {
         conversa = existente;
       } else {
         const criadas = await this.dados.query<{ id: string }[]>(
-          `INSERT INTO maya.maya_conversations (user_id, trip_id, title) VALUES ($1, $2, $3) RETURNING id`,
-          [userId, tripId, content.slice(0, 80)],
+          `INSERT INTO maya.maya_conversations (user_id, trip_id, title, title_source, last_message_at)
+           VALUES ($1, $2, $3, 'auto', clock_timestamp()) RETURNING id`,
+          [userId, tripId, tituloAutomatico(content)],
         );
         conversa = criadas[0].id;
       }
     } else {
       const donas = await this.dados.query<{ trip_id: string | null }[]>(
-        `SELECT trip_id FROM maya.maya_conversations WHERE id = $1 AND user_id = $2`,
+        `SELECT trip_id FROM maya.maya_conversations WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
         [conversa, userId],
       );
       if (donas.length === 0) return 'ausente';
-      tripDaConversa = donas[0].trip_id ?? tripId;
+      tripDaConversa = opcoes?.limparContexto ? null : (donas[0].trip_id ?? tripId);
+      if (opcoes?.limparContexto) {
+        await this.dados.query(`UPDATE maya.maya_conversations SET trip_id = NULL WHERE id = $1`, [conversa]);
+      } else if (tripId && (await this.participaDaViagem(userId, tripId))) {
+        await this.dados.query(`UPDATE maya.maya_conversations SET trip_id = $2 WHERE id = $1`, [conversa, tripId]);
+        tripDaConversa = tripId;
+      }
     }
 
     // Histórico anterior à mensagem atual (no máx. 10): a atual entra uma vez só, no fim.
@@ -171,13 +277,13 @@ export class MayaUseCase {
       [conversa, content],
     );
     await this.dados.query(
-      `UPDATE maya.maya_conversations SET updated_at = clock_timestamp() WHERE id = $1`,
+      `UPDATE maya.maya_conversations SET updated_at = clock_timestamp(), last_message_at = clock_timestamp() WHERE id = $1`,
       [conversa],
     );
 
     const dadosViagem = tripDaConversa ? await this.contextoDaViagem(userId, tripDaConversa) : null;
     const promptAgente = agente.prompts?.trim() || PROMPT_DRAWER;
-    const system = montarSystemPrompt(promptAgente, dadosViagem, historico, locale);
+    const system = [montarSystemPrompt(promptAgente, dadosViagem, historico, locale), PROMPT_FORMATO].join('\n\n');
     const recente = historicoNoTeto(system, historico, content);
     const mensagensOpenAi = [{ role: 'system', content: system }, ...recente, { role: 'user', content }];
     this.registarContexto(conversa, dadosViagem, promptAgente, historico.length, recente.length, locale);
@@ -186,28 +292,56 @@ export class MayaUseCase {
     // KAN-196: sem resposta falsa. A mensagem do usuário fica gravada para reenviar;
     // nada de linha assistant nem de maya_usage (a cota não é consumida).
     if (!chamada) return { erro: 'maya_unavailable', message: desculpaMaya(locale), conversationId: conversa };
-    const resposta = chamada.conteudo;
+    const formatada = formatarRespostaMaya(chamada.conteudo, locale);
+    if (formatada.blocoInvalido || formatada.fallback) {
+      this.log.warn(`formato da Maya: fallback=${formatada.fallback} blocoInvalido=${formatada.blocoInvalido} conversa=${conversa}`);
+    }
+    const resposta = formatada.content;
+    const blocks = await this.enriquecerBlocos(formatada.blocks);
 
     const assistente = await this.dados.query<{ id: string }[]>(
-      `INSERT INTO maya.maya_messages (conversation_id, role, content, model) VALUES ($1, 'assistant', $2, $3) RETURNING id`,
-      [conversa, resposta, chamada.modelo || agente.modelName],
+      `INSERT INTO maya.maya_messages (conversation_id, role, content, model, blocks) VALUES ($1, 'assistant', $2, $3, $4::jsonb) RETURNING id`,
+      [conversa, resposta, chamada.modelo || agente.modelName, JSON.stringify(blocks)],
     );
     await this.dados.query(
       `INSERT INTO maya.maya_usage (user_id, conversation_id, model, input_tokens, output_tokens)
        VALUES ($1, $2, $3, $4, $5)`,
       [userId, conversa, chamada.modelo || agente.modelName, chamada.tokensEntrada, chamada.tokensSaida],
     );
-    return { conversationId: conversa, messageId: assistente[0].id, answer: resposta, plan: plano };
+    return { conversationId: conversa, messageId: assistente[0].id, answer: resposta, blocks, plan: plano };
   }
 
   async ler(userId: string, conversationId: string): Promise<{ id: string; plan: 'free' | 'pro'; messages: { id: string; role: string; content: string }[] } | 'ausente'> {
-    const donas = await this.dados.query(`SELECT 1 FROM maya.maya_conversations WHERE id = $1 AND user_id = $2`, [conversationId, userId]);
+    const donas = await this.dados.query(
+      `SELECT 1 FROM maya.maya_conversations WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
+      [conversationId, userId],
+    );
     if (donas.length === 0) return 'ausente';
-    const mensagens = await this.dados.query<{ id: string; role: string; content: string }[]>(
-      `SELECT id, role, content FROM maya.maya_messages WHERE conversation_id = $1 ORDER BY created_at, id`,
+    const mensagens = await this.dados.query<{ id: string; role: string; content: string; blocks: BlocoMaya[] | null }[]>(
+      `SELECT id, role, content, blocks FROM maya.maya_messages WHERE conversation_id = $1 ORDER BY created_at, id`,
       [conversationId],
     );
-    return { id: conversationId, plan: await this.planoDe(userId), messages: mensagens };
+    return {
+      id: conversationId,
+      plan: await this.planoDe(userId),
+      messages: mensagens.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        ...(m.blocks ? { blocks: m.blocks } : {}),
+      })),
+    };
+  }
+
+  private async enriquecerBlocos(blocks: BlocoMaya[]): Promise<BlocoMaya[]> {
+    const ids = blocks.filter((b) => b.type === 'place' && b.placeId).map((b) => b.placeId as string);
+    if (ids.length === 0) return blocks;
+    const lugares = await this.dados.query<{ id: string; name: string }[]>(
+      `SELECT id::text AS id, name FROM catalog.places WHERE id = ANY($1::uuid[])`,
+      [ids],
+    );
+    const nomes = new Map(lugares.map((l) => [l.id, l.name]));
+    return blocks.filter((b) => b.type !== 'place' || (b.placeId != null && nomes.has(b.placeId)));
   }
 
   async opinar(userId: string, messageId: string, rating: number | null, feedbackText: string | null): Promise<{ id: string } | 'ausente'> {
@@ -653,4 +787,20 @@ export function tipoDaViagem(paisUsuario: string | null, paisesDestino: (string 
   if (conhecidos.some((p) => p !== paisUsuario)) return 'internacional';
   if (conhecidos.length > 0 && conhecidos.length === paisesDestino.length) return 'nacional';
   return null;
+}
+
+function codificarCursor(em: string, id: string): string {
+  return Buffer.from(`${em}|${id}`, 'utf8').toString('base64url');
+}
+
+function decodificarCursor(cursor: string | null): { em: string; id: string } | null {
+  if (!cursor) return null;
+  try {
+    const texto = Buffer.from(cursor, 'base64url').toString('utf8');
+    const corte = texto.indexOf('|');
+    if (corte <= 0) return null;
+    return { em: texto.slice(0, corte), id: texto.slice(corte + 1) };
+  } catch {
+    return null;
+  }
 }
