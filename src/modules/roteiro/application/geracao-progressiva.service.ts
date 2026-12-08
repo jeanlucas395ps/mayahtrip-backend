@@ -355,6 +355,13 @@ export class GeracaoProgressivaService {
           dayId,
           stop.destinationId,
         ]);
+        await this.dados.query(
+          `INSERT INTO itinerary.itinerary_day_cities (day_id, trip_destination_id, "position")
+           SELECT $1::uuid, $2::uuid, 0
+           WHERE NOT EXISTS (SELECT 1 FROM itinerary.itinerary_day_cities existentes WHERE existentes.day_id = $1)
+           ON CONFLICT (day_id, trip_destination_id) DO NOTHING`,
+          [dayId, stop.destinationId],
+        );
       }
       await this.dados.query(
         `INSERT INTO itinerary.itinerary_stops

@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { visaoDe } from '../../../viagem/domain/visao';
 import { Papel } from '../../../viagem/domain/ports/viagem.port';
+import { validarCidadesDoDia } from '../../domain/cidades-do-dia';
 import {
   CandidatoParada,
   idDestinoDoDia,
@@ -18,6 +19,7 @@ import {
   ParadaLida,
   ParadaNova,
   PedidoDeGeracao,
+  ResultadoCidades,
   RoteiroLido,
   RoteiroRepositorio,
 } from '../../domain/roteiro.port';
@@ -53,20 +55,28 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
         if (destinos.length === 0) return 'destino';
       }
       const roteiroId = await garantirRoteiro(tx, viagemId, userId);
-      await tx.query(
+      const criados = await tx.query<{ id: string }[]>(
         `INSERT INTO itinerary.itinerary_days (itinerary_id, trip_destination_id, day_number, date, title, sort_order)
-         VALUES ($1, $2, $3, $4, $5, $3)`,
+         VALUES ($1, $2, $3, $4, $5, $3)
+         RETURNING id`,
         [roteiroId, dia.destinationId ?? null, dia.dayNumber, dia.date ?? null, dia.title ?? null],
       );
+      if (dia.destinationId && criados[0]) await gravarCidadesDoDia(tx, criados[0].id, [dia.destinationId]);
       return this.montar(viagemId, tx);
     });
   }
 
-  async definirCidadeDoDia(userId: string, viagemId: string, diaId: string, cityName: string): Promise<RoteiroLido | FalhaRoteiro> {
-    const edicao = await this.podeEditar(viagemId, userId);
-    if (edicao !== 'ok') return edicao;
+  async definirCidadeDoDia(
+    userId: string,
+    viagemId: string,
+    diaId: string,
+    cityName: string | null,
+  ): Promise<ResultadoCidades> {
+    if (cityName === null) return this.definirCidadesDoDia(userId, viagemId, diaId, []);
     const nome = cityName.trim();
     if (!nome) return 'destino';
+    const edicao = await this.podeEditar(viagemId, userId);
+    if (edicao !== 'ok') return edicao;
     const destinos = await this.dados.query<{ id: string; nome: string | null }[]>(
       `SELECT d.id, COALESCE(c.name, d.custom_name) AS nome
        FROM travel.trip_destinations d
@@ -76,15 +86,50 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     );
     const alvo = destinos.find((d) => (d.nome ?? '').trim().toLowerCase() === nome.toLowerCase());
     if (!alvo) return 'destino';
-    const atualizado = await this.dados.query<{ id: string }[]>(
-      `UPDATE itinerary.itinerary_days d
-       SET trip_destination_id = $3
-       FROM itinerary.trip_itineraries i
-       WHERE d.id = $1 AND d.itinerary_id = i.id AND i.trip_id = $2
-       RETURNING d.id`,
-      [diaId, viagemId, alvo.id],
+    return this.definirCidadesDoDia(userId, viagemId, diaId, [alvo.id]);
+  }
+
+  async definirCidadesDoDia(
+    userId: string,
+    viagemId: string,
+    diaId: string,
+    destinationIds: string[],
+  ): Promise<ResultadoCidades> {
+    const edicao = await this.podeEditar(viagemId, userId);
+    if (edicao !== 'ok') return edicao;
+    const dias = await this.dados.query<{ id: string }[]>(
+      `SELECT d.id
+       FROM itinerary.itinerary_days d
+       JOIN itinerary.trip_itineraries i ON i.id = d.itinerary_id
+       WHERE d.id = $1 AND i.trip_id = $2`,
+      [diaId, viagemId],
     );
-    if (atualizado.length === 0) return 'dia';
+    if (dias.length === 0) return 'dia';
+    const destinos = await this.dados.query<{ id: string; nome: string | null; country_code: string | null }[]>(
+      `SELECT d.id, COALESCE(c.name, d.custom_name) AS nome, p.iso2 AS country_code
+       FROM travel.trip_destinations d
+       LEFT JOIN geography.cities c ON c.id = d.city_id
+       LEFT JOIN geography.countries p ON p.id = c.country_id
+       WHERE d.trip_id = $1
+       ORDER BY d.sort_order, d.id`,
+      [viagemId],
+    );
+    const validado = validarCidadesDoDia(
+      destinationIds,
+      destinos.map((destino) => ({
+        id: destino.id,
+        name: destino.nome ?? '',
+        countryCode: destino.country_code,
+      })),
+    );
+    if (!validado.ok) {
+      if (validado.motivo === 'repetida') return { falha: 'cidadeRepetida', id: validado.id };
+      if (validado.motivo === 'fora') return { falha: 'cidadeFora', id: validado.id };
+      return { falha: 'cidadesExcesso' };
+    }
+    await this.dados.transaction(async (tx) => {
+      await gravarCidadesDoDia(tx, diaId, destinationIds);
+    });
     return this.montar(viagemId);
   }
 
@@ -480,6 +525,29 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
        ORDER BY t.id`,
       [roteiros[0].id],
     );
+    const cidades = await tx.query<CidadeLinha[]>(
+      `SELECT c.day_id, c.trip_destination_id, c."position" AS posicao,
+              COALESCE(ci.name, td.custom_name) AS nome, co.iso2 AS country_code
+       FROM itinerary.itinerary_day_cities c
+       JOIN itinerary.itinerary_days dia ON dia.id = c.day_id
+       JOIN travel.trip_destinations td ON td.id = c.trip_destination_id
+       LEFT JOIN geography.cities ci ON ci.id = td.city_id
+       LEFT JOIN geography.countries co ON co.id = ci.country_id
+       WHERE dia.itinerary_id = $1
+       ORDER BY c.day_id, c."position", c.created_at`,
+      [roteiros[0].id],
+    );
+    const cidadesPorDia = new Map<string, DiaLido['cities']>();
+    for (const cidade of cidades) {
+      const lista = cidadesPorDia.get(cidade.day_id) ?? [];
+      lista.push({
+        destinationId: cidade.trip_destination_id,
+        name: cidade.nome ?? '',
+        countryCode: cidade.country_code,
+        position: Number(cidade.posicao),
+      });
+      cidadesPorDia.set(cidade.day_id, lista);
+    }
     const days: DiaLido[] = dias.map((dia) => ({
       id: dia.id,
       dayNumber: dia.day_number,
@@ -487,6 +555,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
       title: dia.title,
       destinationId: dia.trip_destination_id,
       cityName: dia.city_name,
+      cities: cidadesPorDia.get(dia.id) ?? [],
       stops: paradas.filter((parada) => parada.itinerary_day_id === dia.id).map(paradaDe),
       transfers: deslocamentos.filter((item) => item.itinerary_day_id === dia.id).map(deslocamentoDe),
     }));
@@ -588,7 +657,7 @@ async function preencherParadasDoCatalogo(
   for (const [dayNumber, destinationId] of destinoPorDia) {
     const dayId = diaPorNumero.get(dayNumber);
     if (!dayId || !destinationId) continue;
-    await tx.query(`UPDATE itinerary.itinerary_days SET trip_destination_id = $2 WHERE id = $1`, [dayId, destinationId]);
+    await gravarCidadesDoDia(tx, dayId, [destinationId]);
   }
 
   for (const parada of plano) {
@@ -651,11 +720,34 @@ async function carimbarCidadesDosDias(
       destinos.map((d) => ({ id: d.id, arrivalDate: d.arrival_date, departureDate: d.departure_date })),
     );
     if (!destinoId) continue;
+    await tx.query(
+      `INSERT INTO itinerary.itinerary_day_cities (day_id, trip_destination_id, "position")
+       SELECT $1::uuid, $2::uuid, 0
+       WHERE NOT EXISTS (SELECT 1 FROM itinerary.itinerary_day_cities existentes WHERE existentes.day_id = $1)
+       ON CONFLICT (day_id, trip_destination_id) DO NOTHING`,
+      [dia.id, destinoId],
+    );
     await tx.query(`UPDATE itinerary.itinerary_days SET trip_destination_id = COALESCE(trip_destination_id, $2) WHERE id = $1`, [
       dia.id,
       destinoId,
     ]);
   }
+}
+
+async function gravarCidadesDoDia(
+  tx: { query: DataSource['query'] },
+  dayId: string,
+  destinationIds: string[],
+): Promise<void> {
+  await tx.query(`DELETE FROM itinerary.itinerary_day_cities WHERE day_id = $1`, [dayId]);
+  for (let position = 0; position < destinationIds.length; position += 1) {
+    await tx.query(
+      `INSERT INTO itinerary.itinerary_day_cities (day_id, trip_destination_id, "position")
+       VALUES ($1, $2, $3)`,
+      [dayId, destinationIds[position], position],
+    );
+  }
+  await tx.query(`UPDATE itinerary.itinerary_days SET trip_destination_id = $2 WHERE id = $1`, [dayId, destinationIds[0] ?? null]);
 }
 
 function somarData(iso: string, dias: number): string {
@@ -720,6 +812,14 @@ interface DiaLinha {
   title: string | null;
   trip_destination_id: string | null;
   city_name: string | null;
+}
+
+interface CidadeLinha {
+  day_id: string;
+  trip_destination_id: string;
+  posicao: number;
+  nome: string | null;
+  country_code: string | null;
 }
 
 interface ParadaLinha {

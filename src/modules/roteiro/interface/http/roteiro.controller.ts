@@ -12,6 +12,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   Sse,
@@ -21,12 +22,15 @@ import {
 import { ApiTags } from '@nestjs/swagger';
 import { Observable } from 'rxjs';
 import { DataSource } from 'typeorm';
+import { currentLocale } from '../../../../common/i18n/locale-context';
 import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface/http/guards/access-token.guard';
 import { RoteiroUseCase } from '../../application/roteiro.use-case';
+import { mensagemCidadesDoDia, MotivoCidadesDoDia } from '../../domain/cidades-do-dia';
 import { contextoDoDia, ContextoDiaLido } from '../../domain/contexto-dia';
-import { FalhaRoteiro, GeracaoLida, RoteiroLido } from '../../domain/roteiro.port';
+import { FalhaCidadesLista, FalhaRoteiro, GeracaoLida, ResultadoCidades, RoteiroLido } from '../../domain/roteiro.port';
 import {
   CidadeDoDiaDto,
+  CidadesDoDiaDto,
   DeslocamentoDto,
   DiaDto,
   GerarDto,
@@ -72,6 +76,17 @@ export class RoteiroController {
     @Body(corpo(CidadeDoDiaDto)) dto: CidadeDoDiaDto,
   ): Promise<RoteiroLido> {
     return responder(this.roteiros.definirCidadeDoDia(request.contaId, id, dayId, dto.cityName));
+  }
+
+  /** KAN-243: lista ordenada. Vazio = dia sem cidade. */
+  @Put('days/:dayId/cities')
+  async definirCidades(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Param('dayId') dayId: string,
+    @Body(corpo(CidadesDoDiaDto)) dto: CidadesDoDiaDto,
+  ): Promise<RoteiroLido> {
+    return responder(this.roteiros.definirCidadesDoDia(request.contaId, id, dayId, dto.destinationIds));
   }
 
   @Post('days/:dayId/stops')
@@ -227,10 +242,22 @@ async function responderGeracao(pedido: Promise<GeracaoLida | FalhaRoteiro>): Pr
   return resultado;
 }
 
-async function responder(pedido: Promise<RoteiroLido | FalhaRoteiro>): Promise<RoteiroLido> {
+async function responder(pedido: Promise<ResultadoCidades>): Promise<RoteiroLido> {
   const resultado = await pedido;
+  if (ehFalhaCidades(resultado)) throw httpDeCidades(resultado);
   if (typeof resultado === 'string') throw httpDe(resultado);
   return resultado;
+}
+
+function ehFalhaCidades(valor: ResultadoCidades): valor is FalhaCidadesLista {
+  return typeof valor === 'object' && valor !== null && 'falha' in valor;
+}
+
+function httpDeCidades(falha: FalhaCidadesLista): HttpException {
+  const motivo: MotivoCidadesDoDia =
+    falha.falha === 'cidadeRepetida' ? 'repetida' : falha.falha === 'cidadeFora' ? 'fora' : 'excesso';
+  const id = 'id' in falha ? falha.id : undefined;
+  return new HttpException({ message: mensagemCidadesDoDia(currentLocale(), motivo, id) }, HttpStatus.UNPROCESSABLE_ENTITY);
 }
 
 function httpDe(falha: FalhaRoteiro): HttpException {

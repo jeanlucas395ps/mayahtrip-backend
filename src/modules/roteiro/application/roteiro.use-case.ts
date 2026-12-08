@@ -7,6 +7,7 @@ import {
   ParadaNova,
   PedidoDeGeracao,
   ROTEIRO,
+  ResultadoCidades,
   RoteiroLido,
   RoteiroRepositorio,
 } from '../domain/roteiro.port';
@@ -32,8 +33,17 @@ export class RoteiroUseCase {
     return this.roteiros.criarDia(userId, viagemId, dia);
   }
 
-  definirCidadeDoDia(userId: string, viagemId: string, diaId: string, cityName: string): Promise<RoteiroLido | FalhaRoteiro> {
+  definirCidadeDoDia(userId: string, viagemId: string, diaId: string, cityName: string | null): Promise<ResultadoCidades> {
     return this.roteiros.definirCidadeDoDia(userId, viagemId, diaId, cityName);
+  }
+
+  definirCidadesDoDia(
+    userId: string,
+    viagemId: string,
+    diaId: string,
+    destinationIds: string[],
+  ): Promise<ResultadoCidades> {
+    return this.roteiros.definirCidadesDoDia(userId, viagemId, diaId, destinationIds);
   }
 
   criarParada(userId: string, viagemId: string, diaId: string, parada: ParadaNova): Promise<RoteiroLido | FalhaRoteiro> {

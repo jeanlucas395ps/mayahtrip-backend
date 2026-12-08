@@ -32,9 +32,22 @@ export class CatalogoController {
     @Query('pageSize') pageSize?: string,
     @Query('lat') lat?: string,
     @Query('lng') lng?: string,
-    @Query('city') city?: string,
+    @Query('city') city?: string | string[],
+    @Query('cities') cities?: string | string[],
+    @Query('tripId') tripId?: string,
   ) {
-    return this.catalogo.buscar(q, idioma, page, pageSize, lat, lng, request.contaId, city);
+    return this.catalogo.buscar(
+      q,
+      idioma,
+      page,
+      pageSize,
+      lat,
+      lng,
+      request.contaId,
+      city,
+      cities === undefined ? undefined : Array.isArray(cities) ? cities : [cities],
+      tripId,
+    );
   }
 
   @Get(':id/cover')
