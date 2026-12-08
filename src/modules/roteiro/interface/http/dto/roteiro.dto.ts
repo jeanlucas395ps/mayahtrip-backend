@@ -7,11 +7,13 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   Max,
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
@@ -37,10 +39,19 @@ export class DiaDto {
 }
 
 export class CidadeDoDiaDto {
+  /** `null` limpa as cidades do dia (KAN-243). */
+  @ValidateIf((dto: CidadeDoDiaDto) => dto.cityName !== null)
   @IsString()
   @MinLength(1)
   @MaxLength(150)
-  cityName!: string;
+  cityName!: string | null;
+}
+
+export class CidadesDoDiaDto {
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID('4', { each: true })
+  destinationIds!: string[];
 }
 
 export class ParadaDto {

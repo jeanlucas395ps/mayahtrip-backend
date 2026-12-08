@@ -351,8 +351,30 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
       if (!alvo) return 'sumido';
       if (alvo.role === 'owner') return 'saida';
       await tx.query(`UPDATE travel.trip_participants SET removed_at = clock_timestamp() WHERE id = $1`, [participanteId]);
+      // KAN-203: guest/pendente também cancela o convite ligado.
+      await tx.query(
+        `UPDATE travel.trip_invitations
+         SET status = 'declined'::travel.invitation_status, declined_at = clock_timestamp()
+         WHERE trip_id = $1 AND participant_id = $2 AND status = 'pending'::travel.invitation_status`,
+        [viagemId, participanteId],
+      );
       return 'ok';
     });
+  }
+
+  /** Soft-delete da viagem — só o dono (KAN-203). */
+  async excluir(userId: string, viagemId: string): Promise<'ok' | 'ausente' | 'proibido'> {
+    const papelDeQuem = await papelDe(this.dados, viagemId, userId, false);
+    if (papelDeQuem === 'ausente') return 'ausente';
+    if (papelDeQuem !== 'owner') return 'proibido';
+    const linhas = await this.dados.query<{ id: string }[]>(
+      `UPDATE travel.trips
+       SET deleted_at = now(), is_active = false, updated_at = now()
+       WHERE id = $1 AND deleted_at IS NULL
+       RETURNING id`,
+      [viagemId],
+    );
+    return linhas.length === 0 ? 'ausente' : 'ok';
   }
 
   async sair(userId: string, viagemId: string): Promise<'ok' | 'ausente' | 'saida'> {

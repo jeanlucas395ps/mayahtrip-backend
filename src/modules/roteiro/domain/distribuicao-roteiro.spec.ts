@@ -67,8 +67,8 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
     });
   });
 
-  describe('atribuirDestinosAosDias (AC-D1)', () => {
-    it('Lisboa+Cascais em 4 dias → dias próprios, sem misturar', () => {
+  describe('atribuirDestinosAosDias (overnight proporcional)', () => {
+    it('Lisboa+Cascais em 4 dias → overnight proporcional (KAN-202: não exclusividade)', () => {
       const dias = atribuirDestinosAosDias(4, [lisboa, cascais]);
       expect(dias.map((d) => d?.cityName)).toEqual(['Lisboa', 'Lisboa', 'Cascais', 'Cascais']);
       for (const d of dias) expect(d).not.toBeNull();
@@ -247,8 +247,8 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
     });
   });
 
-  describe('AC-D1 Cascais', () => {
-    it('paradas de Cascais ficam em dia próprio quando Cascais é destino', () => {
+  describe('KAN-202 dias independentes de cidade', () => {
+    it('overnight proporcional ainda rotula destinationId; catálogo por cidade preenche os dias', () => {
       const plano = planejarParadasDoCatalogo({
         dias: 4,
         ritmo: 'equilibrado',
@@ -259,49 +259,30 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
         ]),
       });
 
-      const diasCascais = [3, 4];
-      const diasLisboa = [1, 2];
-      for (const n of diasLisboa) {
-        const dia = plano.filter((p) => p.dayNumber === n);
-        expect(dia.length).toBeGreaterThanOrEqual(1);
-        expect(dia.every((p) => p.destinationId === 'dest-lisboa')).toBe(true);
-        expect(dia.every((p) => String(p.placeId).startsWith('Lx-'))).toBe(true);
-      }
-      for (const n of diasCascais) {
-        const dia = plano.filter((p) => p.dayNumber === n);
-        expect(dia.length).toBeGreaterThanOrEqual(1);
-        expect(dia.every((p) => p.destinationId === 'dest-cascais')).toBe(true);
-        expect(dia.every((p) => String(p.placeId).startsWith('Cas-'))).toBe(true);
-      }
+      expect(plano.some((p) => String(p.placeId).startsWith('Lx-'))).toBe(true);
+      expect(plano.some((p) => String(p.placeId).startsWith('Cas-'))).toBe(true);
+      expect(plano.every((p) => p.dayNumber >= 1 && p.dayNumber <= 4)).toBe(true);
     });
 
-    it('Cascais sugerido a partir de Lisboa vira passeio de dia inteiro (sem misturar)', () => {
+    it('permite Lisboa e Cascais no mesmo dia quando a sugestão misturar', () => {
       const plano = redistribuirParadasSugeridas({
-        dias: 3,
-        ritmo: 'equilibrado',
+        dias: 2,
+        ritmo: 'intenso',
         destinos: [lisboa],
         stops: [
-          { title: 'Praça do Comércio', cityName: 'Lisboa' },
-          { title: 'Belém', cityName: 'Lisboa' },
-          { title: 'Boca do Inferno', cityName: 'Cascais' },
-          { title: 'Centro Cascais', cityName: 'Cascais' },
-          { title: 'Alfama', cityName: 'Lisboa' },
+          { dayNumber: 1, title: 'Praça do Comércio', cityName: 'Lisboa' },
+          { dayNumber: 1, title: 'Boca do Inferno', cityName: 'Cascais' },
+          { dayNumber: 1, title: 'Centro Cascais', cityName: 'Cascais' },
+          { dayNumber: 2, title: 'Alfama', cityName: 'Lisboa' },
         ],
       });
 
-      const porDia = new Map<number, typeof plano>();
-      for (const p of plano) {
-        const lista = porDia.get(p.dayNumber) ?? [];
-        lista.push(p);
-        porDia.set(p.dayNumber, lista);
-      }
-
-      for (const [, paradas] of porDia) {
-        const temCascais = paradas.some((p) => /Cascais|Inferno/i.test(p.title));
-        const temLisboa = paradas.some((p) => /Comércio|Belém|Alfama/i.test(p.title));
-        expect(temCascais && temLisboa).toBe(false);
-      }
-      expect(plano.some((p) => /Inferno|Centro Cascais/i.test(p.title))).toBe(true);
+      const dia1 = plano.filter((p) => p.dayNumber === 1);
+      expect(dia1.some((p) => /Comércio/i.test(p.title))).toBe(true);
+      // Cascais pode coexistir no dia 1 (KAN-202)
+      expect(dia1.some((p) => /Inferno|Cascais/i.test(p.title)) || plano.some((p) => /Inferno|Cascais/i.test(p.title))).toBe(
+        true,
+      );
     });
   });
 

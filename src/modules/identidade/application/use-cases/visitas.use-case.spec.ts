@@ -25,6 +25,12 @@ class RepositorioEmMemoria {
   listarPaises = async () => [...this.paises].map(([paisId, l]) => ({ id: `vp-${paisId}`, paisId, nome: 'Brasil', iso2: 'BR', ...l }));
   listarCidades = async () => [...this.cidades].map(([cidadeId, l]) => ({ id: `vc-${cidadeId}`, cidadeId, paisId: PAIS, nome: 'SP', ...l }));
   contarPlanejados = async () => this.planejados;
+  listarPlanejados = async () =>
+    Array.from({ length: this.planejados }, (_, i) => ({
+      paisId: `planejado-${i}`,
+      nome: `P${i}`,
+      iso2: null as string | null,
+    }));
   viagensEncerradasDoUsuario = async () => this.encerradas;
   marcarPais = async (id: string, m: { origem: 'manual' | 'trip'; viagemId: string | null; quando: string | null }) => this.gravar(this.paises, id, m);
   marcarCidade = async (id: string, m: { origem: 'manual' | 'trip'; viagemId: string | null; quando: string | null }) => this.gravar(this.cidades, id, m);
@@ -52,11 +58,27 @@ describe('VisitasUseCase', () => {
     uc = new VisitasUseCase(repo as never);
   });
 
-  const viagem = (extra: Record<string, unknown> = {}) => ({ id: 'v1', donoId: U, encerrada: true, quando: '2025-05-01', destinos: [{ cidadeId: CIDADE, paisId: PAIS }], ...extra });
+  const viagem = (extra: Record<string, unknown> = {}) => ({
+    id: 'v1',
+    donoId: U,
+    userIds: [U],
+    encerrada: true,
+    quando: '2025-05-01',
+    destinos: [{ cidadeId: CIDADE, paisId: PAIS }],
+    ...extra,
+  });
 
   describe('ver', () => {
     it('mapa vazio: zeros', async () => {
-      expect(await uc.ver(U, 'pt-BR')).toEqual({ paises: [], cidades: [], paisesVisitados: 0, paisesPlanejados: 0, percentualMundo: 0, percentualComPlanejados: 0 });
+      expect(await uc.ver(U, 'pt-BR')).toEqual({
+        paises: [],
+        cidades: [],
+        paisesProximos: [],
+        paisesVisitados: 0,
+        paisesPlanejados: 0,
+        percentualMundo: 0,
+        percentualComPlanejados: 0,
+      });
     });
 
     it('traduz origem trip→viagem, calcula percentuais com e sem planejados (mínimo 1%) e conta países', async () => {
@@ -68,6 +90,7 @@ describe('VisitasUseCase', () => {
       expect(mapa.paises[0]).toMatchObject({ origem: 'viagem', viagemId: 'v1', quando: '2025-05-01' });
       expect(mapa.cidades[0].origem).toBe('viagem');
       expect(mapa.paisesVisitados).toBe(1);
+      expect(mapa.paisesProximos).toHaveLength(38);
       expect(mapa.percentualMundo).toBe(1);
       expect(mapa.percentualComPlanejados).toBe(20); // 39 ÷ 195
     });

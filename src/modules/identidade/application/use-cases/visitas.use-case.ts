@@ -36,6 +36,12 @@ export interface MapaVisivel {
     viagemId: string | null;
     quando: string | null;
   }[];
+  /** Países de viagens futuras/atuais ainda não visitados (KAN-205). */
+  paisesProximos: {
+    paisId: string;
+    nome: string;
+    iso2: string | null;
+  }[];
   paisesVisitados: number;
   paisesPlanejados: number;
   percentualMundo: number;
@@ -51,14 +57,15 @@ export class VisitasUseCase {
     await this.sincronizarViagensEncerradas(userId);
     const paises = await this.visitas.listarPaises(userId, locale);
     const cidades = await this.visitas.listarCidades(userId, locale);
-    const planejados = await this.visitas.contarPlanejados(userId);
+    const paisesProximos = await this.visitas.listarPlanejados(userId, locale);
     return {
       paises: paises.map((pais) => ({ ...pais, origem: origemDe(pais.origem) })),
       cidades: cidades.map((cidade) => ({ ...cidade, origem: origemDe(cidade.origem) })),
+      paisesProximos,
       paisesVisitados: paises.length,
-      paisesPlanejados: planejados,
+      paisesPlanejados: paisesProximos.length,
       percentualMundo: percentualDoMundo(paises.length),
-      percentualComPlanejados: percentualDoMundo(paises.length + planejados),
+      percentualComPlanejados: percentualDoMundo(paises.length + paisesProximos.length),
     };
   }
 
@@ -107,10 +114,13 @@ export class VisitasUseCase {
   async registrarDaViagem(tripId: string): Promise<void> {
     const viagem = await this.visitas.viagem(tripId);
     if (!viagem?.encerrada) return;
-    for (const destino of viagem.destinos) {
-      const marcacao = { userId: viagem.donoId, origem: 'trip' as const, viagemId: viagem.id, quando: viagem.quando };
-      await this.visitas.marcarCidade(destino.cidadeId, marcacao);
-      await this.visitas.marcarPais(destino.paisId, marcacao);
+    const userIds = viagem.userIds.length > 0 ? viagem.userIds : [viagem.donoId];
+    for (const userId of userIds) {
+      for (const destino of viagem.destinos) {
+        const marcacao = { userId, origem: 'trip' as const, viagemId: viagem.id, quando: viagem.quando };
+        await this.visitas.marcarCidade(destino.cidadeId, marcacao);
+        await this.visitas.marcarPais(destino.paisId, marcacao);
+      }
     }
   }
 

@@ -107,31 +107,51 @@ export class VisitaTypeOrmRepositorio implements VisitaRepositorio {
 
   async contarPlanejados(userId: string): Promise<number> {
     const linhas = await this.dados.query<{ total: string }[]>(
-      `SELECT count(DISTINCT c.id)::text AS total
-       FROM travel.trips t
-       JOIN travel.trip_destinations d ON d.trip_id = t.id
-       JOIN geography.cities ci ON ci.id = d.city_id
-       JOIN geography.countries c ON c.id = ci.country_id
-       WHERE t.owner_user_id = $1
-         AND t.deleted_at IS NULL
-         AND t.end_date >= CURRENT_DATE
-         AND NOT EXISTS (
-           SELECT 1 FROM identity.user_visited_countries v
-           WHERE v.user_id = t.owner_user_id AND v.country_id = c.id
-         )`,
+      `SELECT count(*)::text AS total FROM (${sqlPaisesPlanejados()}) q`,
       [userId],
     );
     return Number(linhas[0]?.total ?? 0);
   }
 
+  async listarPlanejados(
+    userId: string,
+    locale: string,
+  ): Promise<{ paisId: string; nome: string; iso2: string | null }[]> {
+    const linhas = await this.dados.query<{ pais_id: string; nome: string; iso2: string | null }[]>(
+      `SELECT q.pais_id, COALESCE(tr.translated_name, c.name) AS nome, c.iso2
+       FROM (${sqlPaisesPlanejados()}) q
+       JOIN geography.countries c ON c.id = q.pais_id
+       LEFT JOIN geography.geographic_translations tr
+         ON tr.entity_type = 'country' AND tr.entity_id = c.id AND tr.locale = $2
+       ORDER BY nome`,
+      [userId, locale],
+    );
+    return linhas.map((linha) => ({
+      paisId: linha.pais_id,
+      nome: linha.nome,
+      iso2: linha.iso2?.trim() || null,
+    }));
+  }
+
   async viagensEncerradasDoUsuario(userId: string): Promise<string[]> {
+    // Dono ou participante joined (KAN-205): backfill do mapa ao abrir /me/visits.
     const linhas = await this.dados.query<{ id: string }[]>(
-      `SELECT id FROM travel.trips
-       WHERE owner_user_id = $1
-         AND deleted_at IS NULL
-         AND end_date IS NOT NULL
-         AND end_date < CURRENT_DATE
-       ORDER BY end_date DESC`,
+      `SELECT t.id
+       FROM travel.trips t
+       WHERE t.deleted_at IS NULL
+         AND t.end_date IS NOT NULL
+         AND t.end_date < CURRENT_DATE
+         AND (
+           t.owner_user_id = $1
+           OR EXISTS (
+             SELECT 1 FROM travel.trip_participants p
+             WHERE p.trip_id = t.id
+               AND p.user_id = $1
+               AND p.joined_at IS NOT NULL
+               AND p.removed_at IS NULL
+           )
+         )
+       ORDER BY t.end_date DESC`,
       [userId],
     );
     return linhas.map((linha) => linha.id);
@@ -170,9 +190,19 @@ export class VisitaTypeOrmRepositorio implements VisitaRepositorio {
        WHERE d.trip_id = $1 AND d.city_id IS NOT NULL`,
       [tripId],
     );
+    const participantes = await this.dados.query<{ user_id: string }[]>(
+      `SELECT user_id FROM travel.trip_participants
+       WHERE trip_id = $1
+         AND user_id IS NOT NULL
+         AND joined_at IS NOT NULL
+         AND removed_at IS NULL`,
+      [tripId],
+    );
+    const userIds = new Set<string>([viagem.owner_user_id, ...participantes.map((p) => p.user_id)]);
     return {
       id: viagem.id,
       donoId: viagem.owner_user_id,
+      userIds: [...userIds],
       encerrada: viagem.encerrada,
       quando: viagem.quando,
       destinos: destinos.map((destino) => ({ cidadeId: destino.city_id, paisId: destino.country_id })),
@@ -255,4 +285,30 @@ function chaveUnica(erro: unknown): boolean {
   if (typeof erro !== 'object' || erro === null) return false;
   const candidato = erro as { code?: string; driverError?: { code?: string } };
   return candidato.code === '23505' || candidato.driverError?.code === '23505';
+}
+
+/** $1 = userId. Países de viagens com fim ≥ hoje (próximas ou em curso), ainda não visitados. */
+function sqlPaisesPlanejados(): string {
+  return `SELECT DISTINCT c.id AS pais_id
+       FROM travel.trips t
+       JOIN travel.trip_destinations d ON d.trip_id = t.id
+       JOIN geography.cities ci ON ci.id = d.city_id
+       JOIN geography.countries c ON c.id = ci.country_id
+       WHERE t.deleted_at IS NULL
+         AND t.end_date IS NOT NULL
+         AND t.end_date >= CURRENT_DATE
+         AND (
+           t.owner_user_id = $1
+           OR EXISTS (
+             SELECT 1 FROM travel.trip_participants p
+             WHERE p.trip_id = t.id
+               AND p.user_id = $1
+               AND p.joined_at IS NOT NULL
+               AND p.removed_at IS NULL
+           )
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM identity.user_visited_countries v
+           WHERE v.user_id = $1 AND v.country_id = c.id
+         )`;
 }

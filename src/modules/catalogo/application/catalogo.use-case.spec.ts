@@ -158,6 +158,33 @@ describe('CatalogoUseCase', () => {
       expect(r.items.map((item) => item.name)).toEqual(['Torre dos Clérigos']);
     });
 
+    it('KAN-243: várias cidades juntam os lugares das duas; sem cidade, usa as da viagem', async () => {
+      const tripId = '11111111-1111-4111-8111-111111111111';
+      dados.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+        if (String(sql).includes('trip_destinations')) return [{ nome: 'Viena' }, { nome: 'Bratislava' }];
+        if (String(sql).includes('lower(c.name)')) {
+          const nome = String(params?.[0]);
+          if (nome.toLowerCase() === 'viena') return [{ nome: 'Viena', pais: 'Áustria', latitude: '48.21', longitude: '16.37' }];
+          return [{ nome: 'Bratislava', pais: 'Eslováquia', latitude: '48.14', longitude: '17.11' }];
+        }
+        return [];
+      });
+      google.textSearch.mockImplementation(async (opcoes: { lat: number }) => ({
+        items: [hit({ placeId: opcoes.lat > 48.17 ? 'g-viena' : 'g-bratislava', lat: opcoes.lat, lng: opcoes.lat > 48.17 ? 16.37 : 17.11 })],
+        total: 1,
+        temMais: false,
+      }));
+      catalogo.cidadeMaisProxima.mockImplementation(async (lat: number) =>
+        lat > 48.17 ? { id: 'v', name: 'Viena' } : { id: 'b', name: 'Bratislava' },
+      );
+      const duas = await uc.buscar('museu', 'pt-BR', 1, 10, undefined, undefined, null, ['Viena', 'Bratislava']);
+      expect(duas.items.map((item) => item.cityName).sort()).toEqual(['Bratislava', 'Viena']);
+      google.textSearch.mockClear();
+      const todas = await uc.buscar('cafe', 'pt-BR', 1, 10, undefined, undefined, 'usuario', undefined, undefined, tripId);
+      expect(google.textSearch).toHaveBeenCalledTimes(2);
+      expect(todas.items.map((item) => item.cityName).sort()).toEqual(['Bratislava', 'Viena']);
+    });
+
     it('KAN-214: cidade do dia vira text search, não nearby do GPS', async () => {
       google.textSearch.mockResolvedValue({ items: [hit({ name: 'Parlamento' })], total: 1, temMais: false });
       catalogo.cidadeMaisProxima.mockResolvedValue({ id: 'c-bud', name: 'Budapeste' });

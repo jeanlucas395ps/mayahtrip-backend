@@ -13,6 +13,7 @@ import {
   slugDeTypesGoogle,
 } from '../domain/categoria-lugar';
 import { nomeVisivel, textoCanonico } from '../domain/aliases-lugar';
+import { cidadesDaBusca, itensDasCidades, normalizarCidadesPedido } from '../domain/cidades-da-busca';
 import { CACHE_BUSCA_CATALOGO, CacheBuscaCatalogo } from '../domain/ports/cache-busca.port';
 import {
   CATALOGO,
@@ -80,9 +81,19 @@ export class CatalogoUseCase {
     lat?: string | number,
     lng?: string | number,
     userId?: string | null,
-    city?: string,
+    city?: string | string[] | null,
+    cities?: string[],
+    tripId?: string,
   ): Promise<PaginaDeLugares> {
-    const cidadeTxt = city?.trim().slice(0, 80) ?? '';
+    const pedidas = normalizarCidadesPedido(city, cities);
+    let efetivas = pedidas;
+    if (efetivas.length === 0 && tripId && userId) {
+      efetivas = cidadesDaBusca([], await this.nomesDasCidadesDaViagem(tripId, userId));
+    }
+    if (efetivas.length > 1) {
+      return this.buscarVarias(texto, idioma, page, pageSize, lat, lng, efetivas);
+    }
+    const cidadeTxt = (efetivas[0] ?? '').trim().slice(0, 80);
     const temCoord = coordenadaValida(lat, lng);
     // KAN-214: sem lat/lng, o fallback era São Paulo e «Porto» virava Porto Geral.
     const ancora = !temCoord && cidadeTxt ? await this.ancoraDaCidade(cidadeTxt) : null;
@@ -171,6 +182,55 @@ export class CatalogoUseCase {
     }));
     await this.cache.gravar(chaveCache, paginaOut);
     return paginaOut;
+  }
+
+  /** Várias cidades: uma busca por cidade e a união, sem lugar de cidade fora da lista. */
+  private async buscarVarias(
+    texto: string | undefined,
+    idioma: string | undefined,
+    page: string | number | undefined,
+    pageSize: string | number | undefined,
+    lat: string | number | undefined,
+    lng: string | number | undefined,
+    cidades: string[],
+  ): Promise<PaginaDeLugares> {
+    const paginas: PaginaDeLugares[] = [];
+    for (const nome of cidades) {
+      paginas.push(await this.buscar(texto, idioma, page, pageSize, lat, lng, null, nome));
+    }
+    const porId = new Map<string, LugarBuscado>();
+    for (const pagina of paginas) {
+      for (const item of pagina.items) porId.set(item.id, item);
+    }
+    const items = itensDasCidades([...porId.values()], cidades);
+    return {
+      items,
+      total: items.length,
+      page: paginaDe(page),
+      pageSize: tamanhoDe(pageSize),
+    };
+  }
+
+  /** Cidades da viagem só para quem participa. Fora isso, lista vazia (não vaza destino). */
+  private async nomesDasCidadesDaViagem(tripId: string, userId: string): Promise<string[]> {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tripId)) return [];
+    try {
+      const linhas = await this.dados.query<{ nome: string | null }[]>(
+        `SELECT COALESCE(ci.name, d.custom_name) AS nome
+         FROM travel.trip_destinations d
+         JOIN travel.trips t ON t.id = d.trip_id AND t.deleted_at IS NULL AND t.is_active
+         LEFT JOIN travel.trip_participants p
+           ON p.trip_id = t.id AND p.user_id = $2 AND p.removed_at IS NULL
+         LEFT JOIN geography.cities ci ON ci.id = d.city_id
+         WHERE d.trip_id = $1 AND (t.owner_user_id = $2 OR p.id IS NOT NULL)
+         ORDER BY d.sort_order, d.id`,
+        [tripId, userId],
+      );
+      return linhas.map((linha) => (linha.nome ?? '').trim()).filter(Boolean);
+    } catch (erro) {
+      this.log.warn(`nomesDasCidadesDaViagem falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
+      return [];
+    }
   }
 
   /**

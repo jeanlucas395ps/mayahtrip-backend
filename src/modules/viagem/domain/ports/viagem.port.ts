@@ -170,6 +170,8 @@ export interface ViagemRepositorio {
   recusarConvitePorId(userId: string, inviteId: string): Promise<'ok' | 'convite' | 'alheio' | 'usado'>;
   alterarPapel(userId: string, viagemId: string, participanteId: string, papel: PapelDoConvite): Promise<'ok' | 'ausente' | 'papel' | 'crianca' | 'sumido'>;
   remover(userId: string, viagemId: string, participanteId: string): Promise<'ok' | 'ausente' | 'remover' | 'saida' | 'sumido'>;
+  /** Soft-delete da viagem — só o dono (KAN-203). */
+  excluir(userId: string, viagemId: string): Promise<'ok' | 'ausente' | 'proibido'>;
   sair(userId: string, viagemId: string): Promise<'ok' | 'ausente' | 'saida'>;
   passarPosse(userId: string, viagemId: string, participanteId: string): Promise<'ok' | 'ausente' | 'posse' | 'entrada' | 'sumido'>;
   publicar(userId: string, viagemId: string, visibility: 'private' | 'public'): Promise<'ok' | 'ausente' | 'publicar'>;
