@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { itensAutomaticos, mensagemEstadia, validarEstadia } from './estadia';
+import { hospedagemNoItem, itensAutomaticos, mensagemEstadia, validarEstadia } from './estadia';
 
 const Viena = 'Europe/Vienna';
 const dias = [
@@ -42,6 +42,23 @@ describe('estadia da hospedagem', () => {
     if (!estadia.ok) throw new Error('estadia');
     const itens = itensAutomaticos(estadia.checkIn, estadia.checkOut, Viena, [{ date: '2026-12-26', ultimoHorario: null }]);
     expect(itens.map((item) => [item.date, item.moment, item.nightIndex])).toEqual([['2026-12-26', 'overnight', 2]]);
+  });
+
+  it('devolve o relógio local do check-in e do check-out', () => {
+    const item = hospedagemNoItem({
+      id: 'h1',
+      name: 'Apartamento em Neubau',
+      address: null,
+      photoUrl: null,
+      checkInAt: new Date('2026-12-25T14:00:00Z'),
+      checkOutAt: new Date('2026-12-29T10:00:00Z'),
+      dayDate: '2026-12-28',
+      timeZone: Viena,
+    });
+    expect(item.checkInTime).toBe('15:00');
+    expect(item.checkOutTime).toBe('11:00');
+    expect(item.nightIndex).toBe(4);
+    expect(item.nightsTotal).toBe(4);
   });
 
   it('recusa check-out que não é depois do check-in', () => {

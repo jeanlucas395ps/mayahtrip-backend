@@ -39,6 +39,8 @@ export interface ParadaLida {
   arrivesNextDay?: boolean;
   /** KAN-254: preenchido quando a parada aponta para uma estadia da viagem. */
   lodging?: HospedagemNoItem;
+  /** KAN-256: café, pausa, check-in, check-out, pernoite ou outro. */
+  lodgingMoment?: string | null;
 }
 
 export interface DeslocamentoLido {
