@@ -135,6 +135,29 @@ describe('CatalogoUseCase', () => {
       await uc.buscar(undefined, 'en', 1, 5, 10, 20);
     });
 
+    it('KAN-214: «Porto» sem coordenadas usa o Porto de Portugal, não São Paulo', async () => {
+      dados.query.mockResolvedValueOnce([
+        { nome: 'Porto', pais: 'Portugal', latitude: '41.1496', longitude: '-8.6109' },
+      ]);
+      google.textSearch.mockResolvedValue({
+        items: [
+          hit({ placeId: 'g-sp', name: 'Porto Geral', lat: -23.55, lng: -46.63 }),
+          hit({ placeId: 'g-po', name: 'Torre dos Clérigos', lat: 41.145, lng: -8.614 }),
+        ],
+        total: 2,
+        temMais: false,
+      });
+      catalogo.cidadeMaisProxima.mockImplementation(async (lat: number) =>
+        lat < 0 ? { id: 'sp', name: 'São Paulo' } : { id: 'po', name: 'Porto' },
+      );
+      const r = await uc.buscar(undefined, 'pt-BR', 1, 50, undefined, undefined, null, 'Porto');
+      expect(google.nearby).not.toHaveBeenCalled();
+      expect(google.textSearch).toHaveBeenCalledWith(
+        expect.objectContaining({ query: 'Porto, Portugal', lat: 41.1496, lng: -8.6109 }),
+      );
+      expect(r.items.map((item) => item.name)).toEqual(['Torre dos Clérigos']);
+    });
+
     it('KAN-214: cidade do dia vira text search, não nearby do GPS', async () => {
       google.textSearch.mockResolvedValue({ items: [hit({ name: 'Parlamento' })], total: 1, temMais: false });
       catalogo.cidadeMaisProxima.mockResolvedValue({ id: 'c-bud', name: 'Budapeste' });
