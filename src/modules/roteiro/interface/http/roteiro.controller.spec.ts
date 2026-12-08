@@ -12,7 +12,7 @@ const BASE = `/v1/trips/${VIAGEM}/itinerary`;
 const ROTEIRO = { days: [] };
 
 describe('RoteiroController (HTTP)', () => {
-  const roteiros = Object.fromEntries(['ler', 'criarDia', 'criarParada', 'criarDeslocamento', 'gerar', 'ouvirGeracao', 'otimizar', 'marcarFeito', 'removerParada', 'reordenarParadas'].map((n) => [n, vi.fn()])) as Record<string, ReturnType<typeof vi.fn>>;
+  const roteiros = Object.fromEntries(['ler', 'criarDia', 'definirCidadeDoDia', 'definirCidadesDoDia', 'criarParada', 'criarDeslocamento', 'gerar', 'ouvirGeracao', 'otimizar', 'marcarFeito', 'removerParada', 'reordenarParadas'].map((n) => [n, vi.fn()])) as Record<string, ReturnType<typeof vi.fn>>;
   const dados = { query: vi.fn() };
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
@@ -57,6 +57,31 @@ describe('RoteiroController (HTTP)', () => {
       await http().post(`${BASE}/days`).send({ dayNumber: '2', date: '2026-05-01', title: 'Centro' }).expect(201);
       expect(roteiros.criarDia).toHaveBeenCalledWith(CONTA_DE_TESTE, VIAGEM, expect.objectContaining({ dayNumber: 2, date: '2026-05-01' }));
       for (const invalido of [{ dayNumber: 0 }, { dayNumber: 367 }, { dayNumber: 1, date: '01/05/2026' }, { dayNumber: 1, extra: 1 }]) await http().post(`${BASE}/days`).send(invalido).expect(400);
+    });
+
+    it('KAN-243: grava 0 ou várias cidades e recusa destino de fora', async () => {
+      const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
+      await http().put(`${BASE}/days/d1/cities`).send({ destinationIds: ids }).expect(200);
+      expect(roteiros.definirCidadesDoDia).toHaveBeenCalledWith(CONTA_DE_TESTE, VIAGEM, 'd1', ids);
+      await http().put(`${BASE}/days/d1/cities`).send({ destinationIds: [] }).expect(200);
+      roteiros.definirCidadesDoDia.mockResolvedValueOnce({ falha: 'cidadeFora', id: ids[1] });
+      expect((await http().put(`${BASE}/days/d1/cities`).send({ destinationIds: ids }).expect(422)).body.message).toBe(
+        `O destino ${ids[1]} não pertence a esta viagem.`,
+      );
+      roteiros.definirCidadesDoDia.mockResolvedValueOnce({ falha: 'cidadeRepetida', id: ids[0] });
+      expect((await http().put(`${BASE}/days/d1/cities`).send({ destinationIds: [ids[0], ids[0]] }).expect(422)).body.message).toBe(
+        `O destino ${ids[0]} está repetido.`,
+      );
+      await http().put(`${BASE}/days/d1/cities`).send({ destinationIds: ['não-uuid'] }).expect(400);
+      await http().put(`${BASE}/days/d1/cities`).send({}).expect(400);
+    });
+
+    it('KAN-243: o PATCH antigo grava uma cidade ou limpa com null', async () => {
+      await http().patch(`${BASE}/days/d1/city`).send({ cityName: 'Viena' }).expect(200);
+      expect(roteiros.definirCidadeDoDia).toHaveBeenCalledWith(CONTA_DE_TESTE, VIAGEM, 'd1', 'Viena');
+      await http().patch(`${BASE}/days/d1/city`).send({ cityName: null }).expect(200);
+      expect(roteiros.definirCidadeDoDia).toHaveBeenLastCalledWith(CONTA_DE_TESTE, VIAGEM, 'd1', null);
+      await http().patch(`${BASE}/days/d1/city`).send({ cityName: '' }).expect(400);
     });
 
     it('cria parada e deslocamento no dia informado', async () => {
