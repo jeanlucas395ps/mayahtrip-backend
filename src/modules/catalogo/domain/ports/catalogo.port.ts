@@ -209,4 +209,10 @@ export interface CatalogoRepositorio {
   idsPorOsm(externalIds: string[]): Promise<Map<string, string>>;
   enfileirarUpsertOsm(payload: PayloadUpsertOsm, eventType: string): Promise<void>;
   upsertDeOsm(payload: PayloadUpsertOsm): Promise<string>;
+  /** Cidade da geografia mais próxima, quando o repositório souber resolver. */
+  cidadeMaisProxima?(
+    lat: number,
+    lng: number,
+    idioma: IdiomaCatalogo,
+  ): Promise<{ id: string; name: string } | null>;
 }
