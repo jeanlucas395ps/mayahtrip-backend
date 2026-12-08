@@ -101,6 +101,13 @@ export class CatalogoUseCase {
       void this.registrarBusca(userId, busca, coordenadas.lat, coordenadas.lng);
     }
 
+    const nomePedido = (ancora?.nome ?? cidadeTxt).trim();
+    const soDaCidade = (pagina: PaginaDeLugares): PaginaDeLugares => {
+      if (!nomePedido) return pagina;
+      const items = itensDaCidade(pagina.items, nomePedido);
+      return items.length === pagina.items.length ? pagina : { ...pagina, items, total: items.length };
+    };
+
     const chaveCache = hashBusca({
       src: 'google',
       q: busca,
@@ -113,7 +120,7 @@ export class CatalogoUseCase {
       lng: coordenadas.lng,
     });
     const cached = await this.cache.ler(chaveCache);
-    if (cached) return apresentarPagina(cached);
+    if (cached) return soDaCidade(apresentarPagina(cached));
 
     const googlePage =
       busca.length === 0
@@ -136,7 +143,7 @@ export class CatalogoUseCase {
     if (googlePage.items.length === 0) {
       // Google sem billing/key/erro → OSM (digitação) ou base local (nearby vazio).
       if (busca.length > 0) {
-        return this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, coordenadas);
+        return soDaCidade(await this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, coordenadas));
       }
       const local = await this.catalogo.buscar({
         texto: '',
@@ -146,7 +153,7 @@ export class CatalogoUseCase {
         lat: coordenadas.lat,
         lng: coordenadas.lng,
       });
-      const apresentado = apresentarPagina(local);
+      const apresentado = soDaCidade(apresentarPagina(local));
       await this.cache.gravar(chaveCache, apresentado);
       return apresentado;
     }
@@ -155,14 +162,13 @@ export class CatalogoUseCase {
     for (const hit of googlePage.items) {
       items.push(await this.deGoogleHit(hit, idiomaOk, coordenadas));
     }
-    const daCidade = ancora ? itensDaCidade(items, ancora.nome) : items;
 
-    const paginaOut = apresentarPagina({
-      items: daCidade,
-      total: daCidade.length,
+    const paginaOut = soDaCidade(apresentarPagina({
+      items,
+      total: items.length,
       page: pagina,
       pageSize: tamanho,
-    });
+    }));
     await this.cache.gravar(chaveCache, paginaOut);
     return paginaOut;
   }
