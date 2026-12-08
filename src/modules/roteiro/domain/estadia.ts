@@ -26,6 +26,9 @@ export interface HospedagemNoItem {
   photoUrl: string | null;
   checkInAt: string;
   checkOutAt: string;
+  /** Relógio local do check-in e do check-out (`HH:mm`). */
+  checkInTime: string;
+  checkOutTime: string;
   nightIndex: number;
   nightsTotal: number;
 }
@@ -96,6 +99,8 @@ export function hospedagemNoItem(entrada: {
     photoUrl: entrada.photoUrl,
     checkInAt: entrada.checkInAt.toISOString(),
     checkOutAt: entrada.checkOutAt.toISOString(),
+    checkInTime: checkIn.time,
+    checkOutTime: checkOut.time,
     nightIndex,
     nightsTotal,
   };
