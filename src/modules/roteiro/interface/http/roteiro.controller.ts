@@ -27,7 +27,8 @@ import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface
 import { RoteiroUseCase } from '../../application/roteiro.use-case';
 import { mensagemCidadesDoDia, MotivoCidadesDoDia } from '../../domain/cidades-do-dia';
 import { contextoDoDia, ContextoDiaLido } from '../../domain/contexto-dia';
-import { FalhaCidadesLista, FalhaRoteiro, GeracaoLida, ResultadoCidades, RoteiroLido } from '../../domain/roteiro.port';
+import { FalhaCidadesLista, FalhaRoteiro, FalhaTransporte, GeracaoLida, ResultadoCidades, ResultadoParada, RoteiroLido } from '../../domain/roteiro.port';
+import { mensagemTransporte, MotivoTransporte } from '../../domain/transporte';
 import {
   CidadeDoDiaDto,
   CidadesDoDiaDto,
@@ -242,14 +243,19 @@ async function responderGeracao(pedido: Promise<GeracaoLida | FalhaRoteiro>): Pr
   return resultado;
 }
 
-async function responder(pedido: Promise<ResultadoCidades>): Promise<RoteiroLido> {
+async function responder(pedido: Promise<ResultadoCidades | ResultadoParada>): Promise<RoteiroLido> {
   const resultado = await pedido;
-  if (ehFalhaCidades(resultado)) throw httpDeCidades(resultado);
   if (typeof resultado === 'string') throw httpDe(resultado);
+  if (ehFalhaCidades(resultado)) throw httpDeCidades(resultado);
+  if (ehFalhaTransporte(resultado)) throw httpDeTransporte(resultado);
   return resultado;
 }
 
-function ehFalhaCidades(valor: ResultadoCidades): valor is FalhaCidadesLista {
+function ehFalhaCidades(valor: ResultadoCidades | ResultadoParada): valor is FalhaCidadesLista {
+  return typeof valor === 'object' && valor !== null && 'falha' in valor && String(valor.falha).startsWith('cidade');
+}
+
+function ehFalhaTransporte(valor: ResultadoCidades | ResultadoParada): valor is FalhaTransporte {
   return typeof valor === 'object' && valor !== null && 'falha' in valor;
 }
 
@@ -258,6 +264,12 @@ function httpDeCidades(falha: FalhaCidadesLista): HttpException {
     falha.falha === 'cidadeRepetida' ? 'repetida' : falha.falha === 'cidadeFora' ? 'fora' : 'excesso';
   const id = 'id' in falha ? falha.id : undefined;
   return new HttpException({ message: mensagemCidadesDoDia(currentLocale(), motivo, id) }, HttpStatus.UNPROCESSABLE_ENTITY);
+}
+
+function httpDeTransporte(falha: FalhaTransporte): HttpException {
+  const motivo: MotivoTransporte =
+    falha.falha === 'transporteChegada' ? 'chegada' : falha.falha === 'transporteDia' ? 'dia' : falha.falha === 'anexo' ? 'anexo' : 'datas';
+  return new HttpException({ message: mensagemTransporte(currentLocale(), motivo) }, HttpStatus.UNPROCESSABLE_ENTITY);
 }
 
 function httpDe(falha: FalhaRoteiro): HttpException {
