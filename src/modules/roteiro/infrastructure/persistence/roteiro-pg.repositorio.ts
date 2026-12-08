@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { visaoDe } from '../../../viagem/domain/visao';
 import { Papel } from '../../../viagem/domain/ports/viagem.port';
+import { apresentarTransporte, ehTransporte, validarTransporte } from '../../domain/transporte';
 import {
   CandidatoParada,
   idDestinoDoDia,
@@ -16,11 +17,13 @@ import {
   DiaLido,
   DiaNovo,
   FalhaRoteiro,
+  FalhaTransporte,
   GeracaoLida,
   ParadaLida,
   ParadaNova,
   PedidoDeGeracao,
   ResultadoCidades,
+  ResultadoParada,
   RoteiroLido,
   RoteiroRepositorio,
 } from '../../domain/roteiro.port';
@@ -134,7 +137,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     return this.montar(viagemId);
   }
 
-  async criarParada(userId: string, viagemId: string, diaId: string, parada: ParadaNova): Promise<RoteiroLido | FalhaRoteiro> {
+  async criarParada(userId: string, viagemId: string, diaId: string, parada: ParadaNova): Promise<ResultadoParada> {
     const edicao = await this.podeEditar(viagemId, userId);
     if (edicao !== 'ok') return edicao;
     const dias = await this.dados.query<{ id: string }[]>(
@@ -151,25 +154,32 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
       );
       if (lugares.length === 0) return 'parada';
     }
+    const transporte = await this.prepararTransporte(viagemId, diaId, parada);
+    if (transporte && 'falha' in transporte) return transporte;
     await this.dados.query(
       `INSERT INTO itinerary.itinerary_stops (
          itinerary_day_id, place_id, title, sort_order, start_time, end_time, duration_minutes,
-         kind, carrier, service_number, origin_label, destination_label, description)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+         kind, carrier, service_number, origin_label, destination_label, description,
+         departure_at, arrival_at, seat, attachment_doc_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
       [
         diaId,
         parada.placeId ?? null,
         parada.title,
         parada.sortOrder,
-        parada.startTime ?? null,
-        parada.endTime ?? null,
-        parada.durationMinutes ?? null,
+        transporte?.startTime ?? parada.startTime ?? null,
+        transporte?.endTime ?? parada.endTime ?? null,
+        transporte?.durationMinutes ?? parada.durationMinutes ?? null,
         parada.kind ?? 'place',
         parada.carrier ?? null,
         parada.serviceNumber ?? null,
         parada.originLabel ?? null,
         parada.destinationLabel ?? null,
         parada.description ?? null,
+        transporte?.departureAt ?? null,
+        transporte?.arrivalAt ?? null,
+        parada.seat ?? null,
+        parada.attachmentDocId ?? null,
       ],
     );
     return this.montar(viagemId);
@@ -507,6 +517,63 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     });
   }
 
+  private async prepararTransporte(
+    viagemId: string,
+    diaId: string,
+    parada: ParadaNova,
+  ): Promise<{ startTime: string; endTime: string; departureAt: string; arrivalAt: string; durationMinutes: number } | FalhaTransporte | null> {
+    if (!ehTransporte(parada.kind)) return null;
+    const ctx = await this.dados.query<{ date: string | null; fuso: string }[]>(
+      `SELECT d.date::text AS date,
+              COALESCE((
+                SELECT c.timezone
+                FROM itinerary.itinerary_day_cities dc
+                JOIN travel.trip_destinations td ON td.id = dc.trip_destination_id
+                JOIN geography.cities c ON c.id = td.city_id
+                WHERE dc.day_id = d.id AND c.timezone IS NOT NULL
+                ORDER BY dc."position"
+                LIMIT 1
+              ), 'UTC') AS fuso
+       FROM itinerary.itinerary_days d
+       JOIN itinerary.trip_itineraries i ON i.id = d.itinerary_id
+       WHERE d.id = $1 AND i.trip_id = $2`,
+      [diaId, viagemId],
+    );
+    const contexto = ctx[0];
+    const explicito = !!(parada.departureAt || parada.arrivalAt);
+    const horarioAntigo = !!(parada.startTime && parada.endTime && contexto?.date);
+    if (!explicito && !horarioAntigo) return null;
+    const validado = validarTransporte({
+      kind: parada.kind,
+      departureAt: parada.departureAt,
+      arrivalAt: parada.arrivalAt,
+      startTime: parada.startTime,
+      endTime: parada.endTime,
+      dayDate: contexto?.date ?? null,
+      timeZone: contexto?.fuso || 'UTC',
+    });
+    if (!validado.ok) {
+      if (validado.motivo === 'chegada') return { falha: 'transporteChegada' };
+      if (validado.motivo === 'dia') return { falha: 'transporteDia' };
+      return { falha: 'transporteDatas' };
+    }
+    if (parada.attachmentDocId) {
+      const docs = await this.dados.query<{ id: string }[]>(
+        `SELECT id FROM organization.trip_documents
+         WHERE id = $1 AND trip_id = $2 AND deleted_at IS NULL`,
+        [parada.attachmentDocId, viagemId],
+      );
+      if (docs.length === 0) return { falha: 'anexo' };
+    }
+    return {
+      startTime: validado.startTime,
+      endTime: validado.endTime,
+      departureAt: validado.departureAt.toISOString(),
+      arrivalAt: validado.arrivalAt.toISOString(),
+      durationMinutes: parada.durationMinutes ?? Math.round((validado.arrivalAt.getTime() - validado.departureAt.getTime()) / 60_000),
+    };
+  }
+
   private async podeEditar(viagemId: string, userId: string): Promise<'ok' | 'ausente' | 'semEdicao'> {
     const acesso = await this.acesso(viagemId, userId);
     if (!acesso) return 'ausente';
@@ -546,9 +613,20 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
               s.end_time::text AS end_time, s.duration_minutes, s.completed_at, s.enrichment_status, s.description,
               s.city, s.style, s.from_city, s.to_city,
               s.kind, s.carrier, s.service_number, s.origin_label, s.destination_label,
-              s.estimated_cost, s.ticket_url, s.planning_status, s.notes, s.is_alternative
+              s.estimated_cost, s.ticket_url, s.planning_status, s.notes, s.is_alternative,
+              s.departure_at, s.arrival_at, s.seat, s.attachment_doc_id, doc.name AS attachment_name,
+              COALESCE((
+                SELECT c.timezone
+                FROM itinerary.itinerary_day_cities dc
+                JOIN travel.trip_destinations td ON td.id = dc.trip_destination_id
+                JOIN geography.cities c ON c.id = td.city_id
+                WHERE dc.day_id = d.id AND c.timezone IS NOT NULL
+                ORDER BY dc."position"
+                LIMIT 1
+              ), 'UTC') AS fuso
        FROM itinerary.itinerary_stops s
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
+       LEFT JOIN organization.trip_documents doc ON doc.id = s.attachment_doc_id AND doc.deleted_at IS NULL
        WHERE d.itinerary_id = $1
        ORDER BY s.sort_order, s.id`,
       [roteiros[0].id],
@@ -914,7 +992,7 @@ function paradaDe(linha: ParadaLinha): ParadaLida {
   const style = linha.style ?? null;
   const fromCity = linha.from_city ?? null;
   const toCity = linha.to_city ?? null;
-  return {
+  const base: ParadaLida = {
     id: linha.id,
     placeId: linha.place_id,
     title: linha.title,
@@ -941,6 +1019,25 @@ function paradaDe(linha: ParadaLinha): ParadaLida {
     notes: linha.notes ?? null,
     isAlternative: linha.is_alternative === true,
   };
+  if (!linha.departure_at && !linha.arrival_at) return base;
+  const fuso = linha.fuso || 'UTC';
+  const partida = linha.departure_at ? new Date(linha.departure_at) : null;
+  const chegada = linha.arrival_at ? new Date(linha.arrival_at) : null;
+  if (partida && chegada) {
+    const apresentado = apresentarTransporte(partida, chegada, fuso);
+    base.departureAt = apresentado.departureAt;
+    base.arrivalAt = apresentado.arrivalAt;
+    base.arrivesNextDay = apresentado.arrivesNextDay;
+    base.startTime = apresentado.startTime;
+    base.endTime = apresentado.endTime;
+  } else {
+    base.departureAt = null;
+    base.arrivalAt = null;
+    base.arrivesNextDay = false;
+  }
+  base.seat = linha.seat ?? null;
+  base.attachment = linha.attachment_doc_id ? { id: linha.attachment_doc_id, name: linha.attachment_name ?? '' } : null;
+  return base;
 }
 
 function deslocamentoDe(linha: DeslocamentoLinha): DeslocamentoLido {
@@ -997,6 +1094,12 @@ interface ParadaLinha {
   planning_status?: string | null;
   notes?: string | null;
   is_alternative?: boolean | null;
+  departure_at?: Date | string | null;
+  arrival_at?: Date | string | null;
+  seat?: string | null;
+  attachment_doc_id?: string | null;
+  attachment_name?: string | null;
+  fuso?: string | null;
 }
 
 function codigoDe(erro: unknown): string | undefined {

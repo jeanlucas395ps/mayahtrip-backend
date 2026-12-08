@@ -7,6 +7,7 @@ import {
   ParadaNova,
   PedidoDeGeracao,
   ResultadoCidades,
+  ResultadoParada,
   ROTEIRO,
   RoteiroLido,
   RoteiroRepositorio,
@@ -46,7 +47,7 @@ export class RoteiroUseCase {
     return this.roteiros.definirCidadesDoDia(userId, viagemId, diaId, destinationIds);
   }
 
-  criarParada(userId: string, viagemId: string, diaId: string, parada: ParadaNova): Promise<RoteiroLido | FalhaRoteiro> {
+  criarParada(userId: string, viagemId: string, diaId: string, parada: ParadaNova): Promise<ResultadoParada> {
     return this.roteiros.criarParada(userId, viagemId, diaId, parada);
   }
 
@@ -162,6 +163,7 @@ export class RoteiroUseCase {
           startTime: parada.startTime ?? undefined,
         });
         if (typeof gravado === 'string') return gravado;
+        if ('falha' in gravado) return 'parada';
         roteiro = gravado;
         alvo = roteiro.days.find((item) => item.id === alvo!.id) ?? alvo;
       }

@@ -95,6 +95,29 @@ describe('RoteiroController (HTTP)', () => {
       await http().post(`${BASE}/days/d1/transfers`).send({}).expect(400);
     });
 
+    it('aceita ônibus, carro e barco e recusa chegada antes da partida', async () => {
+      const barco = {
+        title: 'Viena · Danúbio',
+        sortOrder: 0,
+        kind: 'boat',
+        originLabel: 'Viena · Danúbio',
+        destinationLabel: 'Bratislava · Danúbio',
+        departureAt: '2026-12-28T09:00:00+01:00',
+        arrivalAt: '2026-12-28T10:30:00+01:00',
+      };
+      await http().post(`${BASE}/days/d1/stops`).send(barco).expect(201);
+      expect(roteiros.criarParada).toHaveBeenCalledWith(CONTA_DE_TESTE, VIAGEM, 'd1', expect.objectContaining({ kind: 'boat', departureAt: barco.departureAt }));
+      await http().post(`${BASE}/days/d1/stops`).send({ ...barco, kind: 'bus' }).expect(201);
+      await http().post(`${BASE}/days/d1/stops`).send({ ...barco, kind: 'car' }).expect(201);
+      await http().post(`${BASE}/days/d1/stops`).send({ ...barco, kind: 'ferry' }).expect(400);
+      roteiros.criarParada.mockResolvedValue({ falha: 'transporteChegada' });
+      const recusa = await http()
+        .post(`${BASE}/days/d1/stops`)
+        .send({ ...barco, arrivalAt: '2026-12-28T08:00:00+01:00' })
+        .expect(422);
+      expect(recusa.body.message).toBe('A chegada precisa ser depois da partida.');
+    });
+
     it('otimiza, marca/desmarca como feita, remove e reordena paradas', async () => {
       await http().post(`${BASE}/optimize`).expect(201);
       expect(roteiros.otimizar).toHaveBeenCalledWith(CONTA_DE_TESTE, VIAGEM);
