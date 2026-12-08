@@ -50,6 +50,11 @@ export function validarTransporte(pedido: TransportePedido): TransporteValidado 
   };
 }
 
+export function calendarioNoFuso(data: Date, timeZone: string): { date: string; time: string } {
+  const fuso = timeZone || 'UTC';
+  return { date: dataLocal(data, fuso), time: horaLocal(data, fuso) };
+}
+
 export function apresentarTransporte(
   departure: Date,
   arrival: Date,

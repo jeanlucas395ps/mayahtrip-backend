@@ -118,6 +118,20 @@ describe('RoteiroController (HTTP)', () => {
       expect(recusa.body.message).toBe('A chegada precisa ser depois da partida.');
     });
 
+    it('aceita momento manual da hospedagem e exige o tipo do momento', async () => {
+      const momento = {
+        title: 'Pernoite',
+        sortOrder: 3,
+        kind: 'lodging',
+        lodgingId: '44444444-4444-4444-8444-444444444444',
+        lodgingMoment: 'overnight',
+        startTime: '21:00',
+      };
+      await http().post(`${BASE}/days/d1/stops`).send(momento).expect(201);
+      expect(roteiros.criarParada).toHaveBeenCalledWith(CONTA_DE_TESTE, VIAGEM, 'd1', expect.objectContaining({ lodgingMoment: 'overnight' }));
+      await http().post(`${BASE}/days/d1/stops`).send({ ...momento, lodgingMoment: undefined }).expect(400);
+    });
+
     it('otimiza, marca/desmarca como feita, remove e reordena paradas', async () => {
       await http().post(`${BASE}/optimize`).expect(201);
       expect(roteiros.otimizar).toHaveBeenCalledWith(CONTA_DE_TESTE, VIAGEM);

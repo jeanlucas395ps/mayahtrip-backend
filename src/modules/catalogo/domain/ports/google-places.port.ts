@@ -56,6 +56,8 @@ export interface GooglePlacesCliente {
     idioma: string;
     page: number;
     pageSize: number;
+    /** KAN-254: `lodging` restringe a busca a hospedagem. */
+    includedType?: string;
   }): Promise<{ items: ResultadoGooglePlace[]; total: number; temMais: boolean }>;
 
   detalhes(placeId: string, idioma: string): Promise<DetalheGooglePlace | null>;

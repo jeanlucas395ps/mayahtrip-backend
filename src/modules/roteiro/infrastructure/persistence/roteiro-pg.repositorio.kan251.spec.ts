@@ -81,6 +81,9 @@ describe('KAN-251 transporte com datas próprias', () => {
       '2026-12-28T09:30:00.000Z',
       '12A',
       DOC,
+      null,
+      null,
+      false,
     ]);
     expect(lido).toMatchObject({
       days: [
