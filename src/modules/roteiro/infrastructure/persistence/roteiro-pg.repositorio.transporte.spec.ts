@@ -49,7 +49,7 @@ describe('KAN-229 transporte', () => {
       destinationLabel: 'CDG',
     });
     const insert = chamadas.find((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'));
-    expect(insert?.[1]).toEqual(['dia', null, 'ITA AZ123', 0, '08:00', '10:10', null, 'flight', 'ITA', 'AZ123', 'FCO', 'CDG', null]);
+    expect(insert?.[1]).toEqual(['dia', null, 'ITA AZ123', 0, '08:00', '10:10', null, 'flight', 'ITA', 'AZ123', 'FCO', 'CDG', null, null, null, null, null]);
     expect(lido).toMatchObject({
       days: [
         {

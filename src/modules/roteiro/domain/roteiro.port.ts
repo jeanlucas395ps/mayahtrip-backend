@@ -25,6 +25,12 @@ export interface ParadaLida {
   planningStatus?: string | null;
   notes?: string | null;
   isAlternative?: boolean;
+  /** KAN-251: instante da partida no fuso da cidade, quando o item é transporte. */
+  departureAt?: string | null;
+  arrivalAt?: string | null;
+  seat?: string | null;
+  attachment?: { id: string; name: string } | null;
+  arrivesNextDay?: boolean;
 }
 
 export interface DeslocamentoLido {
@@ -68,7 +74,7 @@ export interface ParadaNova {
   endTime?: string;
   durationMinutes?: number;
   placeId?: string;
-  /** `flight` ou `train` (KAN-229). Ausente = lugar. */
+  /** `flight`, `train`, `bus`, `car` ou `boat` (KAN-229, KAN-251). Ausente = lugar. */
   kind?: string;
   carrier?: string;
   serviceNumber?: string;
@@ -76,6 +82,11 @@ export interface ParadaNova {
   destinationLabel?: string;
   /** Endereço livre quando a parada não vem do catálogo (KAN-231). */
   description?: string;
+  /** ISO com fuso. Obrigatório no transporte quando o dia não tem data para combinar com startTime. */
+  departureAt?: string;
+  arrivalAt?: string;
+  seat?: string;
+  attachmentDocId?: string;
 }
 
 export interface DeslocamentoNovo {
@@ -93,6 +104,14 @@ export type FalhaCidadesLista =
 export type FalhaRoteiro = 'ausente' | 'semEdicao' | 'dia' | 'parada' | 'destino' | 'longa' | 'roteiro';
 
 export type ResultadoCidades = RoteiroLido | FalhaRoteiro | FalhaCidadesLista;
+
+export type FalhaTransporte =
+  | { falha: 'transporteDatas' }
+  | { falha: 'transporteChegada' }
+  | { falha: 'transporteDia' }
+  | { falha: 'anexo' };
+
+export type ResultadoParada = RoteiroLido | FalhaRoteiro | FalhaTransporte;
 
 export interface PedidoDeGeracao {
   interests?: string[];
@@ -120,7 +139,7 @@ export interface RoteiroRepositorio {
     diaId: string,
     destinationIds: string[],
   ): Promise<ResultadoCidades>;
-  criarParada(userId: string, viagemId: string, diaId: string, parada: ParadaNova): Promise<RoteiroLido | FalhaRoteiro>;
+  criarParada(userId: string, viagemId: string, diaId: string, parada: ParadaNova): Promise<ResultadoParada>;
   criarDeslocamento(userId: string, viagemId: string, diaId: string, deslocamento: DeslocamentoNovo): Promise<RoteiroLido | FalhaRoteiro>;
   marcarFeito(userId: string, viagemId: string, paradaId: string, feito: boolean): Promise<RoteiroLido | FalhaRoteiro>;
   removerParada(userId: string, viagemId: string, paradaId: string): Promise<RoteiroLido | FalhaRoteiro>;

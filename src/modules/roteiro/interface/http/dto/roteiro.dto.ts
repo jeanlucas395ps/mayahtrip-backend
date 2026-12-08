@@ -74,8 +74,8 @@ export class ParadaDto {
   endTime?: string;
 
   @IsOptional()
-  @IsIn(['flight', 'train', 'lodging', 'custom'])
-  kind?: 'flight' | 'train' | 'lodging' | 'custom';
+  @IsIn(['flight', 'train', 'bus', 'car', 'boat', 'lodging', 'custom'])
+  kind?: 'flight' | 'train' | 'bus' | 'car' | 'boat' | 'lodging' | 'custom';
 
   @IsOptional()
   @IsString()
@@ -101,6 +101,23 @@ export class ParadaDto {
   @IsString()
   @MaxLength(180)
   destinationLabel?: string;
+
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})$/)
+  departureAt?: string;
+
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})$/)
+  arrivalAt?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  seat?: string;
+
+  @IsOptional()
+  @IsUUID('4')
+  attachmentDocId?: string;
 
   @IsOptional()
   @Type(() => Number)
