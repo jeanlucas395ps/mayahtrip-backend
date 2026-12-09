@@ -37,7 +37,9 @@ import { ViagensAdminController } from './interface/http/controllers/viagens-adm
 import { CatalogoAdminController } from './interface/http/controllers/catalogo-admin.controller';
 import { AdminController } from './interface/http/controllers/admin.controller';
 import { AsaasWebhookController } from './interface/http/controllers/asaas-webhook.controller';
+import { LogChamadasService } from '../../common/logging/log-chamadas.service';
 import { AdminGuard } from './interface/http/guards/admin.guard';
+import { LogsChamadasAdminController } from './interface/http/controllers/logs-chamadas-admin.controller';
 
 @Module({
   imports: [
@@ -52,7 +54,7 @@ import { AdminGuard } from './interface/http/guards/admin.guard';
       }),
     }),
   ],
-  controllers: [AdminController, CatalogoAdminController, ViagensAdminController, MalaAdminController, ModeracaoController, AsaasWebhookController],
+  controllers: [AdminController, CatalogoAdminController, ViagensAdminController, MalaAdminController, ModeracaoController, AsaasWebhookController, LogsChamadasAdminController],
   exports: [AdminGuard, SessaoAdminUseCase, SESSAO_ADMIN],
   providers: [
     PlanosUseCase,
@@ -63,6 +65,7 @@ import { AdminGuard } from './interface/http/guards/admin.guard';
     ViagensAdminUseCase,
     MalaAdminUseCase,
     ModeracaoUseCase,
+    LogChamadasService,
     AdminGuard,
     { provide: PLANOS, useClass: PlanosPgRepositorio },
     { provide: SESSAO_ADMIN, useClass: SessaoAdminPgRepositorio },
@@ -77,9 +80,13 @@ import { AdminGuard } from './interface/http/guards/admin.guard';
 export class AdminModule implements OnModuleInit {
   private readonly log = new Logger(AdminModule.name);
 
-  constructor(@Inject(DataSource) private readonly dados: DataSource) {}
+  constructor(
+    @Inject(DataSource) private readonly dados: DataSource,
+    @Inject(LogChamadasService) private readonly logs: LogChamadasService,
+  ) {}
 
   async onModuleInit(): Promise<void> {
+    this.logs.instalar();
     const email = process.env.ADMIN_EMAIL;
     const senha = process.env.ADMIN_PASSWORD;
     if (!email || !senha) return;

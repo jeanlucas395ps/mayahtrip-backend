@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { DataSource } from 'typeorm';
 import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
 import { CatalogoUseCase } from '../../catalogo/application/catalogo.use-case';
+import { comOrigem, origemChamada } from '../../../common/logging/log-chamadas-externas';
 import {
   CandidatoParada,
   DestinoViagem,
@@ -61,6 +62,9 @@ export class GeracaoProgressivaService {
    * ou catálogo. Idempotente o suficiente para um job.
    */
   async rodar(jobId: string, viagemId: string, itineraryId: string): Promise<void> {
+    if (origemChamada.getStore() !== 'roteiro') {
+      return comOrigem('roteiro', () => this.rodar(jobId, viagemId, itineraryId));
+    }
     const iniciado = Date.now();
     const TIMEOUT_MS = 180_000;
     try {
