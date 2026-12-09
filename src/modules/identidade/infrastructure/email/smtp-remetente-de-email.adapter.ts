@@ -159,7 +159,19 @@ export class SmtpRemetenteDeEmailAdapter implements RemetenteDeEmail {
     const t = i18n.getFixedT(params.idioma.valor);
     const base = this.config.publicAppUrl.replace(/\/$/, '');
     const link = base ? `${base}/convite/${params.token}` : `/convite/${params.token}`;
-    const { assunto, text, html } = montarEmailConvite({ t, nomeDeQuemConvida: params.nomeDeQuemConvida, viagem: params.viagem, link });
+    const { assunto, text, html } = montarEmailConvite({
+      t,
+      idioma: params.idioma.valor,
+      nomeDeQuemConvida: params.nomeDeQuemConvida,
+      viagem: params.viagem,
+      link,
+      capaUrl: params.capaUrl,
+      inicio: params.inicio,
+      fim: params.fim,
+      dias: params.dias,
+      cidades: params.cidades,
+      participantes: params.participantes,
+    });
     try {
       await this.enviarComRetry({
         from: this.config.from,

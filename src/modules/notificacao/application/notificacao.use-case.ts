@@ -25,6 +25,7 @@ export class NotificacaoUseCase {
     tripId: string;
     nome: string;
     viagem: string;
+    username?: string | null;
   }): Promise<void> {
     const existentes = await this.dados.query<{ id: string }[]>(
       `SELECT id FROM notification.notifications
@@ -37,7 +38,13 @@ export class NotificacaoUseCase {
       entrada.userId,
       'trip.invite',
       { nome: entrada.nome, viagem: entrada.viagem },
-      { inviteId: entrada.inviteId, tripId: entrada.tripId, tripTitle: entrada.viagem, ...(await this.resumoDaViagem(entrada.tripId)) },
+      {
+        inviteId: entrada.inviteId,
+        tripId: entrada.tripId,
+        tripTitle: entrada.viagem,
+        username: entrada.username?.trim() || '',
+        ...(await this.resumoDaViagem(entrada.tripId)),
+      },
     );
   }
 
@@ -148,7 +155,7 @@ export class NotificacaoUseCase {
   async vincularConvitesPendentesDoEmail(userId: string, email: string): Promise<void> {
     const emailNorm = email.trim().toLowerCase();
     const convites = await this.dados.query<
-      { id: string; trip_id: string; title: string; inviter_name: string }[]
+      { id: string; trip_id: string; title: string; inviter_name: string; inviter_username: string | null }[]
     >(
       `UPDATE travel.trip_invitations i
        SET invited_user_id = $1
@@ -159,7 +166,7 @@ export class NotificacaoUseCase {
          AND (i.invited_user_id IS NULL OR i.invited_user_id = $1)
          AND t.id = i.trip_id
          AND p.user_id = i.invited_by_user_id
-       RETURNING i.id, i.trip_id, t.title, coalesce(p.display_name, 'Alguém') AS inviter_name`,
+       RETURNING i.id, i.trip_id, t.title, coalesce(p.display_name, 'Alguém') AS inviter_name, coalesce(p.username, '') AS inviter_username`,
       [userId, emailNorm],
     );
 
@@ -178,6 +185,7 @@ export class NotificacaoUseCase {
             tripId: convite.trip_id,
             inviteeUserId: userId,
             inviterName: convite.inviter_name,
+            inviterUsername: convite.inviter_username ?? '',
             tripTitle: convite.title,
           }),
         ],
@@ -189,6 +197,7 @@ export class NotificacaoUseCase {
         tripId: convite.trip_id,
         nome: convite.inviter_name,
         viagem: convite.title,
+        username: convite.inviter_username,
       });
     }
   }

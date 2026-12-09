@@ -59,7 +59,7 @@ describe('GastosUseCase', () => {
       expect(gastos.criar.mock.calls[0][2]).toMatchObject({ currency: 'BRL', splits: [expect.objectContaining({ shareAmount: 50 }), expect.anything()] });
       await esperar();
       expect(avisos.publicar).toHaveBeenCalledTimes(2);
-      expect(avisos.publicar).toHaveBeenCalledWith('u2', 'expense.shared', { nome: 'Ana', descricao: 'Jantar', viagem: 'Rio' }, { tripId: 'v', amount: '100', currency: 'brl' });
+      expect(avisos.publicar).toHaveBeenCalledWith('u2', 'expense.shared', { nome: 'Ana', descricao: 'Jantar', viagem: 'Rio' }, { tripId: 'v', amount: '100', currency: 'brl', username: '' });
     });
 
     it('descrição do aviso cai para description, depois para valor', async () => {

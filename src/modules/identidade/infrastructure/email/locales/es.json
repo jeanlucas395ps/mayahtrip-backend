@@ -2,28 +2,52 @@
   "codigoVerificacao": {
     "cadastro": {
       "assunto": "Tu código de verificación de MayahTrip",
-      "preCabecalho": "Usa el código abajo para confirmar tu cuenta.",
-      "titulo": "Confirma tu cuenta",
-      "corpo": "¡Hola, {{nome}}! Usa el código abajo para confirmar tu cuenta de MayahTrip.",
-      "validade": "Este código es válido por {{minutos}} minutos."
+      "preCabecalho": "Usa el código de abajo para confirmar tu cuenta.",
+      "kicker": "Bienvenido a bordo",
+      "tituloLinha1": "Falta un",
+      "tituloLinha2": "código.",
+      "corpo": "Hola, {{nome}}. Escribe este código en la app para confirmar tu cuenta y empezar a planear.",
+      "validade": "Válido por {{minutos}} minutos",
+      "naoFoiVoceTitulo": "¿No fuiste tú?",
+      "naoFoiVoceTexto": "Puedes ignorar este correo. Sin el código, nadie entra en tu cuenta.",
+      "maya": "En cuanto entres, armo el itinerario contigo.",
+      "mayaCargo": "tu asistente de viaje"
     },
     "recuperacao": {
       "assunto": "Tu código para restablecer la contraseña",
-      "preCabecalho": "Usa el código abajo para crear una nueva contraseña.",
-      "titulo": "Restablece tu contraseña",
-      "corpo": "¡Hola, {{nome}}! Usa el código abajo para crear una nueva contraseña de tu cuenta de MayahTrip.",
-      "validade": "Este código es válido por {{minutos}} minutos."
+      "preCabecalho": "Usa el código de abajo para crear una nueva contraseña.",
+      "kicker": "Tu cuenta",
+      "tituloLinha1": "Nueva",
+      "tituloLinha2": "contraseña.",
+      "corpo": "Hola, {{nome}}. Escribe este código en la app para crear una nueva contraseña.",
+      "validade": "Válido por {{minutos}} minutos",
+      "naoFoiVoceTitulo": "¿No fuiste tú?",
+      "naoFoiVoceTexto": "Puedes ignorar este correo. Tu contraseña sigue igual."
     }
   },
   "convite": {
     "assunto": "{{nome}} te invitó a un viaje",
-    "preCabecalho": "Recibiste una invitación de viaje en MayahTrip.",
-    "titulo": "¡Te invitaron a un viaje!",
-    "corpo": "{{nome}} te invitó al viaje {{viagem}}.",
-    "cta": "Ver invitación",
-    "linkAviso": "Este enlace es de un solo uso y no caduca:"
-  },
-  "comum": {
-    "ajudaRodape": "Si no pediste esto, puedes ignorar este correo con seguridad."
+    "preCabecalho": "{{nome}} te invitó a {{viagem}}.",
+    "alguem": "Alguien",
+    "viagemSemNome": "un viaje",
+    "convidou": "te invitó a un viaje",
+    "tituloLinha1": "¿Planeamos",
+    "tituloLinha2": "juntos?",
+    "datasADefinir": "Fechas por definir",
+    "periodoDias": "{{dias}} días",
+    "pessoasUma": "{{nome}} + 1",
+    "pessoasVarias": "{{nome}} + {{n}}",
+    "corpo": "{{nome}} te invitó a <strong>{{viagem}}</strong>. El itinerario, los gastos y la maleta quedan en el mismo lugar.",
+    "cta": "Ver invitación →",
+    "linkAviso": "Si el botón no abre, copia este enlace:",
+    "secao": "Lo que hacen juntos",
+    "recurso1Forte": "Itinerario",
+    "recurso1Resto": "día a día, con horarios y mapa.",
+    "recurso2Forte": "Gastos",
+    "recurso2Resto": "repartidos entre quienes vayan.",
+    "recurso3Forte": "Maleta",
+    "recurso3Resto": "una sola lista, sin repetir.",
+    "naoFoiVoceTitulo": "¿No conoces a {{nome}}?",
+    "naoFoiVoceTexto": "Ignora este correo. No se crea nada en tu cuenta hasta que aceptes."
   }
 }
