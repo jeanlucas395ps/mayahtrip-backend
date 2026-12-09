@@ -3,27 +3,51 @@
     "cadastro": {
       "assunto": "Your MayahTrip verification code",
       "preCabecalho": "Use the code below to confirm your account.",
-      "titulo": "Confirm your account",
-      "corpo": "Hi, {{nome}}! Use the code below to confirm your MayahTrip account.",
-      "validade": "This code is valid for {{minutos}} minutes."
+      "kicker": "Welcome aboard",
+      "tituloLinha1": "One code",
+      "tituloLinha2": "to go.",
+      "corpo": "Hi, {{nome}}. Enter this code in the app to confirm your account and start planning.",
+      "validade": "Valid for {{minutos}} minutes",
+      "naoFoiVoceTitulo": "Wasn't you?",
+      "naoFoiVoceTexto": "You can ignore this email. Without the code, nobody gets into your account.",
+      "maya": "Once you're in, I'll build the itinerary with you.",
+      "mayaCargo": "your travel assistant"
     },
     "recuperacao": {
       "assunto": "Your password reset code",
       "preCabecalho": "Use the code below to create a new password.",
-      "titulo": "Reset your password",
-      "corpo": "Hi, {{nome}}! Use the code below to create a new password for your MayahTrip account.",
-      "validade": "This code is valid for {{minutos}} minutes."
+      "kicker": "Your account",
+      "tituloLinha1": "A new",
+      "tituloLinha2": "password.",
+      "corpo": "Hi, {{nome}}. Enter this code in the app to create a new password.",
+      "validade": "Valid for {{minutos}} minutes",
+      "naoFoiVoceTitulo": "Wasn't you?",
+      "naoFoiVoceTexto": "You can ignore this email. Your password stays the same."
     }
   },
   "convite": {
     "assunto": "{{nome}} invited you to a trip",
-    "preCabecalho": "You received a trip invite on MayahTrip.",
-    "titulo": "You've been invited to a trip!",
-    "corpo": "{{nome}} invited you to the trip {{viagem}}.",
-    "cta": "View invite",
-    "linkAviso": "This link works once and does not expire:"
-  },
-  "comum": {
-    "ajudaRodape": "If you didn't request this, you can safely ignore this email."
+    "preCabecalho": "{{nome}} invited you to {{viagem}}.",
+    "alguem": "Someone",
+    "viagemSemNome": "a trip",
+    "convidou": "invited you on a trip",
+    "tituloLinha1": "Let's plan",
+    "tituloLinha2": "together?",
+    "datasADefinir": "Dates to be set",
+    "periodoDias": "{{dias}} days",
+    "pessoasUma": "{{nome}} + 1",
+    "pessoasVarias": "{{nome}} + {{n}}",
+    "corpo": "{{nome}} invited you to <strong>{{viagem}}</strong>. The itinerary, expenses and packing list live in one place.",
+    "cta": "View invite →",
+    "linkAviso": "If the button doesn't open, copy this link:",
+    "secao": "What you do together",
+    "recurso1Forte": "Itinerary",
+    "recurso1Resto": "day by day, with times and a map.",
+    "recurso2Forte": "Expenses",
+    "recurso2Resto": "split with whoever is coming.",
+    "recurso3Forte": "Packing",
+    "recurso3Resto": "one list, nothing repeated.",
+    "naoFoiVoceTitulo": "Don't know {{nome}}?",
+    "naoFoiVoceTexto": "Ignore this email. Nothing is created on your account until you accept."
   }
 }

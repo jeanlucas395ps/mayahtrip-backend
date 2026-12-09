@@ -17,6 +17,12 @@ export interface EnviarConviteParams {
   viagem: string;
   token: string;
   idioma: Idioma;
+  capaUrl?: string | null;
+  inicio?: string | null;
+  fim?: string | null;
+  dias?: number | null;
+  cidades?: string[];
+  participantes?: number | null;
 }
 
 /**

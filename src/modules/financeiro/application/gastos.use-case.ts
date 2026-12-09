@@ -126,8 +126,8 @@ export class GastosUseCase {
   /** Notifica demais membros da viagem (não o autor). */
   private async avisarGastoRelevante(userId: string, viagemId: string, entrada: EntradaDeGasto): Promise<void> {
     if (!this.avisos) return;
-    const meta = await this.dados.query<{ title: string; nome: string }[]>(
-      `SELECT t.title, coalesce(p.display_name, 'Alguém') AS nome
+    const meta = await this.dados.query<{ title: string; nome: string; username: string | null }[]>(
+      `SELECT t.title, coalesce(p.display_name, 'Alguém') AS nome, coalesce(p.username, '') AS username
        FROM travel.trips t
        LEFT JOIN identity.user_profiles p ON p.user_id = $2
        WHERE t.id = $1 AND t.deleted_at IS NULL`,
@@ -151,7 +151,7 @@ export class GastosUseCase {
         m.user_id,
         'expense.shared',
         { nome: meta[0].nome, descricao, viagem: meta[0].title },
-        { tripId: viagemId, amount: String(entrada.amount), currency: entrada.currency },
+        { tripId: viagemId, amount: String(entrada.amount), currency: entrada.currency, username: meta[0].username?.trim() || '' },
       );
     }
   }

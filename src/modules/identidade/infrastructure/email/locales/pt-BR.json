@@ -3,27 +3,51 @@
     "cadastro": {
       "assunto": "Seu código de verificação MayahTrip",
       "preCabecalho": "Use o código abaixo para confirmar sua conta.",
-      "titulo": "Confirme sua conta",
-      "corpo": "Olá, {{nome}}! Use o código abaixo para confirmar sua conta MayahTrip.",
-      "validade": "Esse código é válido por {{minutos}} minutos."
+      "kicker": "Bem-vindo a bordo",
+      "tituloLinha1": "Falta um",
+      "tituloLinha2": "código.",
+      "corpo": "Oi, {{nome}}. Digite este código no app para confirmar sua conta e começar a planejar.",
+      "validade": "Válido por {{minutos}} minutos",
+      "naoFoiVoceTitulo": "Não foi você?",
+      "naoFoiVoceTexto": "Pode ignorar este e-mail. Sem o código, ninguém acessa sua conta.",
+      "maya": "Assim que entrar, eu monto o roteiro com você.",
+      "mayaCargo": "sua assistente de viagem"
     },
     "recuperacao": {
       "assunto": "Seu código para redefinir a senha",
       "preCabecalho": "Use o código abaixo para criar uma nova senha.",
-      "titulo": "Redefinir sua senha",
-      "corpo": "Olá, {{nome}}! Use o código abaixo para criar uma nova senha da sua conta MayahTrip.",
-      "validade": "Esse código é válido por {{minutos}} minutos."
+      "kicker": "Sua conta",
+      "tituloLinha1": "Nova",
+      "tituloLinha2": "senha.",
+      "corpo": "Oi, {{nome}}. Digite este código no app para criar uma nova senha.",
+      "validade": "Válido por {{minutos}} minutos",
+      "naoFoiVoceTitulo": "Não foi você?",
+      "naoFoiVoceTexto": "Pode ignorar este e-mail. Sua senha continua a mesma."
     }
   },
   "convite": {
     "assunto": "{{nome}} te convidou para uma viagem",
-    "preCabecalho": "Você recebeu um convite de viagem no MayahTrip.",
-    "titulo": "Você foi convidado para uma viagem!",
-    "corpo": "{{nome}} te convidou para a viagem {{viagem}}.",
-    "cta": "Ver convite",
-    "linkAviso": "O link é de uso único e não tem prazo para expirar:"
-  },
-  "comum": {
-    "ajudaRodape": "Se você não pediu isso, pode ignorar este e-mail com segurança."
+    "preCabecalho": "{{nome}} te chamou para {{viagem}}.",
+    "alguem": "Alguém",
+    "viagemSemNome": "uma viagem",
+    "convidou": "te convidou para uma viagem",
+    "tituloLinha1": "Bora planejar",
+    "tituloLinha2": "juntos?",
+    "datasADefinir": "Datas a definir",
+    "periodoDias": "{{dias}} dias",
+    "pessoasUma": "{{nome}} + 1",
+    "pessoasVarias": "{{nome}} + {{n}}",
+    "corpo": "{{nome}} te chamou para <strong>{{viagem}}</strong>. O roteiro, os gastos e a mala ficam no mesmo lugar.",
+    "cta": "Ver convite →",
+    "linkAviso": "Se o botão não abrir, copie este link:",
+    "secao": "O que vocês fazem juntos",
+    "recurso1Forte": "Roteiro",
+    "recurso1Resto": "dia a dia, com horários e mapa.",
+    "recurso2Forte": "Gastos",
+    "recurso2Resto": "divididos entre quem for.",
+    "recurso3Forte": "Mala",
+    "recurso3Resto": "uma lista só, sem item repetido.",
+    "naoFoiVoceTitulo": "Não conhece {{nome}}?",
+    "naoFoiVoceTexto": "Ignore este e-mail. Nada é criado na sua conta sem você aceitar."
   }
 }

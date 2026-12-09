@@ -901,6 +901,12 @@ async function gravarConvites(
 ): Promise<ConviteParaEnviar[]> {
   const enviados: ConviteParaEnviar[] = [];
   const idiomaDeQuemConvida = await idiomaDe(tx, convidadoPor);
+  const contexto = await contextoDoConvite(tx, viagemId);
+  const perfis = await tx.query<{ username: string | null }[]>(
+    `SELECT username FROM identity.user_profiles WHERE user_id = $1`,
+    [convidadoPor],
+  );
+  const usernameDeQuemConvida = perfis[0]?.username?.trim() || '';
   // KAN-158: nome provisório genérico (Viajante N), nunca a local-part do e-mail.
   const nomes = await tx.query<{ display_name: string }[]>(
     `SELECT display_name FROM travel.trip_participants WHERE trip_id = $1 AND removed_at IS NULL`,
@@ -969,6 +975,7 @@ async function gravarConvites(
             tripId: viagemId,
             inviteeUserId: conta.id,
             inviterName: nomeDeQuemConvida,
+            inviterUsername: usernameDeQuemConvida,
             tripTitle: titulo,
           }),
         ],
@@ -983,9 +990,44 @@ async function gravarConvites(
       inviteId,
       tripId: viagemId,
       inviteeUserId: conta?.id ?? null,
+      inicio: contexto.inicio,
+      fim: contexto.fim,
+      dias: contexto.dias,
+      cidades: contexto.cidades,
+      participantes: contexto.participantes,
     });
   }
   return enviados;
+}
+
+async function contextoDoConvite(
+  tx: { query: DataSource['query'] },
+  viagemId: string,
+): Promise<{ inicio: string | null; fim: string | null; dias: number | null; cidades: string[]; participantes: number }> {
+  const linhas = await tx.query<{ start_date: string | Date | null; end_date: string | Date | null; duration_days: number | null; pessoas: string }[]>(
+    `SELECT t.start_date, t.end_date, t.duration_days,
+            (SELECT count(*)::text FROM travel.trip_participants p
+              WHERE p.trip_id = t.id AND p.removed_at IS NULL AND p.user_id IS NOT NULL) AS pessoas
+     FROM travel.trips t WHERE t.id = $1`,
+    [viagemId],
+  );
+  const cidades = await tx.query<{ nome: string | null }[]>(
+    `SELECT COALESCE(c.name, d.custom_name) AS nome
+     FROM travel.trip_destinations d
+     LEFT JOIN geography.cities c ON c.id = d.city_id
+     WHERE d.trip_id = $1
+     ORDER BY d.sort_order, d.id`,
+    [viagemId],
+  );
+  const linha = linhas[0];
+  const dias = linha?.duration_days;
+  return {
+    inicio: dataDe(linha?.start_date ?? null),
+    fim: dataDe(linha?.end_date ?? null),
+    dias: typeof dias === 'number' && dias > 0 ? dias : null,
+    cidades: cidades.map((cidade) => cidade.nome?.trim() ?? '').filter(Boolean),
+    participantes: Number(linha?.pessoas ?? 0) || 0,
+  };
 }
 
 async function idiomaDe(tx: { query: DataSource['query'] }, userId: string): Promise<IdiomaDoConvite> {

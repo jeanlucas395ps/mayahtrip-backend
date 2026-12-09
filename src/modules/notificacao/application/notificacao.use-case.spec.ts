@@ -101,7 +101,7 @@ describe('NotificacaoUseCase', () => {
       await uc.publicarConviteViagem(convite);
       const parametros = banco.executadas('INSERT INTO notification.notifications')[0].parametros;
       expect(parametros[1]).toBe('trip.invite');
-      expect(JSON.parse(parametros[4] as string)).toEqual({ inviteId: 'i1', tripId: 't1', tripTitle: 'Rio' });
+      expect(JSON.parse(parametros[4] as string)).toEqual({ inviteId: 'i1', tripId: 't1', tripTitle: 'Rio', username: '' });
     });
   });
 
@@ -137,7 +137,7 @@ describe('NotificacaoUseCase', () => {
       expect(banco.executadas('UPDATE travel.trip_invitations')[0].parametros).toEqual(['u1', 'eu@x.com']);
       const [aggregateId, payload] = banco.executadas('platform.outbox_events')[0].parametros;
       expect(aggregateId).toBe('i1');
-      expect(JSON.parse(payload as string)).toEqual({ inviteId: 'i1', tripId: 't1', inviteeUserId: 'u1', inviterName: 'Ana', tripTitle: 'Rio' });
+      expect(JSON.parse(payload as string)).toEqual({ inviteId: 'i1', tripId: 't1', inviteeUserId: 'u1', inviterName: 'Ana', inviterUsername: '', tripTitle: 'Rio' });
       expect(banco.executadas("payload->>'inviteId'")).toHaveLength(1); // já notificado → não duplica o sino
     });
 
