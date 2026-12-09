@@ -12,6 +12,7 @@ type PayloadConvite = {
   tripId?: string;
   inviteeUserId?: string;
   inviterName?: string;
+  inviterUsername?: string;
   tripTitle?: string;
 };
 
@@ -108,6 +109,7 @@ export class TripInviteConsumerService implements OnModuleInit, OnModuleDestroy 
       tripId: body.tripId ?? '',
       nome: body.inviterName ?? 'Alguém',
       viagem: body.tripTitle ?? 'viagem',
+      ...(body.inviterUsername ? { username: body.inviterUsername } : {}),
     });
 
     await this.dados.query(

@@ -314,6 +314,11 @@ export class ViagemUseCase {
         viagem: convite.titulo,
         token: convite.token,
         idioma: new Idioma(convite.idioma),
+        inicio: convite.inicio,
+        fim: convite.fim,
+        dias: convite.dias,
+        cidades: convite.cidades,
+        participantes: convite.participantes,
       });
     }
   }

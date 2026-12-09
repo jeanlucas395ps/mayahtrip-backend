@@ -84,6 +84,11 @@ export interface ConviteParaEnviar {
   tripId: string;
   /** Preenchido só quando o e-mail já tem conta MayahTrip. */
   inviteeUserId: string | null;
+  inicio?: string | null;
+  fim?: string | null;
+  dias?: number | null;
+  cidades?: string[];
+  participantes?: number | null;
 }
 
 export interface ConviteAberto {
