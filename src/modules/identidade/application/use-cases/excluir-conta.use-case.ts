@@ -39,7 +39,7 @@ export class ExcluirContaUseCase {
     @Inject(VALIDADOR_TOKEN_GOOGLE) private readonly google: ValidadorTokenGoogle,
     @Inject(VALIDADOR_TOKEN_APPLE) private readonly apple: ValidadorTokenApple,
     @Inject(TROCA_CODIGO_APPLE) private readonly troca: TrocaCodigoApple,
-    private readonly sessao: SessaoDeAcesso,
+    @Inject(SessaoDeAcesso) private readonly sessao: SessaoDeAcesso,
     @Inject(ARMAZENAMENTO) private readonly armazenamento: ArmazenamentoDeArquivo,
   ) {}
 

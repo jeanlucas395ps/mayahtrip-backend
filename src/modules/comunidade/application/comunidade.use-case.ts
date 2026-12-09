@@ -55,7 +55,7 @@ export class ComunidadeUseCase {
     @Inject(COMUNIDADE) private readonly comunidade: ComunidadeRepositorio,
     @Inject(ARMAZENAMENTO) private readonly arquivos: ArmazenamentoDeArquivo,
     @Inject(NotificacaoUseCase) private readonly avisos: NotificacaoUseCase,
-    private readonly catalogo: CatalogoUseCase,
+    @Inject(CatalogoUseCase) private readonly catalogo: CatalogoUseCase,
     private readonly moderacao = new ModeracaoTextoService(),
   ) {}
 
