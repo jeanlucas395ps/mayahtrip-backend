@@ -29,6 +29,8 @@ export function validarJwtApple(params: {
   agoraSegundos: number;
   audiencias: string[];
   chavePublica: KeyObject;
+  /** A troca do authorization code devolve um id_token sem a claim nonce. */
+  exigirNonce?: boolean;
 }): ResultadoAppleJwt {
   const partes = params.token.split('.');
   if (partes.length !== 3 || partes.some((parte) => parte.length === 0)) {
@@ -68,8 +70,10 @@ export function validarJwtApple(params: {
   if (exp === null || exp + FOLGA_SEGUNDOS < params.agoraSegundos) return { ok: false, motivo: 'expirado' };
   if (iat === null || iat > params.agoraSegundos + FOLGA_SEGUNDOS) return { ok: false, motivo: 'iat' };
 
-  const esperado = createHash('sha256').update(params.nonce).digest('hex');
-  if (typeof payload.nonce !== 'string' || payload.nonce !== esperado) return { ok: false, motivo: 'nonce' };
+  if (params.exigirNonce !== false) {
+    const esperado = createHash('sha256').update(params.nonce).digest('hex');
+    if (typeof payload.nonce !== 'string' || payload.nonce !== esperado) return { ok: false, motivo: 'nonce' };
+  }
 
   const sub = typeof payload.sub === 'string' ? payload.sub.trim() : '';
   if (!sub) return { ok: false, motivo: 'sub' };

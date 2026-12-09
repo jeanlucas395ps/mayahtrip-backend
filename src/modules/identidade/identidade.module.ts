@@ -9,6 +9,7 @@ import { MetricsModule } from '../../common/logging/metrics.module';
 import { ConfirmarContaUseCase, ReenviarCodigoUseCase } from './application/use-cases/confirmar-conta.use-case';
 import { CriarContaUseCase, CODIGO_TTL_MINUTOS } from './application/use-cases/criar-conta.use-case';
 import { EntrarComAppleUseCase } from './application/use-cases/entrar-com-apple.use-case';
+import { ExcluirContaUseCase } from './application/use-cases/excluir-conta.use-case';
 import { EntrarComGoogleUseCase, EntrarComSenhaUseCase } from './application/use-cases/entrar.use-case';
 import { VerificarEmailDisponivelUseCase } from './application/use-cases/verificar-email-disponivel.use-case';
 import { VerificarUsernameDisponivelUseCase } from './application/use-cases/verificar-username-disponivel.use-case';
@@ -26,6 +27,7 @@ import { SessaoDeAcesso } from './application/sessao-de-acesso';
 import { ARMAZENAMENTO } from './domain/ports/armazenamento.port';
 import { CODIGO_HANDOFF_REPOSITORIO } from './domain/ports/codigo-handoff-repositorio.port';
 import { CONTA_REPOSITORIO } from './domain/ports/conta-repositorio.port';
+import { EXCLUSAO_CONTA } from './domain/ports/exclusao-conta.port';
 import { DOCUMENTO_REPOSITORIO } from './domain/ports/documento-repositorio.port';
 import { VISITA_REPOSITORIO } from './domain/ports/visita-repositorio.port';
 import { HASH_DE_SENHA } from './domain/ports/hash-de-senha.port';
@@ -50,6 +52,7 @@ import { SharpPreparadorDeAvatar } from './infrastructure/image/sharp-preparador
 import { IpapiLocalizador } from './infrastructure/location/ipapi-localizador';
 import { CodigoHandoffTypeOrmRepositorio } from './infrastructure/persistence/repositories/codigo-handoff-typeorm.repositorio';
 import { ContaTypeOrmRepositorio } from './infrastructure/persistence/repositories/conta-typeorm.repositorio';
+import { ExclusaoContaTypeOrmRepositorio } from './infrastructure/persistence/repositories/exclusao-conta-typeorm.repositorio';
 import { DocumentoTypeOrmRepositorio } from './infrastructure/persistence/repositories/documento-typeorm.repositorio';
 import { VisitaTypeOrmRepositorio } from './infrastructure/persistence/repositories/visita-typeorm.repositorio';
 import { PerfilTypeOrmRepositorio } from './infrastructure/persistence/repositories/perfil-typeorm.repositorio';
@@ -66,6 +69,7 @@ import { GcsArmazenamento } from './infrastructure/storage/gcs-armazenamento.ada
 import { LocalArmazenamento } from './infrastructure/storage/local-armazenamento.adapter';
 import { SistemaRelogioAdapter } from './infrastructure/time/sistema-relogio.adapter';
 import { AuthController } from './interface/http/controllers/auth.controller';
+import { ExcluirContaController } from './interface/http/controllers/excluir-conta.controller';
 import { MeuPerfilController, PerfilPublicoController } from './interface/http/controllers/perfil.controller';
 import { DocumentoController } from './interface/http/controllers/documento.controller';
 import { VisitasController } from './interface/http/controllers/visitas.controller';
@@ -84,7 +88,7 @@ import { AccessTokenGuard, AccessTokenOpcionalGuard } from './interface/http/gua
       }),
     }),
   ],
-  controllers: [AuthController, MeuPerfilController, PerfilPublicoController, PreferenciaController, DocumentoController, VisitasController],
+  controllers: [AuthController, MeuPerfilController, PerfilPublicoController, PreferenciaController, DocumentoController, VisitasController, ExcluirContaController],
   providers: [
     CriarContaUseCase,
     VerificarEmailDisponivelUseCase,
@@ -94,6 +98,7 @@ import { AccessTokenGuard, AccessTokenOpcionalGuard } from './interface/http/gua
     EntrarComSenhaUseCase,
     EntrarComGoogleUseCase,
     EntrarComAppleUseCase,
+    ExcluirContaUseCase,
     EmitirHandoffUseCase,
     TrocarHandoffUseCase,
     PedirCodigoDeSenhaUseCase,
@@ -107,6 +112,7 @@ import { AccessTokenGuard, AccessTokenOpcionalGuard } from './interface/http/gua
     AccessTokenGuard,
     AccessTokenOpcionalGuard,
     { provide: CONTA_REPOSITORIO, useClass: ContaTypeOrmRepositorio },
+    { provide: EXCLUSAO_CONTA, useClass: ExclusaoContaTypeOrmRepositorio },
     { provide: SESSAO_REPOSITORIO, useClass: SessaoTypeOrmRepositorio },
     { provide: PERFIL_REPOSITORIO, useClass: PerfilTypeOrmRepositorio },
     { provide: PREFERENCIA_REPOSITORIO, useClass: PreferenciaTypeOrmRepositorio },
