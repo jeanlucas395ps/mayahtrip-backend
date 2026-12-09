@@ -114,7 +114,8 @@ export type FalhaComunidade =
   | 'nivel'
   | 'pedido'
   | 'categoria'
-  | 'alvo';
+  | 'alvo'
+  | 'conteudo';
 
 export interface ComunidadeRepositorio {
   feed(userId: string | null, aba: AbaDoFeed, paginacao?: FeedPaginacao): Promise<FeedResposta>;
