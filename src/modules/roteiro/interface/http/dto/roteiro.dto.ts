@@ -186,6 +186,15 @@ export class PlanejamentoParadaDto {
   description?: string;
 }
 
+/** KAN-281: posição visível em que o Desfazer devolve a parada. */
+export class RestaurarParadaDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  sortOrder?: number;
+}
+
 export class AlternativaParadaDto {
   @IsBoolean()
   alternative!: boolean;

@@ -205,7 +205,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     const edicao = await this.podeEditar(viagemId, userId);
     if (edicao !== 'ok') return edicao;
     const paradas = await this.dados.query<{ id: string }[]>(
-      `SELECT id FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1`,
+      `SELECT id FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1 AND deleted_at IS NULL`,
       [diaId],
     );
     const ids = new Set(paradas.map((parada) => parada.id));
@@ -244,12 +244,17 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     return this.montar(viagemId);
   }
 
-  async removerParada(userId: string, viagemId: string, paradaId: string): Promise<RoteiroLido | FalhaRoteiro> {
+  async removerParada(
+    userId: string,
+    viagemId: string,
+    paradaId: string,
+    alcance: 'stop' | 'stay' = 'stop',
+  ): Promise<RoteiroLido | FalhaRoteiro> {
     const edicao = await this.podeEditar(viagemId, userId);
     if (edicao !== 'ok') return edicao;
     return this.dados.transaction(async (tx) => {
-      const alvo = await tx.query<{ id: string; itinerary_day_id: string }[]>(
-        `SELECT s.id, s.itinerary_day_id
+      const alvo = await tx.query<{ id: string; itinerary_day_id: string; lodging_id: string | null; deleted_at: Date | null }[]>(
+        `SELECT s.id, s.itinerary_day_id, s.lodging_id, s.deleted_at
          FROM itinerary.itinerary_stops s
          JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
          JOIN itinerary.trip_itineraries i ON i.id = d.itinerary_id
@@ -257,17 +262,74 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
         [paradaId, viagemId],
       );
       if (alvo.length === 0) return 'parada';
-      await tx.query(`DELETE FROM itinerary.itinerary_transfers WHERE from_stop_id = $1 OR to_stop_id = $1`, [paradaId]);
-      await tx.query(`DELETE FROM itinerary.itinerary_stops WHERE id = $1`, [paradaId]);
-      await tx.query(
-        `WITH ordenadas AS (
-           SELECT id, row_number() OVER (ORDER BY sort_order, id) - 1 AS nova
-           FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1
-         )
-         UPDATE itinerary.itinerary_stops s SET sort_order = ordenadas.nova
-         FROM ordenadas WHERE s.id = ordenadas.id`,
-        [alvo[0].itinerary_day_id],
+      if (alvo[0].deleted_at) return this.montar(viagemId, tx);
+      const lodgingId = alvo[0].lodging_id;
+      if (alcance === 'stay' && lodgingId) {
+        await tx.query(
+          `UPDATE itinerary.itinerary_stops
+           SET deleted_at = clock_timestamp(), deleted_by_user_id = $2::uuid
+           WHERE lodging_id = $1 AND deleted_at IS NULL`,
+          [lodgingId, userId],
+        );
+        await tx.query(
+          `UPDATE itinerary.trip_lodgings
+           SET deleted_at = clock_timestamp(), deleted_by_user_id = $3::uuid
+           WHERE id = $1 AND trip_id = $2 AND deleted_at IS NULL`,
+          [lodgingId, viagemId, userId],
+        );
+        const dias = await tx.query<{ itinerary_day_id: string }[]>(
+          `SELECT DISTINCT itinerary_day_id FROM itinerary.itinerary_stops WHERE lodging_id = $1`,
+          [lodgingId],
+        );
+        for (const dia of dias) await renumerarParadasVivas(tx, dia.itinerary_day_id);
+      } else {
+        await tx.query(
+          `UPDATE itinerary.itinerary_stops
+           SET deleted_at = clock_timestamp(), deleted_by_user_id = $2::uuid
+           WHERE id = $1 AND deleted_at IS NULL`,
+          [paradaId, userId],
+        );
+        await renumerarParadasVivas(tx, alvo[0].itinerary_day_id);
+      }
+      return this.montar(viagemId, tx);
+    });
+  }
+
+  async restaurarParada(userId: string, viagemId: string, paradaId: string, sortOrder?: number): Promise<RoteiroLido | FalhaRoteiro> {
+    const edicao = await this.podeEditar(viagemId, userId);
+    if (edicao !== 'ok') return edicao;
+    return this.dados.transaction(async (tx) => {
+      const alvo = await tx.query<{ id: string; itinerary_day_id: string; lodging_id: string | null; deleted_at: Date | null }[]>(
+        `SELECT s.id, s.itinerary_day_id, s.lodging_id, s.deleted_at
+         FROM itinerary.itinerary_stops s
+         JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
+         JOIN itinerary.trip_itineraries i ON i.id = d.itinerary_id
+         WHERE s.id = $1 AND i.trip_id = $2`,
+        [paradaId, viagemId],
       );
+      if (alvo.length === 0) return 'parada';
+      if (!alvo[0].deleted_at) return this.montar(viagemId, tx);
+      const posicao = sortOrder ?? 0;
+      await tx.query(
+        `UPDATE itinerary.itinerary_stops
+         SET sort_order = sort_order + 1
+         WHERE itinerary_day_id = $1 AND deleted_at IS NULL AND sort_order >= $2`,
+        [alvo[0].itinerary_day_id, posicao],
+      );
+      await tx.query(
+        `UPDATE itinerary.itinerary_stops
+         SET deleted_at = NULL, deleted_by_user_id = NULL, sort_order = $2
+         WHERE id = $1`,
+        [paradaId, posicao],
+      );
+      if (alvo[0].lodging_id) {
+        await tx.query(
+          `UPDATE itinerary.trip_lodgings
+           SET deleted_at = NULL, deleted_by_user_id = NULL
+           WHERE id = $1 AND trip_id = $2`,
+          [alvo[0].lodging_id, viagemId],
+        );
+      }
       return this.montar(viagemId, tx);
     });
   }
@@ -285,7 +347,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
        FROM itinerary.itinerary_stops s
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
        JOIN itinerary.trip_itineraries i ON i.id = d.itinerary_id
-       WHERE s.id = $1 AND i.trip_id = $2`,
+       WHERE s.id = $1 AND i.trip_id = $2 AND s.deleted_at IS NULL`,
       [paradaId, viagemId],
     );
     if (alvo.length === 0) return 'parada';
@@ -355,7 +417,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
        FROM itinerary.itinerary_stops s
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
        JOIN itinerary.trip_itineraries i ON i.id = d.itinerary_id
-       WHERE s.id = $1 AND i.trip_id = $2`,
+       WHERE s.id = $1 AND i.trip_id = $2 AND s.deleted_at IS NULL`,
       [paradaId, viagemId],
     );
     if (alvo.length === 0) return 'parada';
@@ -379,7 +441,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     );
     if (dia.length === 0) return 'dia';
     const atuais = await this.dados.query<{ id: string; start_time: string | null }[]>(
-      `SELECT id, start_time::text AS start_time FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1 ORDER BY sort_order, id`,
+      `SELECT id, start_time::text AS start_time FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1 AND deleted_at IS NULL ORDER BY sort_order, id`,
       [diaId],
     );
     if (atuais.length !== stopIds.length || !atuais.every((p) => stopIds.includes(p.id))) return 'parada';
@@ -521,7 +583,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
                   ) - 1 AS nova
            FROM itinerary.itinerary_stops s
            JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
-           WHERE d.itinerary_id = $1
+           WHERE d.itinerary_id = $1 AND s.deleted_at IS NULL
          )
          UPDATE itinerary.itinerary_stops s
          SET sort_order = ordenadas.nova
@@ -648,7 +710,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
        FROM itinerary.itinerary_stops s
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
        LEFT JOIN organization.trip_documents doc ON doc.id = s.attachment_doc_id AND doc.deleted_at IS NULL
-       WHERE d.itinerary_id = $1
+       WHERE d.itinerary_id = $1 AND s.deleted_at IS NULL
        ORDER BY s.sort_order, s.id`,
       [roteiros[0].id],
     );
@@ -657,6 +719,10 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
        FROM itinerary.itinerary_transfers t
        JOIN itinerary.itinerary_days d ON d.id = t.itinerary_day_id
        WHERE d.itinerary_id = $1
+         AND (t.from_stop_id IS NULL OR NOT EXISTS (
+           SELECT 1 FROM itinerary.itinerary_stops fs WHERE fs.id = t.from_stop_id AND fs.deleted_at IS NOT NULL))
+         AND (t.to_stop_id IS NULL OR NOT EXISTS (
+           SELECT 1 FROM itinerary.itinerary_stops ts WHERE ts.id = t.to_stop_id AND ts.deleted_at IS NOT NULL))
        ORDER BY t.id`,
       [roteiros[0].id],
     );
@@ -692,6 +758,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
        LEFT JOIN travel.trip_destinations td ON td.trip_id = l.trip_id
        LEFT JOIN geography.cities c ON c.id = td.city_id
        WHERE d.itinerary_id = $1 AND s.lodging_id IS NOT NULL
+         AND s.deleted_at IS NULL AND l.deleted_at IS NULL
        ORDER BY s.id, td.sort_order NULLS LAST`,
       [roteiros[0].id],
     );
@@ -941,11 +1008,24 @@ async function garantirRoteiro(tx: { query: DataSource['query'] }, viagemId: str
   return criados[0].id;
 }
 
+async function renumerarParadasVivas(dados: { query: DataSource['query'] }, diaId: string): Promise<void> {
+  await dados.query(
+    `WITH ordenadas AS (
+       SELECT id, row_number() OVER (ORDER BY sort_order, id) - 1 AS nova
+       FROM itinerary.itinerary_stops
+       WHERE itinerary_day_id = $1 AND deleted_at IS NULL
+     )
+     UPDATE itinerary.itinerary_stops s SET sort_order = ordenadas.nova
+     FROM ordenadas WHERE s.id = ordenadas.id`,
+    [diaId],
+  );
+}
+
 async function ordenarParadasPorHorario(dados: { query: DataSource['query'] }, diaId: string): Promise<void> {
   await dados.query(
     `WITH ordenadas AS (
        SELECT id, row_number() OVER (ORDER BY (start_time IS NULL), start_time, sort_order, id) - 1 AS nova
-       FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1
+       FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1 AND deleted_at IS NULL
      )
      UPDATE itinerary.itinerary_stops s SET sort_order = ordenadas.nova
      FROM ordenadas WHERE s.id = ordenadas.id`,
