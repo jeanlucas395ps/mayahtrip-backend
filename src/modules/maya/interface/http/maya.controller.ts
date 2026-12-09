@@ -97,8 +97,11 @@ export class MayaController {
   }
 }
 
-async function responder<T>(pedido: Promise<T | 'ausente' | 'sem-agente' | 'cota' | 'viagem'>): Promise<T> {
+async function responder<T>(pedido: Promise<T | 'ausente' | 'sem-agente' | 'cota' | 'viagem' | 'consentimento'>): Promise<T> {
   const resultado = await pedido;
+  if (resultado === 'consentimento') {
+    throw new HttpException({ code: 'MAYA_CONSENT_REQUIRED' }, HttpStatus.FORBIDDEN);
+  }
   if (resultado === 'ausente') throw new HttpException({ message: 'Conversa não encontrada.' }, HttpStatus.NOT_FOUND);
   if (resultado === 'sem-agente') throw new HttpException({ message: 'Nenhum agente ativo.' }, HttpStatus.CONFLICT);
   if (resultado === 'viagem') throw new HttpException({ message: 'Viagem não encontrada.' }, HttpStatus.NOT_FOUND);
