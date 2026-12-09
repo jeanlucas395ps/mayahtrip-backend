@@ -18,7 +18,7 @@ describe('CatalogoUseCase — ficha enriquecida, pendentes e capa', () => {
   const catalogo = { lugar: vi.fn(), chaveDeMidia: vi.fn(), urlExternaDeMidia: vi.fn(), upsertDeOsm: vi.fn() };
   const arquivos = { ler: vi.fn() };
   const google = { detalhes: vi.fn(), foto: vi.fn() };
-  const cache = { lerPendente: vi.fn(), apagarPendente: vi.fn() };
+  const cache = { lerPendente: vi.fn(), gravarPendente: vi.fn(), apagarPendente: vi.fn() };
   const dados = { query: vi.fn() };
   let uc: CatalogoUseCase;
 
@@ -264,6 +264,72 @@ describe('CatalogoUseCase — ficha enriquecida, pendentes e capa', () => {
       google.foto.mockResolvedValue({ bytes: pngGrande, mime: 'image/jpeg' });
       expect(await uc.capa(ID, 'pt-BR')).toMatchObject({ mime: 'image/jpeg' });
       expect(google.foto).toHaveBeenCalledWith('ref', 800);
+    });
+  });
+
+  describe('KAN-276 enriquecimento sob demanda', () => {
+    const vazio = {
+      id: ID,
+      name: 'Cafe',
+      latitude: 1,
+      longitude: 2,
+      categorySlug: 'cafe',
+      googlePlaceId: 'gp1',
+      addresses: [],
+      openingHours: [],
+      openingHoursWeekdayText: [],
+      externalReferences: [gref({})],
+    };
+
+    it('grava horário e endereço do Places e devolve a ficha nova', async () => {
+      catalogo.lugar
+        .mockResolvedValueOnce(vazio)
+        .mockResolvedValueOnce({
+          ...vazio,
+          addresses: [{ line1: 'Rua 1', neighborhood: null }],
+          openingHoursWeekdayText: ['seg: 9–18'],
+          externalReferences: [gref({ openingHoursWeekdayText: ['seg: 9–18'] })],
+        });
+      google.detalhes.mockResolvedValue({
+        placeId: 'gp1',
+        name: 'Cafe',
+        lat: 1,
+        lng: 2,
+        types: ['cafe'],
+        photos: [],
+        address: 'Rua 1',
+        openingHoursWeekdayText: ['seg: 9–18'],
+        openingHoursPeriods: [],
+      });
+      catalogo.upsertDeOsm.mockResolvedValue(ID);
+
+      const ficha = await uc.lugar(ID, 'pt-BR', { refresh: true });
+
+      expect(catalogo.upsertDeOsm).toHaveBeenCalledWith(
+        expect.objectContaining({ line1: 'Rua 1', openingHoursWeekdayText: ['seg: 9–18'] }),
+      );
+      expect(ficha.openingHoursWeekdayText).toEqual(['seg: 9–18']);
+      expect(ficha.addresses?.[0]?.line1).toBe('Rua 1');
+    });
+
+    it('falha do Places não estoura e fica em cache por 24 h', async () => {
+      catalogo.lugar.mockResolvedValue(vazio);
+      google.detalhes.mockRejectedValue(new Error('places'));
+
+      const ficha = await uc.lugar(ID, 'pt-BR', { refresh: true });
+
+      expect(ficha.name).toBe('Cafe');
+      expect(cache.gravarPendente).toHaveBeenCalledWith(`ficha-vazia:${ID}`, { vazio: true }, 24 * 60 * 60);
+      expect(catalogo.upsertDeOsm).not.toHaveBeenCalled();
+    });
+
+    it('não chama o Places de novo dentro do cache negativo', async () => {
+      catalogo.lugar.mockResolvedValue(vazio);
+      cache.lerPendente.mockResolvedValue({ vazio: true });
+
+      await uc.lugar(ID, 'pt-BR', { refresh: true });
+
+      expect(google.detalhes).not.toHaveBeenCalled();
     });
   });
 });
