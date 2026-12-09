@@ -4,6 +4,7 @@ import { consentimentoVigente } from '../../identidade/domain/consentimento-maya
 import {
   DeslocamentoNovo,
   DiaNovo,
+  EdicaoDeParada,
   FalhaRoteiro,
   GeracaoLida,
   ParadaNova,
@@ -75,7 +76,7 @@ export class RoteiroUseCase {
     userId: string,
     viagemId: string,
     paradaId: string,
-    campos: { estimatedCost?: number | null; ticketUrl?: string | null; planningStatus?: string | null; notes?: string | null },
+    campos: EdicaoDeParada,
   ): Promise<RoteiroLido | FalhaRoteiro> {
     return this.roteiros.atualizarPlanejamento(userId, viagemId, paradaId, campos);
   }
