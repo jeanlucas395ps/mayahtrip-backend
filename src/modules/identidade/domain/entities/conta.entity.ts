@@ -2,7 +2,7 @@ import { Email } from '../value-objects/email.vo';
 import { CodigoVerificacao } from '../value-objects/codigo-verificacao.vo';
 
 export type EstadoConta = 'pendente' | 'confirmada';
-export type OrigemConta = 'senha' | 'google';
+export type OrigemConta = 'senha' | 'google' | 'apple';
 
 /** BUSINESS/02: cinco erros seguidos bloqueiam até o reenvio. */
 export const TENTATIVAS_CONFIRMACAO = 5;
@@ -31,6 +31,14 @@ interface CriarPorGoogleParams {
   criadaEm: Date;
 }
 
+interface CriarPorAppleParams {
+  id: string;
+  nome: string;
+  email: Email;
+  appleSub: string;
+  criadaEm: Date;
+}
+
 interface ReconstituirParams {
   id: string;
   nome: string;
@@ -43,6 +51,7 @@ interface ReconstituirParams {
   tentativasCodigo: number;
   googleSub: string | null;
   origem: OrigemConta;
+  appleSub?: string | null;
 }
 
 /**
@@ -62,6 +71,7 @@ export class Conta {
     private tentativas: number,
     private googleSubInterno: string | null,
     readonly origem: OrigemConta,
+    private appleSubInterno: string | null = null,
   ) {}
 
   get nome(): string {
@@ -91,6 +101,10 @@ export class Conta {
 
   get googleSub(): string | null {
     return this.googleSubInterno;
+  }
+
+  get appleSub(): string | null {
+    return this.appleSubInterno;
   }
 
   get temSenha(): boolean {
@@ -130,6 +144,24 @@ export class Conta {
     );
   }
 
+  /** Conta que só entrou com a Apple nasce confirmada e sem senha. */
+  static criarPorApple(params: CriarPorAppleParams): Conta {
+    return new Conta(
+      params.id,
+      params.nome,
+      params.email,
+      null,
+      null,
+      null,
+      'confirmada',
+      params.criadaEm,
+      0,
+      null,
+      'apple',
+      params.appleSub,
+    );
+  }
+
   static reconstituir(params: ReconstituirParams): Conta {
     return new Conta(
       params.id,
@@ -143,6 +175,7 @@ export class Conta {
       params.tentativasCodigo,
       params.googleSub,
       params.origem,
+      params.appleSub ?? null,
     );
   }
 
@@ -167,6 +200,18 @@ export class Conta {
    */
   confirmarPorGoogle(googleSub: string): void {
     this.vincularGoogle(googleSub);
+    this.estadoInterno = 'confirmada';
+  }
+
+  /** Liga um Apple ID a uma conta que já existia pelo e-mail verificado. */
+  vincularApple(appleSub: string): void {
+    if (!this.appleSubInterno) {
+      this.appleSubInterno = appleSub;
+    }
+  }
+
+  confirmarPorApple(appleSub: string): void {
+    this.vincularApple(appleSub);
     this.estadoInterno = 'confirmada';
   }
 

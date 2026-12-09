@@ -8,5 +8,8 @@ export interface ContaRepositorio {
   existePorEmail(email: Email): Promise<boolean>;
   buscarPorEmail(email: Email): Promise<Conta | null>;
   buscarPorGoogleSub(googleSub: string): Promise<Conta | null>;
+  buscarPorAppleSub(appleSub: string): Promise<Conta | null>;
   salvar(conta: Conta): Promise<Conta>;
+  /** Grava o refresh token da Apple já cifrado. Sem chave, não persiste. */
+  guardarRefreshApple(userId: string, appleSub: string, refreshToken: string): Promise<void>;
 }

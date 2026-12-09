@@ -17,6 +17,7 @@ import { ModuleRef } from '@nestjs/core';
 import { Request } from 'express';
 import { NotificacaoUseCase } from '../../../../notificacao/application/notificacao.use-case';
 import { ConfirmarContaUseCase, ReenviarCodigoUseCase } from '../../../application/use-cases/confirmar-conta.use-case';
+import { EntrarComAppleUseCase } from '../../../application/use-cases/entrar-com-apple.use-case';
 import { EntrarComGoogleUseCase, EntrarComSenhaUseCase } from '../../../application/use-cases/entrar.use-case';
 import { EmitirHandoffUseCase, TrocarHandoffUseCase } from '../../../application/use-cases/handoff.use-case';
 import { CriarContaUseCase } from '../../../application/use-cases/criar-conta.use-case';
@@ -35,6 +36,7 @@ import { Idioma, LocaleOficial } from '../../../domain/value-objects/idioma.vo';
 import { CriarContaDto } from '../dto/criar-conta.dto';
 import {
   ConfirmarContaDto,
+  EntrarComAppleDto,
   EntrarComGoogleDto,
   EntrarComSenhaDto,
   PedirSenhaDto,
@@ -65,6 +67,7 @@ export class AuthController {
     @Inject(ReenviarCodigoUseCase) private readonly reenviarCodigo: ReenviarCodigoUseCase,
     @Inject(EntrarComSenhaUseCase) private readonly entrarComSenha: EntrarComSenhaUseCase,
     @Inject(EntrarComGoogleUseCase) private readonly entrarComGoogle: EntrarComGoogleUseCase,
+    @Inject(EntrarComAppleUseCase) private readonly entrarComApple: EntrarComAppleUseCase,
     @Inject(SessaoDeAcesso) private readonly sessao: SessaoDeAcesso,
     @Inject(EmitirHandoffUseCase) private readonly emitirHandoff: EmitirHandoffUseCase,
     @Inject(TrocarHandoffUseCase) private readonly trocarHandoff: TrocarHandoffUseCase,
@@ -187,6 +190,40 @@ export class AuthController {
     const resultado = await this.entrarComGoogle.executar(dto.token, dto.manterConectado !== false);
     if (resultado.tipo === 'recusado') {
       throw new HttpException({ message: mensagem('entrarRecusado', 'pt-BR') }, HttpStatus.UNAUTHORIZED);
+    }
+
+    return resultado.tokens;
+  }
+
+  @Post('apple')
+  @HttpCode(HttpStatus.OK)
+  async apple(@Body(corpo(EntrarComAppleDto)) dto: EntrarComAppleDto): Promise<ParDeTokens> {
+    const resultado = await this.entrarComApple.executar({
+      identityToken: dto.identityToken,
+      nonce: dto.nonce,
+      authorizationCode: dto.authorizationCode,
+      givenName: dto.givenName,
+      familyName: dto.familyName,
+      manterConectado: dto.manterConectado !== false,
+    });
+    if (resultado.tipo === 'desabilitado') {
+      throw new HttpException(
+        { code: 'SIGN_IN_DISABLED', message: mensagem('entrarRecusado', 'pt-BR') },
+        HttpStatus.FORBIDDEN,
+      );
+    }
+    if (resultado.tipo === 'recusado') {
+      throw new HttpException(
+        { code: 'INVALID_TOKEN', message: mensagem('entrarRecusado', 'pt-BR') },
+        HttpStatus.UNAUTHORIZED,
+      );
+    }
+
+    try {
+      const avisos = this.moduleRef.get(NotificacaoUseCase, { strict: false });
+      await avisos.vincularConvitesPendentesDoEmail(resultado.userId, resultado.email);
+    } catch (erro) {
+      this.log.warn(`Convites pendentes pós-Apple: ${erro instanceof Error ? erro.message : 'falha'}`);
     }
 
     return resultado.tokens;

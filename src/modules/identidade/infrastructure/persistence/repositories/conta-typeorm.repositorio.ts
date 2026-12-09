@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { cifrarRefreshApple } from '../../security/apple-refresh-cofre';
 import { chaveCapaPadraoAleatoria } from '../../../domain/capas-padrao';
 import { Conta, OrigemConta } from '../../../domain/entities/conta.entity';
 import { ContaRepositorio } from '../../../domain/ports/conta-repositorio.port';
@@ -19,7 +20,8 @@ interface LinhaConta {
   code_hash: string | null;
   last_sent_at: Date | null;
   attempts: number | null;
-  provider_user_id: string | null;
+  google_sub: string | null;
+  apple_sub: string | null;
 }
 
 /**
@@ -51,6 +53,26 @@ export class ContaTypeOrmRepositorio implements ContaRepositorio {
       [googleSub],
     );
     return linhas[0] ? paraDominio(linhas[0]) : null;
+  }
+
+  async buscarPorAppleSub(appleSub: string): Promise<Conta | null> {
+    const linhas = await this.dados.query<LinhaConta[]>(
+      `${consulta} WHERE a.provider_user_id = $1 AND u.deleted_at IS NULL AND u.status <> 'inactive'`,
+      [appleSub],
+    );
+    return linhas[0] ? paraDominio(linhas[0]) : null;
+  }
+
+  async guardarRefreshApple(userId: string, appleSub: string, refreshToken: string): Promise<void> {
+    const segredo = (process.env.APPLE_PRIVATE_KEY ?? '').trim();
+    if (!segredo) return;
+    const cifrado = cifrarRefreshApple(refreshToken, segredo);
+    await this.dados.query(
+      `UPDATE identity.user_auth_providers
+          SET refresh_token_enc = $3
+        WHERE user_id = $1 AND provider = 'apple' AND provider_user_id = $2`,
+      [userId, appleSub, cifrado],
+    );
   }
 
   async salvar(conta: Conta): Promise<Conta> {
@@ -92,6 +114,14 @@ export class ContaTypeOrmRepositorio implements ContaRepositorio {
           [conta.id, conta.googleSub],
         );
       }
+      if (conta.appleSub) {
+        await tx.query(
+          `INSERT INTO identity.user_auth_providers (user_id, provider, provider_user_id)
+           VALUES ($1, 'apple', $2)
+           ON CONFLICT (provider, provider_user_id) DO NOTHING`,
+          [conta.id, conta.appleSub],
+        );
+      }
       await tx.query(
         `DELETE FROM identity.user_verification_codes WHERE user_id = $1 AND purpose = 'sign_up' AND used_at IS NULL`,
         [conta.id],
@@ -122,7 +152,8 @@ const consulta = `
   SELECT u.id, u.email, u.password_hash, u.status, u.created_at,
          p.display_name, p.username,
          c.code_hash, c.last_sent_at, c.attempts,
-         g.provider_user_id
+         g.provider_user_id AS google_sub,
+         a.provider_user_id AS apple_sub
   FROM identity.users u
   LEFT JOIN identity.user_profiles p ON p.user_id = u.id
   LEFT JOIN LATERAL (
@@ -133,6 +164,13 @@ const consulta = `
     LIMIT 1
   ) c ON true
   LEFT JOIN identity.user_auth_providers g ON g.user_id = u.id AND g.provider = 'google'
+  LEFT JOIN LATERAL (
+    SELECT provider_user_id
+    FROM identity.user_auth_providers
+    WHERE user_id = u.id AND provider = 'apple'
+    ORDER BY created_at
+    LIMIT 1
+  ) a ON true
 `;
 
 function paraDominio(linha: LinhaConta): Conta {
@@ -140,7 +178,7 @@ function paraDominio(linha: LinhaConta): Conta {
     linha.code_hash && linha.last_sent_at
       ? CodigoVerificacao.reconstituir(linha.code_hash, new Date(linha.last_sent_at), TTL_CODIGO_MINUTOS)
       : null;
-  const origem: OrigemConta = linha.provider_user_id ? 'google' : 'senha';
+  const origem: OrigemConta = linha.google_sub ? 'google' : linha.apple_sub ? 'apple' : 'senha';
   return Conta.reconstituir({
     id: linha.id,
     nome: linha.display_name ?? linha.email,
@@ -151,7 +189,8 @@ function paraDominio(linha: LinhaConta): Conta {
     estado: linha.status === 'active' ? 'confirmada' : 'pendente',
     criadaEm: new Date(linha.created_at),
     tentativasCodigo: linha.attempts ?? 0,
-    googleSub: linha.provider_user_id,
+    googleSub: linha.google_sub,
+    appleSub: linha.apple_sub,
     origem,
   });
 }

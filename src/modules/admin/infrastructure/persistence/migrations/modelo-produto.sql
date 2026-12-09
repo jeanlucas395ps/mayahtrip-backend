@@ -39,7 +39,7 @@ CREATE SCHEMA IF NOT EXISTS platform;
 -- ---------------------------------------------------------------------------
 
 CREATE TYPE identity.user_status AS ENUM ('pending', 'active', 'inactive');
-CREATE TYPE identity.auth_provider AS ENUM ('google');
+CREATE TYPE identity.auth_provider AS ENUM ('google', 'apple');
 CREATE TYPE identity.verification_purpose AS ENUM ('sign_up', 'password_reset');
 CREATE TYPE identity.profile_visibility AS ENUM ('public', 'private');
 CREATE TYPE identity.access_tier AS ENUM ('free', 'pro');
@@ -207,6 +207,7 @@ CREATE TABLE identity.user_auth_providers (
   provider identity.auth_provider NOT NULL,
   provider_user_id varchar(255) NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
+  refresh_token_enc text,
   CONSTRAINT user_auth_providers_unique UNIQUE (provider, provider_user_id)
 );
 
