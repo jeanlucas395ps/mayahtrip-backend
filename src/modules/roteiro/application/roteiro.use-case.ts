@@ -26,8 +26,9 @@ export class RoteiroUseCase {
     @Optional() @Inject(DataSource) private readonly dados?: DataSource,
   ) {}
 
-  ler(userId: string, viagemId: string): Promise<RoteiroLido | 'ausente'> {
-    return this.roteiros.ler(userId, viagemId);
+  ler(userId: string, viagemId: string, dia?: number): Promise<RoteiroLido | 'ausente'> {
+    if (dia == null) return this.roteiros.ler(userId, viagemId);
+    return this.roteiros.ler(userId, viagemId, dia);
   }
 
   lerComoAdmin(viagemId: string): Promise<RoteiroLido | 'ausente'> {

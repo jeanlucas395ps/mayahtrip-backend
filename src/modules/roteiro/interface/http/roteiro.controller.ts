@@ -63,9 +63,17 @@ export class RoteiroController {
     return contextoDoDia({ cidade: city ?? '', data: date ?? '' });
   }
 
+  /** KAN-301: `?day=2` devolve só o dia 2. Sem query, o roteiro inteiro. */
   @Get()
-  async ler(@Req() request: RequestComConta, @Param('id') id: string): Promise<RoteiroLido> {
-    return responder(this.roteiros.ler(request.contaId, id));
+  async ler(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Query('day') day?: string,
+  ): Promise<RoteiroLido> {
+    const dia = diaPedido(day);
+    return responder(
+      dia == null ? this.roteiros.ler(request.contaId, id) : this.roteiros.ler(request.contaId, id, dia),
+    );
   }
 
   @Post('days')
@@ -336,6 +344,14 @@ function httpDe(falha: FalhaRoteiro): HttpException {
   }
   if (falha === 'passado') return new HttpException({ message: 'Viagens que já terminaram não geram roteiro com a IA.' }, HttpStatus.CONFLICT);
   return new HttpException({ message: 'Viagens com mais de 14 dias não geram roteiro automático.' }, HttpStatus.CONFLICT);
+}
+
+function diaPedido(day?: string): number | undefined {
+  if (day == null || day.trim() === '') return undefined;
+  if (!/^\d+$/.test(day)) throw new HttpException({ message: 'Dia inválido.' }, HttpStatus.BAD_REQUEST);
+  const dia = Number(day);
+  if (dia < 1 || dia > 366) throw new HttpException({ message: 'Dia inválido.' }, HttpStatus.BAD_REQUEST);
+  return dia;
 }
 
 function normalizarChave(chave?: string): string | null | 'invalida' {
