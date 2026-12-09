@@ -71,6 +71,9 @@ describe('CatalogoController (HTTP)', () => {
     catalogo.lugar.mockResolvedValue({ id: 'l1' });
     expect((await http().get('/v1/catalog/places/l1')).body).toEqual({ id: 'l1' });
     expect(catalogo.lugar).toHaveBeenCalledWith('l1', undefined);
+    catalogo.lugar.mockClear();
+    await http().get('/v1/catalog/places/l1?refresh=true&idioma=pt-BR');
+    expect(catalogo.lugar).toHaveBeenCalledWith('l1', 'pt-BR', { refresh: true });
     catalogo.midia.mockResolvedValue({ bytes: BYTES, mime: 'image/png' });
     const res = await http().get('/v1/catalog/places/l1/media/m1');
     expect(res.headers['content-type']).toBe('image/png');
