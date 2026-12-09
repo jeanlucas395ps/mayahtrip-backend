@@ -472,6 +472,34 @@ export class CatalogoUseCase {
     throw new MidiaAusenteError();
   }
 
+  /** Catálogo não tinha o lugar: busca no Google Places e ingere em catalog.places. */
+  async ingerirLugarPorNome(nome: string, cidade: string | null): Promise<string | null> {
+    const consulta = [nome.trim(), cidade?.trim()].filter((parte) => !!parte).join(', ');
+    if (!consulta) return null;
+    const ancora = cidade ? await this.ancoraDaCidade(cidade) : null;
+    let pagina: { items: ResultadoGooglePlace[] };
+    try {
+      pagina = await this.google.textSearch({
+        query: consulta,
+        lat: ancora?.lat ?? 0,
+        lng: ancora?.lng ?? 0,
+        idioma: 'pt-BR',
+        page: 1,
+        pageSize: 5,
+      });
+    } catch {
+      return null;
+    }
+    const hit = pagina.items.find((item) => item.name?.trim());
+    if (!hit) return null;
+    try {
+      const ficha = await this.deGoogleHit(hit, 'pt-BR', { lat: hit.lat || ancora?.lat || 0, lng: hit.lng || ancora?.lng || 0 });
+      return ficha.id;
+    } catch {
+      return null;
+    }
+  }
+
   private async deGoogleHit(
     hit: ResultadoGooglePlace,
     idioma: IdiomaCatalogo,

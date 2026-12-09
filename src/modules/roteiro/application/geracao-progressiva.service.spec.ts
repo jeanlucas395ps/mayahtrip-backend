@@ -175,7 +175,7 @@ describe('GeracaoProgressivaService', () => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
       sql([PARADAS, () => {
-        vi.setSystemTime(new Date('2026-01-01T00:02:00Z'));
+        vi.setSystemTime(new Date('2026-01-01T00:04:00Z'));
         return [base()];
       }]);
       const s = servico();

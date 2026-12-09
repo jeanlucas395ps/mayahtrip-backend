@@ -2,13 +2,16 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter } from 'node:events';
 import { DataSource } from 'typeorm';
 import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
+import { CatalogoUseCase } from '../../catalogo/application/catalogo.use-case';
 import {
   CandidatoParada,
   DestinoViagem,
   casarPlaceIdDoCatalogo,
+  mesmaCidade,
   normalizarChaveLugar,
   normalizarRitmo,
   redistribuirParadasSugeridas,
+  tetoParadasPorDia,
 } from '../domain/distribuicao-roteiro';
 
 export type EventoGeracao =
@@ -19,7 +22,7 @@ export type EventoGeracao =
 
 /**
  * Grill 0003: ChatGPT monta títulos → enriquecimento item a item.
- * Eventos para SSE. Timeout global 90s → done_partial.
+ * Eventos para SSE. A chamada da OpenAI espera até 90s. O job segue mais 90s enriquecendo.
  */
 @Injectable()
 export class GeracaoProgressivaService {
@@ -31,6 +34,7 @@ export class GeracaoProgressivaService {
   constructor(
     @Inject(DataSource) private readonly dados: DataSource,
     @Optional() @Inject(NotificacaoUseCase) private readonly avisos?: NotificacaoUseCase,
+    @Optional() @Inject(CatalogoUseCase) private readonly catalogo?: CatalogoUseCase,
   ) {
     this.bus.setMaxListeners(50);
   }
@@ -58,7 +62,7 @@ export class GeracaoProgressivaService {
    */
   async rodar(jobId: string, viagemId: string, itineraryId: string): Promise<void> {
     const iniciado = Date.now();
-    const TIMEOUT_MS = 90_000;
+    const TIMEOUT_MS = 180_000;
     try {
       const paradas = await this.dados.query<{ id: string; title: string | null; place_id: string | null; day_number: number }[]>(
         `SELECT s.id, s.title, s.place_id, d.day_number
@@ -81,8 +85,17 @@ export class GeracaoProgressivaService {
         }
       }
 
-      const atuais = await this.dados.query<{ id: string; title: string | null; place_id: string | null; day_number: number; enrichment_status: string }[]>(
-        `SELECT s.id, s.title, s.place_id, d.day_number, s.enrichment_status
+      const atuais = await this.dados.query<{ id: string; title: string | null; place_id: string | null; day_number: number; enrichment_status: string; city_name: string | null }[]>(
+        `SELECT s.id, s.title, s.place_id, d.day_number, s.enrichment_status,
+                (
+                  SELECT c.name
+                  FROM itinerary.itinerary_day_cities dc
+                  JOIN travel.trip_destinations td ON td.id = dc.trip_destination_id
+                  JOIN geography.cities c ON c.id = td.city_id
+                  WHERE dc.day_id = d.id
+                  ORDER BY dc."position"
+                  LIMIT 1
+                ) AS city_name
          FROM itinerary.itinerary_stops s
          JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
          WHERE d.itinerary_id = $1
@@ -112,7 +125,7 @@ export class GeracaoProgressivaService {
           });
           continue;
         }
-        const lugar = await this.enriquecerTitulo(viagemId, parada.title ?? '');
+        const lugar = await this.enriquecerTitulo(viagemId, parada.title ?? '', parada.city_name ?? null);
         await this.dados.query(
           `UPDATE itinerary.itinerary_stops
            SET place_id = COALESCE($2, place_id),
@@ -208,10 +221,10 @@ export class GeracaoProgressivaService {
 
   private async sugerirTitulosComOpenAi(
     viagemId: string,
-  ): Promise<{ dayNumber: number; title: string; cityName?: string | null }[]> {
+  ): Promise<{ dayNumber: number; title: string; cityName?: string | null; durationMinutes?: number }[]> {
     const key = (process.env.OPENAI_API_KEY ?? '').trim();
     if (!key) return [];
-    const viagens = await this.dados.query<{ title: string; destinos: string; dias: string; pace: string | null }[]>(
+    const viagens = await this.dados.query<{ title: string; destinos: string; dias: string; pace: string | null; interesses: string | null }[]>(
       `SELECT t.title,
               COALESCE(string_agg(COALESCE(c.name, d.custom_name), ', ' ORDER BY d.sort_order), '') AS destinos,
               COALESCE(
@@ -224,7 +237,14 @@ export class GeracaoProgressivaService {
                 WHERE j.trip_id = t.id
                 ORDER BY j.created_at DESC
                 LIMIT 1
-              ) AS pace
+              ) AS pace,
+              (
+                SELECT j.input_data->'interests'
+                FROM itinerary.itinerary_generation_jobs j
+                WHERE j.trip_id = t.id
+                ORDER BY j.created_at DESC
+                LIMIT 1
+              )::text AS interesses
        FROM travel.trips t
        LEFT JOIN travel.trip_destinations d ON d.trip_id = t.id
        LEFT JOIN geography.cities c ON c.id = d.city_id
@@ -235,55 +255,103 @@ export class GeracaoProgressivaService {
     if (!viagens[0]) return [];
     const dias = Math.max(1, Number(viagens[0].dias) || 1);
     const ritmo = normalizarRitmo(viagens[0].pace);
-    const teto = ritmo === 'tranquilo' ? 3 : 6;
+    const teto = tetoParadasPorDia(ritmo);
+    const nomes = (viagens[0].destinos || '')
+      .split(',')
+      .map((nome) => nome.trim())
+      .filter(Boolean);
+    const planoCidades = faixasDeCidade(dias, nomes, teto);
+    const interesses = (viagens[0].interesses ?? '').replace(/[\[\]"]/g, '');
     try {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: process.env.MAYA_ITINERARY_MODEL || 'gpt-4o-mini',
-          temperature: 0.4,
-          max_tokens: 1600,
-          messages: [
-            {
-              role: 'system',
-              content:
-                'Você monta roteiros de viagem. Responda só JSON: {"stops":[{"dayNumber":1,"title":"Nome do lugar","cityName":"Cidade"}]}. ' +
-                `Distribua pelos ${dias} dias (cada dia 1..${dias} com paradas). Ritmo ${ritmo}: no máximo ${teto} paradas por dia. ` +
-                'Um dia pode ter paradas de cidades diferentes (deslocamento no mesmo dia). Títulos curtos de POIs reais.',
-            },
-            {
-              role: 'user',
-              content: `Viagem "${viagens[0].title}" em ${viagens[0].destinos || 'destino'} (${dias} dias). Sugira paradas.`,
-            },
-          ],
-        }),
-        signal: AbortSignal.timeout(45_000),
+      const primeiras = await this.pedirParadas(key, {
+        dias,
+        ritmo,
+        teto,
+        titulo: viagens[0].title,
+        planoCidades,
+        interesses,
+        timeoutMs: 90_000,
       });
-      if (!res.ok) return [];
-      const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-      const texto = json.choices?.[0]?.message?.content ?? '';
-      const match = texto.match(/\{[\s\S]*\}/);
-      if (!match) return [];
-      const parsed = JSON.parse(match[0]) as {
-        stops?: { dayNumber?: number; title?: string; cityName?: string }[];
-      };
-      return (parsed.stops ?? [])
-        .filter((s) => !!s.title)
-        .slice(0, dias * teto)
-        .map((s) => ({
-          dayNumber: Number(s.dayNumber) || 1,
-          title: String(s.title).slice(0, 120),
-          cityName: s.cityName ? String(s.cityName).slice(0, 80) : null,
-        }));
+      const faltam = nomes.filter(
+        (nome) => nomes.length > 1 && !primeiras.some((parada) => parada.cityName && mesmaCidade(parada.cityName, nome)),
+      );
+      if (faltam.length === 0) return primeiras.slice(0, dias * teto);
+      const extras = await this.pedirParadas(key, {
+        dias,
+        ritmo,
+        teto,
+        titulo: viagens[0].title,
+        planoCidades: faixasDeCidade(dias, faltam, teto),
+        interesses,
+        timeoutMs: 40_000,
+        soCidades: faltam,
+      });
+      return [...primeiras, ...extras].slice(0, dias * teto);
     } catch {
       return [];
     }
   }
 
+  private async pedirParadas(
+    key: string,
+    pedido: {
+      dias: number;
+      ritmo: string;
+      teto: number;
+      titulo: string;
+      planoCidades: string;
+      interesses: string;
+      timeoutMs: number;
+      soCidades?: string[];
+    },
+  ): Promise<{ dayNumber: number; title: string; cityName?: string | null; durationMinutes?: number }[]> {
+    const foco = pedido.soCidades?.length
+      ? `Faltaram estas cidades: ${pedido.soCidades.join(', ')}. Devolva paradas só delas.`
+      : 'Toda cidade listada precisa de paradas. Não concentre tudo na primeira.';
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: process.env.MAYA_ITINERARY_MODEL || 'gpt-4o-mini',
+        temperature: 0.4,
+        max_tokens: 4000,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Você monta roteiros de viagem. Responda só JSON: {"stops":[{"dayNumber":1,"title":"Nome do lugar","cityName":"Cidade","durationMinutes":90}]}. ' +
+              `Ritmo ${pedido.ritmo}: até ${pedido.teto} paradas por dia. No tranquilo, se uma parada ocupar boa parte do dia (meio período ou mais), use durationMinutes alto (180 ou mais) e coloque menos paradas nesse dia. ` +
+              'No intenso, chegue perto do teto só quando o dia comportar. Títulos curtos de lugares reais. cityName exatamente como pedido.',
+          },
+          {
+            role: 'user',
+            content: `Viagem "${pedido.titulo}" (${pedido.dias} dias). ${pedido.interesses ? `Interesses: ${pedido.interesses}. ` : ''}${foco}\n${pedido.planoCidades}`,
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(pedido.timeoutMs),
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+    const texto = json.choices?.[0]?.message?.content ?? '';
+    const match = texto.match(/\{[\s\S]*\}/);
+    if (!match) return [];
+    const parsed = JSON.parse(match[0]) as {
+      stops?: { dayNumber?: number; title?: string; cityName?: string; durationMinutes?: number }[];
+    };
+    return (parsed.stops ?? [])
+      .filter((s) => !!s.title)
+      .map((s) => ({
+        dayNumber: Number(s.dayNumber) || 1,
+        title: String(s.title).slice(0, 120),
+        cityName: s.cityName ? String(s.cityName).slice(0, 80) : null,
+        durationMinutes: Number(s.durationMinutes) > 0 ? Math.min(480, Number(s.durationMinutes)) : undefined,
+      }));
+  }
+
   private async inserirSkeletons(
     itineraryId: string,
-    stops: { dayNumber: number; title: string; cityName?: string | null }[],
+    stops: { dayNumber: number; title: string; cityName?: string | null; durationMinutes?: number }[],
   ): Promise<void> {
     const dias = await this.dados.query<{ id: string; day_number: number }[]>(
       `SELECT id, day_number FROM itinerary.itinerary_days WHERE itinerary_id = $1 ORDER BY day_number`,
@@ -377,7 +445,7 @@ export class GeracaoProgressivaService {
    * Com extensão unaccent: lower(unaccent(name)); senão normalização em JS.
    * Só fecha 100% com títulos reais da OpenAI alinhados ao catálogo.
    */
-  private async enriquecerTitulo(viagemId: string, titulo: string): Promise<string | null> {
+  private async enriquecerTitulo(viagemId: string, titulo: string, cidade: string | null): Promise<string | null> {
     if (!titulo.trim()) return null;
     const chaveTitulo = normalizarChaveLugar(titulo);
     if (!chaveTitulo) return null;
@@ -397,8 +465,10 @@ export class GeracaoProgressivaService {
       try {
         const porUnaccent = await this.dados.query<{ id: string }[]>(
           `SELECT id FROM catalog.places
-           WHERE status = 'active' AND city_id = ANY($1::uuid[])
+           WHERE status = 'active'
+             AND (city_id = ANY($1::uuid[]) OR city_id IS NULL)
              AND lower(unaccent(name)) = lower(unaccent($2))
+           ORDER BY CASE WHEN city_id = ANY($1::uuid[]) THEN 0 ELSE 1 END
            LIMIT 1`,
           [cityIds, titulo.slice(0, 120)],
         );
@@ -419,7 +489,7 @@ export class GeracaoProgressivaService {
         : `SELECT p.id, p.name, c.name AS city_name
            FROM catalog.places p
            LEFT JOIN geography.cities c ON c.id = p.city_id
-           WHERE p.status = 'active' AND p.city_id = ANY($1::uuid[])
+           WHERE p.status = 'active' AND (p.city_id = ANY($1::uuid[]) OR p.city_id IS NULL)
            ORDER BY p.name
            LIMIT 200`,
       cityIds.length === 0 ? [] : [cityIds],
@@ -435,19 +505,38 @@ export class GeracaoProgressivaService {
 
     // Fallback suave: ILIKE parcial (comportamento anterior).
     const trecho = `%${titulo.slice(0, 40)}%`;
-    if (cityIds.length === 0) {
-      const local = await this.dados.query<{ id: string }[]>(
-        `SELECT id FROM catalog.places WHERE status = 'active' AND name ILIKE $1 LIMIT 1`,
-        [trecho],
-      );
-      return local[0]?.id ?? null;
-    }
     const local = await this.dados.query<{ id: string }[]>(
-      `SELECT id FROM catalog.places
-       WHERE status = 'active' AND city_id = ANY($1::uuid[]) AND name ILIKE $2
-       LIMIT 1`,
-      [cityIds, trecho],
+      cityIds.length === 0
+        ? `SELECT id FROM catalog.places WHERE status = 'active' AND name ILIKE $1 LIMIT 1`
+        : `SELECT id FROM catalog.places
+           WHERE status = 'active' AND (city_id = ANY($1::uuid[]) OR city_id IS NULL) AND name ILIKE $2
+           ORDER BY CASE WHEN city_id = ANY($1::uuid[]) THEN 0 ELSE 1 END
+           LIMIT 1`,
+      cityIds.length === 0 ? [trecho] : [cityIds, trecho],
     );
-    return local[0]?.id ?? null;
+    if (local[0]?.id) return local[0].id;
+    if (!this.catalogo) return null;
+    try {
+      return await this.catalogo.ingerirLugarPorNome(titulo.slice(0, 120), cidade);
+    } catch {
+      return null;
+    }
   }
+}
+
+function faixasDeCidade(dias: number, nomes: string[], teto: number): string {
+  if (nomes.length === 0) return `Dias 1 a ${dias}, até ${teto} paradas por dia.`;
+  const linhas: string[] = [];
+  const fatia = Math.floor(dias / nomes.length);
+  let resto = dias % nomes.length;
+  let dia = 1;
+  for (const nome of nomes) {
+    const n = fatia + (resto > 0 ? 1 : 0);
+    if (resto > 0) resto -= 1;
+    const fim = Math.min(dias, dia + Math.max(n, 1) - 1);
+    linhas.push(`- ${nome}: dias ${dia} a ${fim}, até ${teto} paradas em cada dia, cityName "${nome}"`);
+    dia = fim + 1;
+    if (dia > dias) break;
+  }
+  return linhas.join('\n');
 }

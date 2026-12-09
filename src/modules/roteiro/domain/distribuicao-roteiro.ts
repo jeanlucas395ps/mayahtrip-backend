@@ -26,9 +26,12 @@ export interface ParadaPlanejada {
   durationMinutes: number;
 }
 
-type ItemFila = { title: string; cityName: string | null; placeId: string | null };
+type ItemFila = { title: string; cityName: string | null; placeId: string | null; durationMinutes?: number };
 
-const HORARIOS = ['09:00', '10:30', '12:00', '14:00', '15:30', '17:30'] as const;
+const HORARIOS = [
+  '09:00', '10:30', '12:00', '14:00', '15:30', '17:30',
+  '18:00', '18:30', '19:00', '19:30', '20:00', '20:30', '21:00', '21:30',
+] as const;
 const DURACAO_PADRAO_MIN = 90;
 
 /** Normaliza aliases PT/EN enviados pelo app (pace livre ≤40). Default = equilibrado. */
@@ -37,24 +40,69 @@ export function normalizarRitmo(pace?: string | null): Ritmo {
   if (!v) return 'equilibrado';
   if (/^(tranquilo|calm[oa]?|leve|relaxed|chill|easy)$/.test(v)) return 'tranquilo';
   if (/^(intenso|intense|packed|cheio|full)$/.test(v)) return 'intenso';
-  if (/^(equilibrado|balanced|moderate|medio|médio|normal|default)$/.test(v)) return 'equilibrado';
+  if (/^(equilibrado|balanced|moderate|moderado|medio|médio|normal|default)$/.test(v)) return 'equilibrado';
   return 'equilibrado';
 }
 
 /**
- * Teto verificável por dia.
- * Tranquilo ≤ 3 (AC-O3). Equilibrado ≤ 6 (AC-O1). Intenso: orientação ~6, sem teto inventado.
+ * Teto por dia (KAN-282).
+ * Tranquilo 6, salvo parada que ocupe boa parte do dia.
+ * Moderado/equilibrado 10. Intenso 14, quando o dia comportar.
  */
 export function tetoParadasPorDia(ritmo: Ritmo): number {
-  if (ritmo === 'tranquilo') return 3;
-  return 6;
+  if (ritmo === 'tranquilo') return 6;
+  if (ritmo === 'intenso') return 14;
+  return 10;
 }
 
-/** Alvo de geração (~orientação de produto). Equilibrado ~4–5; Intenso ~6; Tranquilo 3. */
+/** Alvo de geração. Igual ao teto; o intenso não é preenchido à força se faltarem lugares. */
 export function alvoParadasPorDia(ritmo: Ritmo): number {
-  if (ritmo === 'tranquilo') return 3;
-  if (ritmo === 'intenso') return 6;
-  return 5;
+  return tetoParadasPorDia(ritmo);
+}
+
+/** Parada que ocupa boa parte do dia (meio período ou mais). No tranquilo, o dia fica mais curto. */
+export const DURACAO_DIA_LONGO_MIN = 180;
+
+const APELIDOS_CIDADE: Record<string, string> = {
+  roma: 'rome',
+  rome: 'roma',
+  lisboa: 'lisbon',
+  lisbon: 'lisboa',
+  veneza: 'venice',
+  venice: 'veneza',
+  florenca: 'florence',
+  florence: 'florenca',
+  milao: 'milan',
+  milan: 'milao',
+  napoles: 'naples',
+  naples: 'napoles',
+  viena: 'vienna',
+  vienna: 'viena',
+  munique: 'munich',
+  munich: 'munique',
+  colonia: 'cologne',
+  cologne: 'colonia',
+  praga: 'prague',
+  prague: 'praga',
+  atenas: 'athens',
+  athens: 'atenas',
+  toquio: 'tokyo',
+  tokyo: 'toquio',
+  pequim: 'beijing',
+  beijing: 'pequim',
+  moscu: 'moscow',
+  moscow: 'moscu',
+  'nova york': 'new york',
+  'new york': 'nova york',
+};
+
+/** Roma/Rome e o nome gravado na viagem contam como a mesma cidade. */
+export function mesmaCidade(a: string | null | undefined, b: string | null | undefined): boolean {
+  const na = normalizarChaveLugar(a ?? '');
+  const nb = normalizarChaveLugar(b ?? '');
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  return APELIDOS_CIDADE[na] === nb || APELIDOS_CIDADE[nb] === na;
 }
 
 /**
@@ -83,7 +131,7 @@ export function casarPlaceIdDoCatalogo(
   for (const c of candidatos) {
     if (!c.placeId) continue;
     if (normalizarChaveLugar(c.title) !== tituloKey) continue;
-    if (cidadeKey && c.cityName && normalizarChaveLugar(c.cityName) !== cidadeKey) continue;
+    if (cidadeKey && c.cityName && !mesmaCidade(cityName, c.cityName)) continue;
     return c.placeId;
   }
   return null;
@@ -263,7 +311,7 @@ export function redistribuirParadasSugeridas(entrada: {
   dias: number;
   ritmo: Ritmo;
   destinos: DestinoViagem[];
-  stops: { dayNumber?: number; title: string; cityName?: string | null; placeId?: string | null }[];
+  stops: { dayNumber?: number; title: string; cityName?: string | null; placeId?: string | null; durationMinutes?: number | null }[];
   candidatosCatalogo?: CandidatoParada[];
 }): ParadaPlanejada[] {
   const { dias, ritmo, destinos, stops, candidatosCatalogo = [] } = entrada;
@@ -272,11 +320,6 @@ export function redistribuirParadasSugeridas(entrada: {
   const teto = tetoParadasPorDia(ritmo);
   const alvo = Math.min(alvoParadasPorDia(ritmo), teto);
   const porDia = atribuirDestinosAosDias(dias, destinos);
-  const destinosPorNome = new Map(
-    destinos
-      .filter((d) => d.cityName)
-      .map((d) => [normalizarChaveLugar(d.cityName!), d] as const),
-  );
 
   const filas = new Map<number, ItemFila[]>();
   for (let d = 1; d <= dias; d += 1) filas.set(d, []);
@@ -290,9 +333,14 @@ export function redistribuirParadasSugeridas(entrada: {
     const placeId =
       stop.placeId ??
       casarPlaceIdDoCatalogo(title, cityName, candidatosCatalogo);
-    const item: ItemFila = { title, cityName, placeId };
-    const cityKey = cityName ? normalizarChaveLugar(cityName) : null;
-    const destinoMatch = cityKey ? destinosPorNome.get(cityKey) : undefined;
+    const duracao = Number(stop.durationMinutes);
+    const item: ItemFila = {
+      title,
+      cityName,
+      placeId,
+      durationMinutes: Number.isFinite(duracao) && duracao > 0 ? duracao : undefined,
+    };
+    const destinoMatch = cityName ? destinos.find((d) => mesmaCidade(cityName, d.cityName)) : undefined;
 
     if (destinoMatch) {
       const colocado = colocarEmDiaDaCidade(filas, porDia, destinoMatch.id, alvo, teto, item);
@@ -324,6 +372,8 @@ export function redistribuirParadasSugeridas(entrada: {
     filas.get(dia)!.push(item);
   }
 
+  if (ritmo === 'tranquilo') encurtarDiaComParadaLonga(filas);
+
   const plano: ParadaPlanejada[] = [];
   for (let dayNumber = 1; dayNumber <= dias; dayNumber += 1) {
     const lista = filas.get(dayNumber) ?? [];
@@ -337,11 +387,21 @@ export function redistribuirParadasSugeridas(entrada: {
         title: item.title.slice(0, 120),
         sortOrder: ordem,
         startTime: horarios[ordem],
-        durationMinutes: DURACAO_PADRAO_MIN,
+        durationMinutes: item.durationMinutes ?? DURACAO_PADRAO_MIN,
       });
     });
   }
   return plano;
+}
+
+/** Tranquilo fica em menos paradas quando uma delas ocupa boa parte do dia. */
+function encurtarDiaComParadaLonga(filas: Map<number, ItemFila[]>): void {
+  for (const [dia, lista] of filas) {
+    if (!lista.some((item) => (item.durationMinutes ?? 0) >= DURACAO_DIA_LONGO_MIN)) continue;
+    const longas = lista.filter((item) => (item.durationMinutes ?? 0) >= DURACAO_DIA_LONGO_MIN);
+    const curtas = lista.filter((item) => (item.durationMinutes ?? 0) < DURACAO_DIA_LONGO_MIN);
+    filas.set(dia, [...longas, ...curtas].slice(0, Math.max(longas.length, 3)));
+  }
 }
 
 function colocarEmDiaDaCidade(
@@ -378,34 +438,24 @@ function colocarEmDiaDaCidade(
 function escolherDiaPasseio(
   filas: Map<number, ItemFila[]>,
   porDia: (DestinoViagem | null)[],
-  cityName: string,
+  _cityName: string,
   alvo: number,
   teto: number,
 ): number | null {
-  const key = normalizarChaveLugar(cityName);
-  // Preferir dia que já tem paradas dessa cidade (ainda sob o alvo/teto).
-  for (let i = 0; i < porDia.length; i += 1) {
-    const dayNumber = i + 1;
-    const fila = filas.get(dayNumber)!;
-    if (fila.length === 0) continue;
-    if (fila.some((p) => p.cityName && normalizarChaveLugar(p.cityName) === key) && fila.length < alvo) {
-      return dayNumber;
+  // Espalha: o dia mais vazio, sem encher o primeiro até o alvo.
+  const candidato = (limite: number): number | null => {
+    let melhor: number | null = null;
+    let menor = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < porDia.length; i += 1) {
+      const n = filas.get(i + 1)?.length ?? 0;
+      if (n < limite && n < menor) {
+        menor = n;
+        melhor = i + 1;
+      }
     }
-  }
-  for (let i = 0; i < porDia.length; i += 1) {
-    const dayNumber = i + 1;
-    const fila = filas.get(dayNumber)!;
-    if (fila.length === 0) continue;
-    if (fila.some((p) => p.cityName && normalizarChaveLugar(p.cityName) === key) && fila.length < teto) {
-      return dayNumber;
-    }
-  }
-  // Senão, dia ainda vazio — pode receber esta ou outras cidades depois.
-  for (let i = 0; i < porDia.length; i += 1) {
-    const dayNumber = i + 1;
-    if ((filas.get(dayNumber)?.length ?? 0) === 0) return dayNumber;
-  }
-  return null;
+    return melhor;
+  };
+  return candidato(alvo) ?? candidato(teto);
 }
 
 function proximoDiaComVaga(

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   alvoParadasPorDia,
+  mesmaCidade,
   atribuirDestinosAosDias,
   CandidatoParada,
   casarPlaceIdDoCatalogo,
@@ -44,13 +45,14 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
       expect(normalizarRitmo('desconhecido')).toBe('equilibrado');
     });
 
-    it('Tranquilo ≤ 3; Equilibrado ≤ 6; Intenso ~6 (orientação)', () => {
-      expect(tetoParadasPorDia('tranquilo')).toBe(3);
-      expect(tetoParadasPorDia('equilibrado')).toBe(6);
-      expect(tetoParadasPorDia('intenso')).toBe(6);
-      expect(alvoParadasPorDia('tranquilo')).toBe(3);
-      expect(alvoParadasPorDia('equilibrado')).toBe(5);
-      expect(alvoParadasPorDia('intenso')).toBe(6);
+    it('Tranquilo 6; moderado 10; intenso 14', () => {
+      expect(normalizarRitmo('moderado')).toBe('equilibrado');
+      expect(tetoParadasPorDia('tranquilo')).toBe(6);
+      expect(tetoParadasPorDia('equilibrado')).toBe(10);
+      expect(tetoParadasPorDia('intenso')).toBe(14);
+      expect(alvoParadasPorDia('tranquilo')).toBe(6);
+      expect(alvoParadasPorDia('equilibrado')).toBe(10);
+      expect(alvoParadasPorDia('intenso')).toBe(14);
     });
   });
 
@@ -109,7 +111,7 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
         dias: 4,
         ritmo,
         destinos: [lisboa],
-        candidatosPorCidade: new Map([['city-lisboa', lugares('Lx', 40, 'city-lisboa')]]),
+        candidatosPorCidade: new Map([['city-lisboa', lugares('Lx', 80, 'city-lisboa')]]),
       });
 
       const porDia = contagemPorDia(plano, 4);
@@ -170,10 +172,10 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
       const porDia = [1, 2, 3, 4].map((n) => plano.filter((p) => p.dayNumber === n));
       for (const dia of porDia) {
         expect(dia.length).toBeGreaterThanOrEqual(1);
-        expect(dia.length).toBeLessThanOrEqual(6);
+        expect(dia.length).toBeLessThanOrEqual(10);
       }
-      expect(plano.length).toBeLessThanOrEqual(24);
-      expect(plano.length).toBe(20); // 5 alvo × 4 dias
+      expect(plano.length).toBeLessThanOrEqual(40);
+      expect(plano.length).toBe(20); // 20 lugares no catálogo, espalhados nos 4 dias
 
       for (const p of plano) {
         expect(p.placeId).toMatch(/^Lx-/);
@@ -185,7 +187,7 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
   });
 
   describe('AC-O3 Tranquilo', () => {
-    it('nenhum dia passa de 3 paradas', () => {
+    it('nenhum dia passa de 6 paradas', () => {
       const plano = planejarParadasDoCatalogo({
         dias: 4,
         ritmo: 'tranquilo',
@@ -193,7 +195,7 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
         candidatosPorCidade: new Map([['city-lisboa', lugares('T', 30, 'city-lisboa')]]),
       });
       for (const n of [1, 2, 3, 4]) {
-        expect(plano.filter((p) => p.dayNumber === n).length).toBeLessThanOrEqual(3);
+        expect(plano.filter((p) => p.dayNumber === n).length).toBeLessThanOrEqual(6);
       }
     });
   });
@@ -294,7 +296,7 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
         destinos: [lisboa],
         candidatosPorCidade: new Map([['city-lisboa', lugares('U', 10, 'city-lisboa')]]),
       });
-      expect(plano.length).toBe(5);
+      expect(plano.length).toBe(10);
       expect(plano.every((p) => p.dayNumber === 1)).toBe(true);
     });
 
@@ -303,10 +305,48 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
         dias: 2,
         ritmo: 'intenso',
         destinos: [lisboa],
-        candidatosPorCidade: new Map([['city-lisboa', lugares('I', 20, 'city-lisboa')]]),
+        candidatosPorCidade: new Map([['city-lisboa', lugares('I', 40, 'city-lisboa')]]),
       });
-      expect(plano.filter((p) => p.dayNumber === 1)).toHaveLength(6);
-      expect(alvoParadasPorDia('intenso')).toBe(6);
+      expect(plano.filter((p) => p.dayNumber === 1)).toHaveLength(14);
+      expect(alvoParadasPorDia('intenso')).toBe(14);
+    });
+  });
+
+  describe('KAN-282 cidades e dia longo', () => {
+    const roma: DestinoViagem = { id: 'dest-roma', cityId: 'c-roma', cityName: 'Rome' };
+    const paris: DestinoViagem = { id: 'dest-paris', cityId: 'c-paris', cityName: 'Paris' };
+
+    it('Roma e Rome são a mesma cidade e Paris também recebe paradas', () => {
+      expect(mesmaCidade('Roma', 'Rome')).toBe(true);
+      const stops = [
+        ...Array.from({ length: 8 }, (_, i) => ({ dayNumber: 1, title: `Roma ${i}`, cityName: 'Roma' })),
+        ...Array.from({ length: 4 }, (_, i) => ({ dayNumber: 1, title: `Paris ${i}`, cityName: 'Paris' })),
+      ];
+      const plano = redistribuirParadasSugeridas({
+        dias: 4,
+        ritmo: 'equilibrado',
+        destinos: [roma, paris],
+        stops,
+      });
+      const diasRoma = new Set(plano.filter((p) => p.title.startsWith('Roma')).map((p) => p.dayNumber));
+      const diasParis = new Set(plano.filter((p) => p.title.startsWith('Paris')).map((p) => p.dayNumber));
+      expect(diasRoma.size).toBeGreaterThan(1);
+      expect(diasParis.size).toBeGreaterThan(0);
+      expect([...diasParis].some((dia) => dia >= 3)).toBe(true);
+    });
+
+    it('tranquilo com parada longa fica com menos de 6 itens nesse dia', () => {
+      const plano = redistribuirParadasSugeridas({
+        dias: 1,
+        ritmo: 'tranquilo',
+        destinos: [lisboa],
+        stops: [
+          { dayNumber: 1, title: 'Museu o dia todo', durationMinutes: 240 },
+          ...Array.from({ length: 6 }, (_, i) => ({ dayNumber: 1, title: `Curta ${i}` })),
+        ],
+      });
+      expect(plano.length).toBeLessThan(6);
+      expect(plano.some((p) => p.title === 'Museu o dia todo' && p.durationMinutes === 240)).toBe(true);
     });
   });
 

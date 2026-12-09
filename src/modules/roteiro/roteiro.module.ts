@@ -1,5 +1,6 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { AdminModule } from '../admin/admin.module';
+import { CatalogoModule } from '../catalogo/catalogo.module';
 import { IdentidadeModule } from '../identidade/identidade.module';
 import { NotificacaoModule } from '../notificacao/notificacao.module';
 import { GeracaoProgressivaService } from './application/geracao-progressiva.service';
@@ -14,7 +15,7 @@ import { RoteiroAdminController } from './interface/http/roteiro-admin.controlle
 import { RoteiroController } from './interface/http/roteiro.controller';
 
 @Module({
-  imports: [IdentidadeModule, AdminModule, forwardRef(() => NotificacaoModule)],
+  imports: [IdentidadeModule, AdminModule, CatalogoModule, forwardRef(() => NotificacaoModule)],
   controllers: [RoteiroController, RoteiroAdminController, HospedagemController],
   providers: [
     RoteiroUseCase,
