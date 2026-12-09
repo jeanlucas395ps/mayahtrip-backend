@@ -285,6 +285,8 @@ module.exports = {
     cwd: '${cwd_js}',
     instances: 1,
     exec_mode: 'fork',
+    max_memory_restart: '512M',
+    node_args: '--max-old-space-size=512',
     env: { NODE_ENV: 'production' },
   }],
 };

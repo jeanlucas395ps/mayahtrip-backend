@@ -155,6 +155,7 @@ else
       -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 \
       -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 \
       -e CLUSTER_ID=4L6g3nShT-eMCtK--X86sw \
+      -e KAFKA_HEAP_OPTS='-Xms256m -Xmx512m' \
       apache/kafka:3.9.0
   else
     docker start mayahtrip-kafka >/dev/null || true
