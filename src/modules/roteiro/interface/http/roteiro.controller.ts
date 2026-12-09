@@ -23,6 +23,7 @@ import { ApiTags } from '@nestjs/swagger';
 import { Observable } from 'rxjs';
 import { DataSource } from 'typeorm';
 import { currentLocale } from '../../../../common/i18n/locale-context';
+import { consentimentoVigente } from '../../../identidade/domain/consentimento-maya';
 import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface/http/guards/access-token.guard';
 import { RoteiroUseCase } from '../../application/roteiro.use-case';
 import { mensagemCidadesDoDia, MotivoCidadesDoDia } from '../../domain/cidades-do-dia';
@@ -122,6 +123,13 @@ export class RoteiroController {
   ): Promise<GeracaoLida> {
     const normalizada = normalizarChave(chave);
     if (normalizada === 'invalida') throw new HttpException({ message: 'A chave de idempotência é inválida.' }, HttpStatus.BAD_REQUEST);
+    const aceite = await this.dados.query<{ maya_ai_consent: unknown }[]>(
+      `SELECT maya_ai_consent FROM identity.user_preferences WHERE user_id = $1`,
+      [request.contaId],
+    );
+    if (!consentimentoVigente(aceite[0]?.maya_ai_consent)) {
+      throw new HttpException({ code: 'MAYA_CONSENT_REQUIRED' }, HttpStatus.FORBIDDEN);
+    }
     return responderGeracao(this.roteiros.gerar(request.contaId, id, dto ?? {}, normalizada));
   }
 
@@ -276,6 +284,7 @@ function httpDeTransporte(falha: FalhaTransporte): HttpException {
 function httpDe(falha: FalhaRoteiro): HttpException {
   if (falha === 'ausente') return new HttpException({ message: 'Viagem não encontrada.' }, HttpStatus.NOT_FOUND);
   if (falha === 'semEdicao') return new HttpException({ message: 'Você não pode editar o roteiro.' }, HttpStatus.FORBIDDEN);
+  if (falha === 'consentimento') return new HttpException({ code: 'MAYA_CONSENT_REQUIRED' }, HttpStatus.FORBIDDEN);
   if (falha === 'dia') return new HttpException({ message: 'Dia não encontrado.' }, HttpStatus.NOT_FOUND);
   if (falha === 'parada') return new HttpException({ message: 'Parada não encontrada.' }, HttpStatus.NOT_FOUND);
   if (falha === 'destino') return new HttpException({ message: 'Destino não encontrado.' }, HttpStatus.NOT_FOUND);

@@ -69,6 +69,7 @@ import { GcsArmazenamento } from './infrastructure/storage/gcs-armazenamento.ada
 import { LocalArmazenamento } from './infrastructure/storage/local-armazenamento.adapter';
 import { SistemaRelogioAdapter } from './infrastructure/time/sistema-relogio.adapter';
 import { AuthController } from './interface/http/controllers/auth.controller';
+import { ConsentimentoMayaController } from './interface/http/controllers/consentimento-maya.controller';
 import { ExcluirContaController } from './interface/http/controllers/excluir-conta.controller';
 import { MeuPerfilController, PerfilPublicoController } from './interface/http/controllers/perfil.controller';
 import { DocumentoController } from './interface/http/controllers/documento.controller';
@@ -88,7 +89,7 @@ import { AccessTokenGuard, AccessTokenOpcionalGuard } from './interface/http/gua
       }),
     }),
   ],
-  controllers: [AuthController, MeuPerfilController, PerfilPublicoController, PreferenciaController, DocumentoController, VisitasController, ExcluirContaController],
+  controllers: [AuthController, MeuPerfilController, PerfilPublicoController, PreferenciaController, ConsentimentoMayaController, DocumentoController, VisitasController, ExcluirContaController],
   providers: [
     CriarContaUseCase,
     VerificarEmailDisponivelUseCase,

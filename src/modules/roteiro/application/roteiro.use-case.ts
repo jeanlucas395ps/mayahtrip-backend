@@ -1,4 +1,6 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { DataSource } from 'typeorm';
+import { consentimentoVigente } from '../../identidade/domain/consentimento-maya';
 import {
   DeslocamentoNovo,
   DiaNovo,
@@ -20,6 +22,7 @@ export class RoteiroUseCase {
   constructor(
     @Inject(ROTEIRO) private readonly roteiros: RoteiroRepositorio,
     @Inject(GeracaoProgressivaService) private readonly geracao: GeracaoProgressivaService,
+    @Optional() @Inject(DataSource) private readonly dados?: DataSource,
   ) {}
 
   ler(userId: string, viagemId: string): Promise<RoteiroLido | 'ausente'> {
@@ -96,6 +99,13 @@ export class RoteiroUseCase {
     pedido: PedidoDeGeracao,
     chave?: string | null,
   ): Promise<GeracaoLida | FalhaRoteiro> {
+    if (this.dados) {
+      const linhas = await this.dados.query<{ maya_ai_consent: unknown }[]>(
+        `SELECT maya_ai_consent FROM identity.user_preferences WHERE user_id = $1`,
+        [userId],
+      );
+      if (!consentimentoVigente(linhas[0]?.maya_ai_consent)) return 'consentimento';
+    }
     const resultado = await this.roteiros.gerar(userId, viagemId, pedido, chave);
     if (typeof resultado === 'string') return resultado;
     if (resultado.status === 'running') {

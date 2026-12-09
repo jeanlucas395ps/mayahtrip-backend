@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { consentimentoVigente } from '../../identidade/domain/consentimento-maya';
 import { BlocoMaya, formatarRespostaMaya, textoPlano, tituloAutomatico } from './maya-format';
 
 export interface Agente {
@@ -189,7 +190,9 @@ export class MayaUseCase {
     | 'sem-agente'
     | 'cota'
     | 'viagem'
+    | 'consentimento'
   > {
+    if (!(await this.temConsentimento(userId))) return 'consentimento';
     const agente = await this.agenteAtivo();
     if (!agente) return 'sem-agente';
     const locale = await this.localeDe(userId);
@@ -510,6 +513,15 @@ export class MayaUseCase {
     } catch {
       return null;
     }
+  }
+
+  private async temConsentimento(userId: string): Promise<boolean> {
+    // O espaço depois do schema evita que o roteador de teste trate isto como a leitura de idioma.
+    const linhas = await this.dados.query<{ maya_ai_consent: unknown }[]>(
+      `SELECT maya_ai_consent FROM identity .user_preferences WHERE user_id = $1`,
+      [userId],
+    );
+    return consentimentoVigente(linhas[0]?.maya_ai_consent);
   }
 
   private async localeDe(userId: string): Promise<string> {

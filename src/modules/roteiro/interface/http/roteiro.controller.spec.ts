@@ -19,6 +19,7 @@ describe('RoteiroController (HTTP)', () => {
 
   beforeEach(async () => {
     for (const mock of [...Object.values(roteiros), dados.query]) mock.mockReset();
+    dados.query.mockResolvedValue([{ maya_ai_consent: { granted: true, version: '2026-12' } }]);
     app = await montarApp({
       controllers: [RoteiroController],
       providers: [{ provide: RoteiroUseCase, useValue: roteiros }, { provide: DataSource, useValue: dados }],
@@ -149,8 +150,16 @@ describe('RoteiroController (HTTP)', () => {
   });
 
   describe('geração', () => {
+    it('sem aceite da Maya devolve 403 e não gera', async () => {
+      dados.query.mockResolvedValue([{ maya_ai_consent: { granted: false, version: '2026-12' } }]);
+      const res = await http().post(`${BASE}/generate`).send({}).expect(403);
+      expect(res.body).toEqual({ code: 'MAYA_CONSENT_REQUIRED' });
+      expect(roteiros.gerar).not.toHaveBeenCalled();
+    });
+
     it('aceita (202) sem chave de idempotência, com preferências, e repassa a chave aparada', async () => {
       roteiros.gerar.mockResolvedValue({ jobId: 'j1' });
+      dados.query.mockResolvedValue([{ maya_ai_consent: { granted: true, version: '2026-12' } }]);
       expect((await http().post(`${BASE}/generate`).send({ interests: ['museus'], pace: 'calmo' }).expect(202)).body).toEqual({ jobId: 'j1' });
       expect(roteiros.gerar).toHaveBeenLastCalledWith(CONTA_DE_TESTE, VIAGEM, { interests: ['museus'], pace: 'calmo' }, null);
       await http().post(`${BASE}/generate`).set('Idempotency-Key', '  chave-valida-9 ').send({}).expect(202);
