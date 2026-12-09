@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { comOrigem, origemChamada } from '../../../common/logging/log-chamadas-externas';
 import { consentimentoVigente } from '../../identidade/domain/consentimento-maya';
 import { BlocoMaya, formatarRespostaMaya, textoPlano, tituloAutomatico } from './maya-format';
 
@@ -487,6 +488,9 @@ export class MayaUseCase {
     temperature: number,
     messages: { role: string; content: string }[],
   ): Promise<string | null> {
+    if (origemChamada.getStore() !== 'chat') {
+      return comOrigem('chat', () => this.chamarOpenAi(model, maxTokens, temperature, messages));
+    }
     const key = (process.env.OPENAI_API_KEY ?? '').trim();
     if (!key) return null;
     try {
