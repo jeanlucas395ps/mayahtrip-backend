@@ -43,6 +43,7 @@ import {
   ParadaDto,
   PlanejamentoParadaDto,
   ReordenarParadasDto,
+  RestaurarParadaDto,
 } from './dto/roteiro.dto';
 
 @ApiTags('trips')
@@ -232,8 +233,27 @@ export class RoteiroController {
   }
 
   @Delete('stops/:stopId')
-  async removerParada(@Req() request: RequestComConta, @Param('id') id: string, @Param('stopId') stopId: string): Promise<RoteiroLido> {
-    return responder(this.roteiros.removerParada(request.contaId, id, stopId));
+  async removerParada(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Param('stopId') stopId: string,
+    @Query('scope') scope?: string,
+  ): Promise<RoteiroLido> {
+    const pedido =
+      scope === 'stay'
+        ? this.roteiros.removerParada(request.contaId, id, stopId, 'stay')
+        : this.roteiros.removerParada(request.contaId, id, stopId);
+    return responder(pedido);
+  }
+
+  @Post('stops/:stopId/restore')
+  restaurar(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Param('stopId') stopId: string,
+    @Body(corpo(RestaurarParadaDto)) dto: RestaurarParadaDto,
+  ): Promise<RoteiroLido> {
+    return responder(this.roteiros.restaurarParada(request.contaId, id, stopId, dto.sortOrder));
   }
 
   @Patch('days/:dayId/stops/order')

@@ -68,8 +68,18 @@ export class RoteiroUseCase {
     return this.roteiros.marcarFeito(userId, viagemId, paradaId, feito);
   }
 
-  removerParada(userId: string, viagemId: string, paradaId: string): Promise<RoteiroLido | FalhaRoteiro> {
+  removerParada(
+    userId: string,
+    viagemId: string,
+    paradaId: string,
+    alcance: 'stop' | 'stay' = 'stop',
+  ): Promise<RoteiroLido | FalhaRoteiro> {
+    if (alcance === 'stay') return this.roteiros.removerParada(userId, viagemId, paradaId, 'stay');
     return this.roteiros.removerParada(userId, viagemId, paradaId);
+  }
+
+  restaurarParada(userId: string, viagemId: string, paradaId: string, sortOrder?: number): Promise<RoteiroLido | FalhaRoteiro> {
+    return this.roteiros.restaurarParada(userId, viagemId, paradaId, sortOrder);
   }
 
   atualizarPlanejamento(

@@ -41,7 +41,7 @@ export class HospedagemPgRepositorio implements HospedagemRepositorio {
     const linhas = await this.dados.query<LinhaHospedagem[]>(
       `SELECT id, name, address, lodging_type, source, google_place_id, lat, lng, photo_url,
               check_in_at, check_out_at, notes
-       FROM itinerary.trip_lodgings WHERE trip_id = $1 ORDER BY check_in_at, id`,
+       FROM itinerary.trip_lodgings WHERE trip_id = $1 AND deleted_at IS NULL ORDER BY check_in_at, id`,
       [viagemId],
     );
     return linhas.map((linha) => this.lida(linha, fuso));
@@ -122,17 +122,47 @@ export class HospedagemPgRepositorio implements HospedagemRepositorio {
   async remover(userId: string, viagemId: string, hospedagemId: string): Promise<'ok' | 'ausente' | 'semEdicao' | 'hospedagem'> {
     const edicao = await this.podeEditar(viagemId, userId);
     if (edicao !== 'ok') return edicao;
-    const apagadas = await this.dados.query<{ id: string }[]>(
-      `DELETE FROM itinerary.trip_lodgings WHERE id = $1 AND trip_id = $2 RETURNING id`,
+    const atual = await this.dados.query<{ id: string; deleted_at: Date | null }[]>(
+      `SELECT id, deleted_at FROM itinerary.trip_lodgings WHERE id = $1 AND trip_id = $2`,
       [hospedagemId, viagemId],
     );
-    return apagadas.length > 0 ? 'ok' : 'hospedagem';
+    if (!atual[0]) return 'hospedagem';
+    if (atual[0].deleted_at) return 'ok';
+    await this.dados.query(
+      `UPDATE itinerary.itinerary_stops
+       SET deleted_at = clock_timestamp(), deleted_by_user_id = $2::uuid
+       WHERE lodging_id = $1 AND deleted_at IS NULL`,
+      [hospedagemId, userId],
+    );
+    const dias = await this.dados.query<{ id: string }[]>(
+      `SELECT DISTINCT itinerary_day_id AS id FROM itinerary.itinerary_stops WHERE lodging_id = $1`,
+      [hospedagemId],
+    );
+    for (const dia of dias) {
+      await this.dados.query(
+        `WITH ordenadas AS (
+           SELECT id, row_number() OVER (ORDER BY sort_order, id) - 1 AS nova
+           FROM itinerary.itinerary_stops
+           WHERE itinerary_day_id = $1 AND deleted_at IS NULL
+         )
+         UPDATE itinerary.itinerary_stops s SET sort_order = ordenadas.nova
+         FROM ordenadas WHERE s.id = ordenadas.id`,
+        [dia.id],
+      );
+    }
+    await this.dados.query(
+      `UPDATE itinerary.trip_lodgings
+       SET deleted_at = clock_timestamp(), deleted_by_user_id = $3::uuid
+       WHERE id = $1 AND trip_id = $2 AND deleted_at IS NULL`,
+      [hospedagemId, viagemId, userId],
+    );
+    return 'ok';
   }
 
   private async reporAutomaticos(viagemId: string, hospedagemId: string, nome: string, checkIn: Date, checkOut: Date, fuso: string): Promise<void> {
     const dias = await this.dados.query<{ id: string; date: string; ultimo: string | null }[]>(
       `SELECT d.id, d.date::text AS date,
-              (SELECT max(s.start_time)::text FROM itinerary.itinerary_stops s WHERE s.itinerary_day_id = d.id AND s.lodging_auto IS NOT TRUE) AS ultimo
+              (SELECT max(s.start_time)::text FROM itinerary.itinerary_stops s WHERE s.itinerary_day_id = d.id AND s.lodging_auto IS NOT TRUE AND s.deleted_at IS NULL) AS ultimo
        FROM itinerary.itinerary_days d
        JOIN itinerary.trip_itineraries i ON i.id = d.itinerary_id
        WHERE i.trip_id = $1 AND i.is_active AND d.date IS NOT NULL`,
@@ -161,20 +191,20 @@ export class HospedagemPgRepositorio implements HospedagemRepositorio {
   private async ordemDoHorario(diaId: string, hora: string): Promise<number> {
     const posteriores = await this.dados.query<{ sort_order: number }[]>(
       `SELECT sort_order FROM itinerary.itinerary_stops
-       WHERE itinerary_day_id = $1 AND start_time IS NOT NULL AND start_time > $2::time
+       WHERE itinerary_day_id = $1 AND deleted_at IS NULL AND start_time IS NOT NULL AND start_time > $2::time
        ORDER BY sort_order LIMIT 1`,
       [diaId, hora],
     );
     if (posteriores[0]) {
       await this.dados.query(
         `UPDATE itinerary.itinerary_stops SET sort_order = sort_order + 1
-         WHERE itinerary_day_id = $1 AND sort_order >= $2`,
+         WHERE itinerary_day_id = $1 AND deleted_at IS NULL AND sort_order >= $2`,
         [diaId, posteriores[0].sort_order],
       );
       return posteriores[0].sort_order;
     }
     const maximo = await this.dados.query<{ proxima: number }[]>(
-      `SELECT COALESCE(max(sort_order) + 1, 0)::int AS proxima FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1`,
+      `SELECT COALESCE(max(sort_order) + 1, 0)::int AS proxima FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1 AND deleted_at IS NULL`,
       [diaId],
     );
     return maximo[0]?.proxima ?? 0;
@@ -185,7 +215,7 @@ export class HospedagemPgRepositorio implements HospedagemRepositorio {
       `SELECT d.date::text AS date
        FROM itinerary.itinerary_stops s
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
-       WHERE s.lodging_id = $1 AND s.lodging_auto IS NOT TRUE`,
+       WHERE s.lodging_id = $1 AND s.lodging_auto IS NOT TRUE AND s.deleted_at IS NULL`,
       [hospedagemId],
     );
     const diaEntrada = calendarioNoFuso(checkIn, fuso).date;
