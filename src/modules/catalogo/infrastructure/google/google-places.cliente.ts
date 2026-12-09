@@ -4,6 +4,7 @@ import { ConfigType } from '@nestjs/config';
 import Redis from 'ioredis';
 import { googlePlacesConfig } from '../../../../config/google-places.config';
 import { redisConfig } from '../../../../config/redis.config';
+import { avaliacaoDoGoogle } from '../../domain/categoria-lugar';
 import {
   DetalheGooglePlace,
   GooglePlacesCliente,
@@ -25,6 +26,7 @@ const FIELD_MASK_LISTA = [
   'places.rating',
   'places.userRatingCount',
   'places.types',
+  'places.primaryType',
   'places.photos',
   'places.priceLevel',
   'places.businessStatus',
@@ -38,6 +40,7 @@ const FIELD_MASK_DETALHE = [
   'rating',
   'userRatingCount',
   'types',
+  'primaryType',
   'photos',
   'priceLevel',
   'businessStatus',
@@ -447,9 +450,9 @@ function mapearResultado(raw: PlaceNovo): ResultadoGooglePlace | null {
     address: (raw.formattedAddress as string) ?? null,
     lat,
     lng,
-    rating: typeof raw.rating === 'number' ? raw.rating : null,
-    userRatingsTotal: typeof raw.userRatingCount === 'number' ? raw.userRatingCount : null,
+    ...avaliacaoDoGoogle(raw.rating, raw.userRatingCount),
     types: Array.isArray(raw.types) ? (raw.types as string[]) : [],
+    primaryType: typeof raw.primaryType === 'string' ? raw.primaryType : null,
     photoReference: photos?.[0]?.name ?? null,
     priceLevel: mapearPreco(raw.priceLevel),
     businessStatus: (raw.businessStatus as string) ?? null,

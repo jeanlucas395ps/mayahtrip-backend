@@ -9,6 +9,7 @@ export interface ResultadoGooglePlace {
   rating?: number | null;
   userRatingsTotal?: number | null;
   types: string[];
+  primaryType?: string | null;
   photoReference?: string | null;
   priceLevel?: number | null;
   businessStatus?: string | null;

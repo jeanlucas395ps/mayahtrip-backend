@@ -5,6 +5,7 @@ import {
   idEstavelCategoria,
   idEstavelGoogle,
   idEstavelOsm,
+  avaliacaoDoGoogle,
   slugDeTagsOsm,
   slugDeTypesGoogle,
 } from './categoria-lugar';
@@ -39,6 +40,28 @@ describe('categoria-lugar', () => {
     [['RESTAURANT'], 'restaurante'],
   ])('mapeia types do Google %j para %s', (types, esperado) => {
     expect(slugDeTypesGoogle(types as string[] | undefined)).toBe(esperado);
+  });
+
+  it.each([
+    [['restaurant', 'market'], undefined, 'compras-e-mercado'],
+    [['restaurant', 'tourist_attraction'], undefined, 'monumento-e-historia'],
+    [['restaurant', 'historical_landmark'], undefined, 'monumento-e-historia'],
+    [['restaurant', 'bar'], undefined, 'bar-e-vida-noturna'],
+    [['food', 'point_of_interest'], 'restaurant', 'restaurante'],
+    [['restaurant'], 'market', 'compras-e-mercado'],
+    [['restaurant', 'cafe'], undefined, 'cafe-e-doces'],
+    [['museum', 'restaurant'], undefined, 'museu-e-arte'],
+    [['park', 'restaurant'], undefined, 'parque-e-natureza'],
+    [['store'], 'restaurant', 'compras-e-mercado'],
+  ])('lugar misto %j primary %s vira %s', (types, primary, esperado) => {
+    expect(slugDeTypesGoogle(types, primary)).toBe(esperado);
+  });
+
+  it('não devolve nota 0 quando não há avaliações', () => {
+    expect(avaliacaoDoGoogle(0, 0)).toEqual({ rating: null, userRatingsTotal: null });
+    expect(avaliacaoDoGoogle(4, 0)).toEqual({ rating: null, userRatingsTotal: null });
+    expect(avaliacaoDoGoogle(undefined, undefined)).toEqual({ rating: null, userRatingsTotal: null });
+    expect(avaliacaoDoGoogle(4.2, 12)).toEqual({ rating: 4.2, userRatingsTotal: 12 });
   });
 
   it.each([
