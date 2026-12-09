@@ -29,6 +29,13 @@ describe('RoteiroPgRepositorio.gerar (idempotência / regeneração)', () => {
     });
   }
 
+  it('viagem já encerrada não abre geração', async () => {
+    query.mockResolvedValue([{ role: 'owner' }]);
+    sqlTx(['FROM travel.trips WHERE id', [{ dias: 3, start_date: '2020-01-01', encerrada: true }]]);
+    expect(await repo().gerar('u1', 'v1', { pace: 'equilibrado' })).toBe('passado');
+    expect(txQuery.mock.calls.some((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_generation_jobs'))).toBe(false);
+  });
+
   it('se já existe job pending/processing, devolve-o e não cria outro', async () => {
     query.mockResolvedValue([{ role: 'owner' }]);
     sqlTx(

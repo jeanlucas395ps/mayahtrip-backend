@@ -499,13 +499,15 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
         );
         if (guardadas[0]) return { ...guardadas[0].response_body, reaproveitado: true };
       }
-      const viagens = await tx.query<{ dias: number; start_date: string | null }[]>(
+      const viagens = await tx.query<{ dias: number; start_date: string | null; encerrada: boolean }[]>(
         `SELECT CASE WHEN start_date IS NOT NULL THEN (end_date - start_date + 1) ELSE duration_days END AS dias,
-                start_date::text AS start_date
+                start_date::text AS start_date,
+                (end_date IS NOT NULL AND end_date < CURRENT_DATE) AS encerrada
          FROM travel.trips WHERE id = $1 AND deleted_at IS NULL`,
         [viagemId],
       );
       if (viagens.length === 0) return 'ausente';
+      if (viagens[0].encerrada) return 'passado';
       if (Number(viagens[0].dias) > 14) return 'longa';
       const entrada = { interests: pedido.interests ?? [], pace: pedido.pace ?? null };
       const roteiroId = await garantirDias(tx, viagemId, userId, Number(viagens[0].dias), viagens[0].start_date);

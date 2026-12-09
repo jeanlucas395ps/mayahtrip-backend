@@ -343,9 +343,10 @@ export class ViagemUseCase {
 
     if (fim < inicio) return 'data';
     const hoje = await this.viagens.hoje();
-    if (inicio < hoje) return 'data';
     const dias = diasEntre(inicio, fim);
     if (dias > tetoCalendario) return 'dias';
+    // Viagem já encerrada pode existir, mas não sai com roteiro da IA.
+    if (fim < hoje && entrada.startMode !== 'from_scratch') return 'modo';
     if (dias > DIAS_SEM_ROTEIRO && entrada.startMode !== 'from_scratch') return 'modo';
     return { startDate: inicio, endDate: fim, durationDays: null };
   }

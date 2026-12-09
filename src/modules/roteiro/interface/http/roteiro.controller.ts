@@ -334,6 +334,7 @@ function httpDe(falha: FalhaRoteiro): HttpException {
       HttpStatus.CONFLICT,
     );
   }
+  if (falha === 'passado') return new HttpException({ message: 'Viagens que já terminaram não geram roteiro com a IA.' }, HttpStatus.CONFLICT);
   return new HttpException({ message: 'Viagens com mais de 14 dias não geram roteiro automático.' }, HttpStatus.CONFLICT);
 }
 
