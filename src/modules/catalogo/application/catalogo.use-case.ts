@@ -478,7 +478,7 @@ export class CatalogoUseCase {
     coordenadas: { lat: number; lng: number },
   ): Promise<LugarBuscado> {
     const placeId = idEstavelGoogle(hit.placeId);
-    const categorySlug = slugDeTypesGoogle(hit.types);
+    const categorySlug = slugDeTypesGoogle(hit.types, hit.primaryType);
     const catMeta = categoriaPorSlug(categorySlug);
     const categoryId = idEstavelCategoria(categorySlug);
     const dist = distanciaKm(coordenadas.lat, coordenadas.lng, hit.lat, hit.lng);
@@ -746,6 +746,7 @@ function fichaGoogle(
     rating?: number | null;
     userRatingsTotal?: number | null;
     types: string[];
+    primaryType?: string | null;
     phone?: string | null;
     website?: string | null;
     description?: string | null;
@@ -756,7 +757,7 @@ function fichaGoogle(
   },
   idioma: IdiomaCatalogo,
 ): LugarLido {
-  const categorySlug = slugDeTypesGoogle(detalhe.types);
+  const categorySlug = slugDeTypesGoogle(detalhe.types, detalhe.primaryType);
   const cat = categoriaPorSlug(categorySlug);
   const categoryId = idEstavelCategoria(categorySlug);
   const tips =
