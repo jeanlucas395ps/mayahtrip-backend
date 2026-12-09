@@ -23,6 +23,18 @@ describe('ComunidadeUseCase', () => {
     uc = new ComunidadeUseCase(repo as never, arquivos as never, avisos as never, catalogo as never);
   });
 
+  it('grava o comentário limpo', async () => {
+    repo.comentar.mockResolvedValue([]);
+    await uc.comentar('u', 'p', 'vista linda', null);
+    expect(repo.comentar).toHaveBeenCalledWith('u', 'p', 'vista linda', null);
+  });
+
+  it('recusa o comentário ofensivo sem gravar', async () => {
+    const resultado = await uc.comentar('u', 'p', 'this is shit', null);
+    expect(resultado).toBe('conteudo');
+    expect(repo.comentar).not.toHaveBeenCalled();
+  });
+
   it('delega operações simples ao repositório', async () => {
     await uc.feed('u', 'para-voce');
     expect(repo.feed).toHaveBeenCalledWith('u', 'para-voce', { page: 1, pageSize: 30 });
@@ -238,6 +250,14 @@ describe('ComunidadeUseCase', () => {
       expect(repo.avaliar.mock.lastCall![2].midias[0]).toMatchObject({ width: 40, height: 30 });
       await uc.avaliar('u', 'l', 5, null, [foto({ bytes: Buffer.from('não é imagem'), width: 0, height: 0 })]);
       expect(repo.avaliar.mock.lastCall![2].midias[0]).toMatchObject({ width: 1080, height: 1080 });
+    });
+
+    it('recusa a legenda ofensiva antes de gravar arquivo', async () => {
+      const resultado = await uc.avaliar('u', 'l', 5, 'que puta vista', [foto()]);
+      expect(resultado).toBe('conteudo');
+      expect(repo.avaliar).not.toHaveBeenCalled();
+      expect(arquivos.guardar).not.toHaveBeenCalled();
+      expect(catalogo.garantirNoBanco).not.toHaveBeenCalled();
     });
 
     it('foto acima de 1920 px é limitada a 1920', async () => {

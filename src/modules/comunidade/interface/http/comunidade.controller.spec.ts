@@ -278,6 +278,14 @@ describe('ComunidadeController (HTTP)', () => {
       expect(uc.comentar).not.toHaveBeenCalled();
     });
 
+    it('conteúdo recusado vira 422 sem repetir o termo', async () => {
+      uc.comentar.mockResolvedValueOnce('conteudo');
+      const res = await http().post('/v1/posts/p1/comments').send({ content: 'p.u.t.a' });
+      expect(res.status).toBe(422);
+      expect(res.body).toMatchObject({ code: 'CONTENT_REJECTED', field: 'text' });
+      expect(JSON.stringify(res.body)).not.toContain('p.u.t.a');
+    });
+
     it('resposta a resposta e comentário vazio têm mensagens próprias', async () => {
       uc.comentar.mockResolvedValueOnce('nivel');
       expect((await http().post('/v1/posts/p1/comments').send({ content: 'x' })).body.message).toBe('A resposta só tem um nível.');
