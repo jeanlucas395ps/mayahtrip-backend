@@ -6,6 +6,7 @@ import { AuthController } from '../src/modules/identidade/interface/http/control
 import { AccessTokenGuard } from '../src/modules/identidade/interface/http/guards/access-token.guard';
 import { CriarContaUseCase } from '../src/modules/identidade/application/use-cases/criar-conta.use-case';
 import { ConfirmarContaUseCase, ReenviarCodigoUseCase } from '../src/modules/identidade/application/use-cases/confirmar-conta.use-case';
+import { EntrarComAppleUseCase } from '../src/modules/identidade/application/use-cases/entrar-com-apple.use-case';
 import { EntrarComSenhaUseCase, EntrarComGoogleUseCase } from '../src/modules/identidade/application/use-cases/entrar.use-case';
 import { SessaoDeAcesso } from '../src/modules/identidade/application/sessao-de-acesso';
 import { EmitirHandoffUseCase, TrocarHandoffUseCase } from '../src/modules/identidade/application/use-cases/handoff.use-case';
@@ -21,6 +22,7 @@ describe('AuthController — i18n de validação do sign-in (E2E)', () => {
     reenviarCodigo: { executar: vi.fn() },
     entrarComSenha: { executar: vi.fn() },
     entrarComGoogle: { executar: vi.fn() },
+    entrarComApple: { executar: vi.fn() },
     sessao: { renovar: vi.fn(), encerrarLocal: vi.fn() },
     emitirHandoff: { executar: vi.fn() },
     trocarHandoff: { executar: vi.fn() },
@@ -44,6 +46,7 @@ describe('AuthController — i18n de validação do sign-in (E2E)', () => {
         { provide: ReenviarCodigoUseCase, useValue: m.reenviarCodigo },
         { provide: EntrarComSenhaUseCase, useValue: m.entrarComSenha },
         { provide: EntrarComGoogleUseCase, useValue: m.entrarComGoogle },
+        { provide: EntrarComAppleUseCase, useValue: m.entrarComApple },
         { provide: SessaoDeAcesso, useValue: m.sessao },
         { provide: EmitirHandoffUseCase, useValue: m.emitirHandoff },
         { provide: TrocarHandoffUseCase, useValue: m.trocarHandoff },

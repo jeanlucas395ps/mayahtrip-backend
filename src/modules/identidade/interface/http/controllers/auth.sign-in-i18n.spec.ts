@@ -6,6 +6,7 @@ import { NotificacaoUseCase } from '../../../../notificacao/application/notifica
 import { SessaoDeAcesso } from '../../../application/sessao-de-acesso';
 import { ConfirmarContaUseCase, ReenviarCodigoUseCase } from '../../../application/use-cases/confirmar-conta.use-case';
 import { CriarContaUseCase } from '../../../application/use-cases/criar-conta.use-case';
+import { EntrarComAppleUseCase } from '../../../application/use-cases/entrar-com-apple.use-case';
 import { EntrarComGoogleUseCase, EntrarComSenhaUseCase } from '../../../application/use-cases/entrar.use-case';
 import { EmitirHandoffUseCase, TrocarHandoffUseCase } from '../../../application/use-cases/handoff.use-case';
 import { ConferirCodigoDeSenhaUseCase, PedirCodigoDeSenhaUseCase, RedefinirSenhaUseCase } from '../../../application/use-cases/recuperar-senha.use-case';
@@ -21,6 +22,7 @@ describe('AuthController — i18n de validação do sign-in', () => {
     reenviarCodigo: { executar: vi.fn() },
     entrarComSenha: { executar: vi.fn() },
     entrarComGoogle: { executar: vi.fn() },
+    entrarComApple: { executar: vi.fn() },
     sessao: { renovar: vi.fn(), encerrarLocal: vi.fn() },
     emitirHandoff: { executar: vi.fn() },
     trocarHandoff: { executar: vi.fn() },
@@ -44,6 +46,7 @@ describe('AuthController — i18n de validação do sign-in', () => {
         { provide: ReenviarCodigoUseCase, useValue: m.reenviarCodigo },
         { provide: EntrarComSenhaUseCase, useValue: m.entrarComSenha },
         { provide: EntrarComGoogleUseCase, useValue: m.entrarComGoogle },
+        { provide: EntrarComAppleUseCase, useValue: m.entrarComApple },
         { provide: SessaoDeAcesso, useValue: m.sessao },
         { provide: EmitirHandoffUseCase, useValue: m.emitirHandoff },
         { provide: TrocarHandoffUseCase, useValue: m.trocarHandoff },

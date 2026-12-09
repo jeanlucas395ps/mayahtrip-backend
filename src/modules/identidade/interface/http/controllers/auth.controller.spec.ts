@@ -6,6 +6,7 @@ import { NotificacaoUseCase } from '../../../../notificacao/application/notifica
 import { SessaoDeAcesso } from '../../../application/sessao-de-acesso';
 import { ConfirmarContaUseCase, ReenviarCodigoUseCase } from '../../../application/use-cases/confirmar-conta.use-case';
 import { CriarContaUseCase } from '../../../application/use-cases/criar-conta.use-case';
+import { EntrarComAppleUseCase } from '../../../application/use-cases/entrar-com-apple.use-case';
 import { EntrarComGoogleUseCase, EntrarComSenhaUseCase } from '../../../application/use-cases/entrar.use-case';
 import { EmitirHandoffUseCase, TrocarHandoffUseCase } from '../../../application/use-cases/handoff.use-case';
 import { ConferirCodigoDeSenhaUseCase, PedirCodigoDeSenhaUseCase, RedefinirSenhaUseCase } from '../../../application/use-cases/recuperar-senha.use-case';
@@ -26,6 +27,7 @@ describe('AuthController (HTTP)', () => {
     reenviarCodigo: { executar: vi.fn() },
     entrarComSenha: { executar: vi.fn() },
     entrarComGoogle: { executar: vi.fn() },
+    entrarComApple: { executar: vi.fn() },
     sessao: { renovar: vi.fn(), encerrarLocal: vi.fn() },
     emitirHandoff: { executar: vi.fn() },
     trocarHandoff: { executar: vi.fn() },
@@ -51,6 +53,7 @@ describe('AuthController (HTTP)', () => {
         { provide: ReenviarCodigoUseCase, useValue: m.reenviarCodigo },
         { provide: EntrarComSenhaUseCase, useValue: m.entrarComSenha },
         { provide: EntrarComGoogleUseCase, useValue: m.entrarComGoogle },
+        { provide: EntrarComAppleUseCase, useValue: m.entrarComApple },
         { provide: SessaoDeAcesso, useValue: m.sessao },
         { provide: EmitirHandoffUseCase, useValue: m.emitirHandoff },
         { provide: TrocarHandoffUseCase, useValue: m.trocarHandoff },
@@ -185,6 +188,27 @@ describe('AuthController (HTTP)', () => {
       (m as Record<string, { executar: ReturnType<typeof vi.fn> }>)[alvo].executar.mockResolvedValue({ tipo: 'recusado' });
       const res = await http().post(rota).send(corpo);
       expect([res.status, res.body.message]).toEqual([401, texto]);
+    });
+
+    it('apple devolve a sessão, 401 INVALID_TOKEN ou 403 quando desligado', async () => {
+      m.entrarComApple.executar.mockResolvedValueOnce({ tipo: 'ok', tokens, userId: 'u1', email: 'a@x.com' });
+      const ok = await http().post('/v1/auth/apple').send({ identityToken: 'jwt', nonce: 'cru', givenName: 'Ana' });
+      expect(ok.status).toBe(200);
+      expect(ok.body).toEqual(tokens);
+      expect(ok.body.identityToken).toBeUndefined();
+      expect(m.avisos.vincularConvitesPendentesDoEmail).toHaveBeenCalledWith('u1', 'a@x.com');
+
+      m.entrarComApple.executar.mockResolvedValueOnce({ tipo: 'recusado' });
+      const ruim = await http().post('/v1/auth/apple').send({ identityToken: 'jwt', nonce: 'cru' });
+      expect(ruim.status).toBe(401);
+      expect(ruim.body.code).toBe('INVALID_TOKEN');
+      expect(ruim.body.stack).toBeUndefined();
+      expect(JSON.stringify(ruim.body)).not.toContain('jwt');
+
+      m.entrarComApple.executar.mockResolvedValueOnce({ tipo: 'desabilitado' });
+      const off = await http().post('/v1/auth/apple').send({ identityToken: 'jwt', nonce: 'cru' });
+      expect(off.status).toBe(403);
+      expect(off.body.code).toBe('SIGN_IN_DISABLED');
     });
 
     it('google e troca de handoff devolvem os tokens', async () => {
