@@ -1,10 +1,13 @@
 import {
   Controller,
+  Delete,
   Get,
+  HttpCode,
   HttpException,
   HttpStatus,
   Inject,
   Param,
+  Post,
   Query,
   Req,
   Res,
@@ -15,7 +18,13 @@ import { ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { responderCapa } from '../../../../common/http/capa-http';
 import { AccessTokenOpcionalGuard, RequestComContaOpcional } from '../../../identidade/interface/http/guards/access-token.guard';
-import { CatalogoUseCase, LugarAusenteError, MidiaAusenteError } from '../../application/catalogo.use-case';
+import {
+  CatalogoUseCase,
+  DicaAusenteError,
+  LugarAusenteError,
+  MidiaAusenteError,
+  NaoAutenticadoError,
+} from '../../application/catalogo.use-case';
 
 @ApiTags('catalog')
 @Controller('catalog/places')
@@ -64,16 +73,53 @@ export class CatalogoController {
   }
 
   @Get(':id')
+  @UseGuards(AccessTokenOpcionalGuard)
   lugar(
+    @Req() request: RequestComContaOpcional,
     @Param('id') id: string,
     @Query('idioma') idioma?: string,
     @Query('refresh') refresh?: string,
   ) {
     return executar(() =>
-      refresh === 'true'
-        ? this.catalogo.lugar(id, idioma, { refresh: true })
-        : this.catalogo.lugar(id, idioma),
+      this.catalogo.lugar(id, idioma, {
+        refresh: refresh === 'true',
+        userId: request.contaId,
+      }),
     );
+  }
+
+  @Post(':id/tips/:tipId/helpful')
+  @UseGuards(AccessTokenOpcionalGuard)
+  @HttpCode(HttpStatus.OK)
+  marcarUtil(
+    @Req() request: RequestComContaOpcional,
+    @Param('id') id: string,
+    @Param('tipId') tipId: string,
+  ) {
+    if (!request.contaId) {
+      throw new HttpException(
+        { message: 'Faça login para marcar a dica como útil.' },
+        HttpStatus.UNAUTHORIZED,
+      );
+    }
+    return executar(() => this.catalogo.marcarUtil(request.contaId, id, tipId, true));
+  }
+
+  @Delete(':id/tips/:tipId/helpful')
+  @UseGuards(AccessTokenOpcionalGuard)
+  @HttpCode(HttpStatus.OK)
+  desmarcarUtil(
+    @Req() request: RequestComContaOpcional,
+    @Param('id') id: string,
+    @Param('tipId') tipId: string,
+  ) {
+    if (!request.contaId) {
+      throw new HttpException(
+        { message: 'Faça login para marcar a dica como útil.' },
+        HttpStatus.UNAUTHORIZED,
+      );
+    }
+    return executar(() => this.catalogo.marcarUtil(request.contaId, id, tipId, false));
   }
 
   @Get(':id/media/:mediaId')
@@ -92,6 +138,15 @@ async function executar<T>(acao: () => Promise<T>): Promise<T> {
     }
     if (erro instanceof MidiaAusenteError) {
       throw new HttpException({ message: 'Mídia não encontrada.' }, HttpStatus.NOT_FOUND);
+    }
+    if (erro instanceof DicaAusenteError) {
+      throw new HttpException({ message: 'Dica não encontrada.' }, HttpStatus.NOT_FOUND);
+    }
+    if (erro instanceof NaoAutenticadoError) {
+      throw new HttpException(
+        { message: 'Faça login para marcar a dica como útil.' },
+        HttpStatus.UNAUTHORIZED,
+      );
     }
     throw erro;
   }
