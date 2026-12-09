@@ -3,6 +3,19 @@ import type { HospedagemNoItem } from './estadia';
 
 export const ROTEIRO = Symbol('ROTEIRO');
 
+/** Campos opcionais do PATCH da parada. Ausente = não mexe. */
+export interface EdicaoDeParada {
+  estimatedCost?: number | null;
+  ticketUrl?: string | null;
+  planningStatus?: string | null;
+  notes?: string | null;
+  startTime?: string | null;
+  durationMinutes?: number | null;
+  dayId?: string | null;
+  title?: string | null;
+  description?: string | null;
+}
+
 export type { CidadeDoDia };
 
 export interface ParadaLida {
@@ -173,12 +186,12 @@ export interface RoteiroRepositorio {
   criarDeslocamento(userId: string, viagemId: string, diaId: string, deslocamento: DeslocamentoNovo): Promise<RoteiroLido | FalhaRoteiro>;
   marcarFeito(userId: string, viagemId: string, paradaId: string, feito: boolean): Promise<RoteiroLido | FalhaRoteiro>;
   removerParada(userId: string, viagemId: string, paradaId: string): Promise<RoteiroLido | FalhaRoteiro>;
-  /** KAN-232: preço, link, status e notas de uma parada já existente. */
+  /** KAN-232 e KAN-278: planejamento, horário, duração, dia e texto da parada. */
   atualizarPlanejamento(
     userId: string,
     viagemId: string,
     paradaId: string,
-    campos: { estimatedCost?: number | null; ticketUrl?: string | null; planningStatus?: string | null; notes?: string | null },
+    campos: EdicaoDeParada,
   ): Promise<RoteiroLido | FalhaRoteiro>;
   /** KAN-233: marca ou promove uma parada do plano B. */
   definirAlternativa(

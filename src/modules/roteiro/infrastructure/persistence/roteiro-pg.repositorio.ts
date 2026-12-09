@@ -17,6 +17,7 @@ import {
   DeslocamentoNovo,
   DiaLido,
   DiaNovo,
+  EdicaoDeParada,
   FalhaRoteiro,
   FalhaTransporte,
   GeracaoLida,
@@ -276,12 +277,12 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     userId: string,
     viagemId: string,
     paradaId: string,
-    campos: { estimatedCost?: number | null; ticketUrl?: string | null; planningStatus?: string | null; notes?: string | null },
+    campos: EdicaoDeParada,
   ): Promise<RoteiroLido | FalhaRoteiro> {
     const edicao = await this.podeEditar(viagemId, userId);
     if (edicao !== 'ok') return edicao;
-    const alvo = await this.dados.query<{ id: string }[]>(
-      `SELECT s.id
+    const alvo = await this.dados.query<{ id: string; itinerary_day_id: string }[]>(
+      `SELECT s.id, s.itinerary_day_id
        FROM itinerary.itinerary_stops s
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
        JOIN itinerary.trip_itineraries i ON i.id = d.itinerary_id
@@ -295,6 +296,50 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
        WHERE id = $1`,
       [paradaId, campos.estimatedCost ?? null, campos.ticketUrl ?? null, campos.planningStatus ?? null, campos.notes ?? null],
     );
+    const diaAtual = alvo[0].itinerary_day_id;
+    let diaFinal = diaAtual;
+    if (campos.dayId && campos.dayId !== diaAtual) {
+      const dia = await this.dados.query<{ id: string }[]>(
+        `SELECT d.id FROM itinerary.itinerary_days d
+         JOIN itinerary.trip_itineraries i ON i.id = d.itinerary_id
+         WHERE d.id = $1 AND i.trip_id = $2`,
+        [campos.dayId, viagemId],
+      );
+      if (dia.length === 0) return 'dia';
+      await this.dados.query(
+        `UPDATE itinerary.itinerary_stops SET itinerary_day_id = $2, sort_order = 999 WHERE id = $1`,
+        [paradaId, campos.dayId],
+      );
+      diaFinal = campos.dayId;
+    }
+    const sets: string[] = [];
+    const params: unknown[] = [paradaId];
+    if (campos.startTime !== undefined) {
+      params.push(campos.startTime);
+      sets.push(`start_time = $${params.length}::time`);
+    }
+    if (campos.durationMinutes !== undefined) {
+      params.push(campos.durationMinutes);
+      sets.push(`duration_minutes = $${params.length}`);
+    }
+    if (campos.title !== undefined) {
+      params.push(campos.title);
+      sets.push(`title = $${params.length}`);
+    }
+    if (campos.description !== undefined) {
+      params.push(campos.description);
+      sets.push(`description = $${params.length}`);
+    }
+    if (sets.length > 0) {
+      await this.dados.query(
+        `UPDATE itinerary.itinerary_stops SET ${sets.join(', ')} WHERE id = $1`,
+        params,
+      );
+    }
+    if (campos.startTime !== undefined || (campos.dayId != null && campos.dayId !== diaAtual)) {
+      await ordenarParadasPorHorario(this.dados, diaFinal);
+      if (diaFinal !== diaAtual) await ordenarParadasPorHorario(this.dados, diaAtual);
+    }
     return this.montar(viagemId);
   }
 
@@ -1034,6 +1079,18 @@ async function garantirRoteiro(tx: { query: DataSource['query'] }, viagemId: str
     [viagemId],
   );
   return existente[0].id;
+}
+
+async function ordenarParadasPorHorario(dados: { query: DataSource['query'] }, diaId: string): Promise<void> {
+  await dados.query(
+    `WITH ordenadas AS (
+       SELECT id, row_number() OVER (ORDER BY (start_time IS NULL), start_time, sort_order, id) - 1 AS nova
+       FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1
+     )
+     UPDATE itinerary.itinerary_stops s SET sort_order = ordenadas.nova
+     FROM ordenadas WHERE s.id = ordenadas.id`,
+    [diaId],
+  );
 }
 
 function paradaDe(linha: ParadaLinha): ParadaLida {
