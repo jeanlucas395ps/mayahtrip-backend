@@ -30,6 +30,7 @@ import { mensagemCidadesDoDia, MotivoCidadesDoDia } from '../../domain/cidades-d
 import { contextoDoDia, ContextoDiaLido } from '../../domain/contexto-dia';
 import { mensagemDeErroGeracao } from '../../domain/progresso-geracao';
 import { FalhaCidadesLista, FalhaRoteiro, FalhaTransporte, GeracaoLida, ResultadoCidades, ResultadoParada, RoteiroLido } from '../../domain/roteiro.port';
+import { calcularRotaGoogle } from '../../domain/rota-google';
 import { mensagemTransporte, MotivoTransporte } from '../../domain/transporte';
 import {
   CidadeDoDiaDto,
@@ -41,6 +42,7 @@ import {
   ImportarConfirmarDto,
   ImportarPreviaDto,
   ParadaDto,
+  RotaDto,
   PlanejamentoParadaDto,
   ReordenarParadasDto,
   RestaurarParadaDto,
@@ -200,6 +202,21 @@ export class RoteiroController {
   @Post('optimize')
   async otimizar(@Req() request: RequestComConta, @Param('id') id: string): Promise<RoteiroLido> {
     return responder(this.roteiros.otimizar(request.contaId, id));
+  }
+
+  /** Rota a pé entre as paradas do dia (Routes API). */
+  @Post('route')
+  async rota(@Req() request: RequestComConta, @Param('id') id: string, @Body(corpo(RotaDto)) dto: RotaDto) {
+    const acesso = await this.roteiros.ler(request.contaId, id);
+    if (typeof acesso === 'string') throw httpDe(acesso);
+    if (dto.points.length < 2) {
+      throw new HttpException({ message: 'A rota precisa de pelo menos dois pontos.' }, HttpStatus.BAD_REQUEST);
+    }
+    const rota = await calcularRotaGoogle(dto.points);
+    if (!rota) {
+      throw new HttpException({ message: 'Não foi possível traçar a rota.' }, HttpStatus.BAD_GATEWAY);
+    }
+    return rota;
   }
 
   @Post('stops/:stopId/done')
