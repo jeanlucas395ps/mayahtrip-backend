@@ -130,7 +130,7 @@ describe('ViagemUseCase', () => {
       ['sem datas e sem duração', { startDate: null, endDate: null }, 'data'],
       ['datas e duração', { durationDays: 3 }, 'data'],
       ['fim antes do início', { startDate: '2026-02-05', endDate: '2026-02-01' }, 'data'],
-      ['início no passado', { startDate: '2025-01-01', endDate: '2025-01-03' }, 'data'],
+      ['viagem passada com roteiro sugerido', { startDate: '2025-01-01', endDate: '2025-01-03' }, 'modo'],
       ['calendário longo demais', { startDate: '2026-02-01', endDate: '2026-12-01', startMode: 'from_scratch' }, 'dias'],
       ['sem roteiro sugerido em viagem longa', { startDate: '2026-02-01', endDate: '2026-02-20' }, 'modo'],
       ['duração flexível longa', { startDate: null, endDate: null, durationDays: 31 }, 'dias'],
@@ -142,6 +142,13 @@ describe('ViagemUseCase', () => {
       ['título longo', { title: 'x'.repeat(300) }, 'nome'],
     ])('recusa %s', async (_nome, extra, esperado) => {
       expect(await uc.criar('d', { ...base, ...extra } as never)).toBe(esperado);
+    });
+
+    it('aceita viagem no passado quando começa do zero', async () => {
+      viagens.criar.mockResolvedValue({ id: 'v1', convites: [] });
+      const r = await uc.criar('dono', { ...base, startMode: 'from_scratch', startDate: '2025-01-01', endDate: '2025-01-03' });
+      expect(r).toMatchObject({ id: 'v1' });
+      expect(viagens.criar).toHaveBeenCalledWith(expect.objectContaining({ startDate: '2025-01-01', endDate: '2025-01-03', startMode: 'from_scratch' }));
     });
 
     it('recusa cidade inexistente e moeda inativa; aceita duração flexível', async () => {

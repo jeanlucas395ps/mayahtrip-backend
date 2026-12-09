@@ -43,6 +43,7 @@ describe('RoteiroController (HTTP)', () => {
       ['destino', 404, 'Destino não encontrado.'],
       ['roteiro', 404, 'A viagem ainda não tem roteiro.'],
       ['longa', 409, 'Viagens com mais de 14 dias não geram roteiro automático.'],
+      ['passado', 409, 'Viagens que já terminaram não geram roteiro com a IA.'],
     ])('%s → %i', async (falha, status, mensagem) => {
       roteiros.ler.mockResolvedValue(falha);
       roteiros.gerar.mockResolvedValue(falha);

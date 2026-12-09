@@ -326,6 +326,7 @@ function httpDe(falha: FalhaRoteiro): HttpException {
   if (falha === 'parada') return new HttpException({ message: 'Parada não encontrada.' }, HttpStatus.NOT_FOUND);
   if (falha === 'destino') return new HttpException({ message: 'Destino não encontrado.' }, HttpStatus.NOT_FOUND);
   if (falha === 'roteiro') return new HttpException({ message: 'A viagem ainda não tem roteiro.' }, HttpStatus.NOT_FOUND);
+  if (falha === 'passado') return new HttpException({ message: 'Viagens que já terminaram não geram roteiro com a IA.' }, HttpStatus.CONFLICT);
   return new HttpException({ message: 'Viagens com mais de 14 dias não geram roteiro automático.' }, HttpStatus.CONFLICT);
 }
 
