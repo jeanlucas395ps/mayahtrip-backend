@@ -14,6 +14,15 @@ export interface ResumoLido {
   totalReviews: number;
 }
 
+/** Contagem de avaliações locais por estrela. Chaves fixas de 1 a 5. */
+export interface DistribuicaoNota {
+  '1': number;
+  '2': number;
+  '3': number;
+  '4': number;
+  '5': number;
+}
+
 export interface DicaLida {
   id: string;
   userId: string;
@@ -25,6 +34,9 @@ export interface DicaLida {
   relativeTime?: string | null;
   /** Origem da dica na ficha. */
   source?: 'google_places' | 'mayahtrip' | null;
+  /** Marcas «Útil» de quem leu. Só nas dicas locais; o Google não traz. */
+  helpfulCount?: number;
+  markedHelpfulByMe?: boolean;
 }
 
 export interface LugarBuscado {
@@ -144,6 +156,8 @@ export interface LugarLido extends LugarBuscado {
   galleryMedia?: MidiaLida[];
   /** Quantidade de reviews publicadas no MayahTrip (não Google). */
   localReviewsCount?: number;
+  /** Avaliações locais por estrela. Zeros quando o lugar ainda não tem nota no MayahTrip. */
+  ratingDistribution?: DistribuicaoNota;
   externalReferences: ReferenciaLida[];
   communityTips: DicaLida[];
 }

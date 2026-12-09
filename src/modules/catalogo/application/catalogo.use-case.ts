@@ -18,6 +18,8 @@ import { CACHE_BUSCA_CATALOGO, CacheBuscaCatalogo } from '../domain/ports/cache-
 import {
   CATALOGO,
   CatalogoRepositorio,
+  DicaLida,
+  DistribuicaoNota,
   GEO_FALLBACK_SAO_PAULO,
   IdiomaCatalogo,
   LugarBuscado,
@@ -37,6 +39,20 @@ export class LugarAusenteError extends Error {
   constructor() {
     super('ausente');
     this.name = 'LugarAusenteError';
+  }
+}
+
+export class DicaAusenteError extends Error {
+  constructor() {
+    super('dica');
+    this.name = 'DicaAusenteError';
+  }
+}
+
+export class NaoAutenticadoError extends Error {
+  constructor() {
+    super('auth');
+    this.name = 'NaoAutenticadoError';
   }
 }
 
@@ -266,15 +282,16 @@ export class CatalogoUseCase {
   async lugar(
     id: string,
     idioma: string | undefined,
-    opcoes?: { refresh?: boolean },
+    opcoes?: { refresh?: boolean; userId?: string | null },
   ): Promise<LugarLido> {
     if (!UUID.test(id)) throw new LugarAusenteError();
     const idiomaOk = idiomaDe(idioma);
+    const userId = opcoes?.userId ?? null;
     const lugar = await this.catalogo.lugar(id, idiomaOk);
     if (lugar) {
-      const ficha = await this.enriquecerFicha(await this.comCidade(lugar, idiomaOk));
+      const ficha = await this.enriquecerFicha(await this.comCidade(lugar, idiomaOk), userId);
       if (!opcoes?.refresh) return ficha;
-      return this.completarSobDemanda(ficha, idiomaOk);
+      return this.completarSobDemanda(ficha, idiomaOk, userId);
     }
 
     const pendente = await this.cache.lerPendente(id);
@@ -291,13 +308,13 @@ export class CatalogoUseCase {
         this.log.warn(`Upsert síncrono falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
       }
       const depois = await this.catalogo.lugar(id, idiomaOk);
-      if (depois) return this.enriquecerFicha(depois);
+      if (depois) return this.enriquecerFicha(depois, userId);
 
       if (payload.provider === 'google_places') {
         const detalhe = await this.google.detalhes(payload.externalId, idiomaOk);
-        if (detalhe) return this.enriquecerFicha(fichaGoogle(payload.placeId, detalhe, idiomaOk));
+        if (detalhe) return this.enriquecerFicha(fichaGoogle(payload.placeId, detalhe, idiomaOk), userId);
       }
-      return this.enriquecerFicha(fichaSkeleton(payload, idiomaOk));
+      return this.enriquecerFicha(fichaSkeleton(payload, idiomaOk), userId);
     }
 
     throw new LugarAusenteError();
@@ -329,7 +346,11 @@ export class CatalogoUseCase {
    * KAN-276. Sem endereço e sem horário, consulta o Places uma vez.
    * Falha ou vazio fica em cache negativo por 24 h e a ficha volta como está.
    */
-  private async completarSobDemanda(lugar: LugarLido, idioma: IdiomaCatalogo): Promise<LugarLido> {
+  private async completarSobDemanda(
+    lugar: LugarLido,
+    idioma: IdiomaCatalogo,
+    userId: string | null,
+  ): Promise<LugarLido> {
     const semEndereco = !(lugar.addresses ?? []).some((item) => (item.line1 ?? '').trim().length > 0);
     const semHorario =
       (lugar.openingHoursWeekdayText ?? []).length === 0 && (lugar.openingHours ?? []).length === 0;
@@ -387,7 +408,7 @@ export class CatalogoUseCase {
         reviews: detalhe.reviews ?? [],
       });
       const gravado = await this.catalogo.lugar(lugar.id, idioma);
-      if (gravado) return this.enriquecerFicha(gravado);
+      if (gravado) return this.enriquecerFicha(gravado, userId);
       return lugar;
     } catch (erro) {
       this.log.warn(
@@ -398,8 +419,45 @@ export class CatalogoUseCase {
     }
   }
 
+  /**
+   * Marca ou desmarca «Útil» numa dica local do lugar.
+   * A segunda marcação não soma de novo. Dica de outro lugar ou do Google → 404.
+   */
+  async marcarUtil(
+    userId: string | null,
+    placeId: string,
+    tipId: string,
+    marcar: boolean,
+  ): Promise<{ helpfulCount: number; markedHelpfulByMe: boolean }> {
+    if (!userId) throw new NaoAutenticadoError();
+    if (!UUID.test(placeId) || !UUID.test(tipId)) throw new DicaAusenteError();
+    const dicas = await this.dados.query<{ id: string }[]>(
+      `SELECT id FROM catalog.place_community_tips WHERE id = $1 AND place_id = $2
+       UNION ALL
+       SELECT id FROM community.place_reviews
+       WHERE id = $1 AND place_id = $2 AND status = 'published'
+       LIMIT 1`,
+      [tipId, placeId],
+    );
+    if (dicas.length === 0) throw new DicaAusenteError();
+    if (marcar) {
+      await this.dados.query(
+        `INSERT INTO catalog.place_tip_helpful (user_id, tip_id)
+         VALUES ($1, $2)
+         ON CONFLICT (user_id, tip_id) DO NOTHING`,
+        [userId, tipId],
+      );
+    } else {
+      await this.dados.query(
+        `DELETE FROM catalog.place_tip_helpful WHERE user_id = $1 AND tip_id = $2`,
+        [userId, tipId],
+      );
+    }
+    return this.contagemUtil(tipId, userId);
+  }
+
   /** Completa ficha com reviews/horários Google em metadata + galeria conforme reviews locais. */
-  private async enriquecerFicha(lugar: LugarLido): Promise<LugarLido> {
+  private async enriquecerFicha(lugar: LugarLido, userId: string | null = null): Promise<LugarLido> {
     const refs = lugar.externalReferences ?? [];
     const midias = lugar.media ?? [];
     const tipsAtuais = lugar.communityTips ?? [];
@@ -421,6 +479,7 @@ export class CatalogoUseCase {
     ) as string[];
 
     let localReviewsCount = lugar.localReviewsCount ?? 0;
+    let ratingDistribution = distribuicaoZerada();
     let tipsLocais = tipsAtuais.filter((t) => t.source === 'mayahtrip');
     try {
       const locais = await this.dados.query<
@@ -447,6 +506,14 @@ export class CatalogoUseCase {
         [lugar.id],
       );
       localReviewsCount = Math.max(localReviewsCount, Number(contagem[0]?.n ?? 0) || 0);
+      const grupos = await this.dados.query<{ estrelas: number | string; total: number | string }[]>(
+        `SELECT r.rating::int AS estrelas, count(*)::int AS total
+         FROM community.place_reviews r
+         WHERE r.place_id = $1 AND r.status = 'published' AND r.rating BETWEEN 1 AND 5
+         GROUP BY r.rating`,
+        [lugar.id],
+      );
+      ratingDistribution = distribuicaoDe(grupos);
       if (locais.length > 0) {
         tipsLocais = locais.map((r) => ({
           id: r.id,
@@ -498,11 +565,60 @@ export class CatalogoUseCase {
       googlePhotoReference:
         fotoRefDeMeta(meta) ?? lugar.googlePhotoReference ?? null,
       openingHoursWeekdayText: weekdayText.length > 0 ? weekdayText : lugar.openingHoursWeekdayText,
-      communityTips: tips,
+      communityTips: await this.anexaUtil(tips, userId),
       localReviewsCount,
+      ratingDistribution,
       galleryMedia,
       mediaCount: Math.max(lugar.mediaCount ?? 0, galleryMedia.length),
     };
+  }
+
+  /** Contagem «Útil» só nas dicas locais. Review do Google fica sem o campo. */
+  private async anexaUtil(tips: DicaLida[], userId: string | null): Promise<DicaLida[]> {
+    const locais = tips.filter((t) => t.source !== 'google_places');
+    if (locais.length === 0) return tips;
+    const mapa = new Map<string, { n: number; mine: boolean }>();
+    try {
+      const linhas = await this.dados.query<{ tip_id: string; n: number | string; mine: boolean }[]>(
+        `SELECT h.tip_id, count(*)::int AS n,
+                bool_or($2::uuid IS NOT NULL AND h.user_id = $2::uuid) AS mine
+         FROM catalog.place_tip_helpful h
+         WHERE h.tip_id = ANY($1::uuid[])
+         GROUP BY h.tip_id`,
+        [locais.map((t) => t.id), userId],
+      );
+      for (const linha of linhas ?? []) {
+        if (!linha?.tip_id) continue;
+        const n = Number(linha.n);
+        if (!Number.isFinite(n)) continue;
+        mapa.set(linha.tip_id, { n, mine: linha.mine === true });
+      }
+    } catch (erro) {
+      this.log.debug(`Útil das dicas: ${erro instanceof Error ? erro.message : String(erro)}`);
+    }
+    return tips.map((t) =>
+      t.source === 'google_places'
+        ? t
+        : {
+            ...t,
+            helpfulCount: mapa.get(t.id)?.n ?? 0,
+            markedHelpfulByMe: mapa.get(t.id)?.mine ?? false,
+          },
+    );
+  }
+
+  private async contagemUtil(
+    tipId: string,
+    userId: string,
+  ): Promise<{ helpfulCount: number; markedHelpfulByMe: boolean }> {
+    const linhas = await this.dados.query<{ n: number | string; mine: boolean }[]>(
+      `SELECT count(*)::int AS n, bool_or(user_id = $2::uuid) AS mine
+       FROM catalog.place_tip_helpful
+       WHERE tip_id = $1`,
+      [tipId, userId],
+    );
+    const n = Number(linhas[0]?.n ?? 0);
+    return { helpfulCount: Number.isFinite(n) ? n : 0, markedHelpfulByMe: linhas[0]?.mine === true };
   }
 
   async midia(lugarId: string, midiaId: string): Promise<{ bytes: Buffer; mime: string }> {
@@ -1101,6 +1217,23 @@ async function baixarUrlImagem(
   } catch {
     return null;
   }
+}
+
+function distribuicaoZerada(): DistribuicaoNota {
+  return { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 };
+}
+
+function distribuicaoDe(
+  linhas: { estrelas?: number | string; total?: number | string }[] | null | undefined,
+): DistribuicaoNota {
+  const d = distribuicaoZerada();
+  for (const linha of linhas ?? []) {
+    const estrela = Number(linha?.estrelas);
+    const n = Number(linha?.total);
+    if (!Number.isInteger(estrela) || estrela < 1 || estrela > 5 || !Number.isFinite(n)) continue;
+    d[String(estrela) as keyof DistribuicaoNota] = n;
+  }
+  return d;
 }
 
 function categoriaUtil(item: LugarBuscado): boolean {

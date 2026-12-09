@@ -64,8 +64,8 @@ describe('CatalogoUseCase — ficha enriquecida, pendentes e capa', () => {
       expect(dados.query.mock.calls[0][1]).toEqual([ID]);
       expect(f.localReviewsCount).toBe(7);
       expect(f.communityTips).toEqual([
-        { id: 'r1', userId: 'u1', username: 'ana', displayName: 'Ana', content: 'Ótimo', rating: 4, relativeTime: null, source: 'mayahtrip' },
-        { id: 'r2', userId: 'u2', username: null, displayName: null, content: '', rating: null, relativeTime: null, source: 'mayahtrip' },
+        { id: 'r1', userId: 'u1', username: 'ana', displayName: 'Ana', content: 'Ótimo', rating: 4, relativeTime: null, source: 'mayahtrip', helpfulCount: 0, markedHelpfulByMe: false },
+        { id: 'r2', userId: 'u2', username: null, displayName: null, content: '', rating: null, relativeTime: null, source: 'mayahtrip', helpfulCount: 0, markedHelpfulByMe: false },
       ]);
     });
 
@@ -79,7 +79,7 @@ describe('CatalogoUseCase — ficha enriquecida, pendentes e capa', () => {
     it('sem reviews locais mantém as dicas do app que já vieram na ficha', async () => {
       reviewsLocais([]);
       const f = await ficha({ communityTips: [{ id: 'm', source: 'mayahtrip' }, { id: 'g', source: 'google_places' }] });
-      expect(f.communityTips).toEqual([{ id: 'm', source: 'mayahtrip' }]);
+      expect(f.communityTips).toEqual([{ id: 'm', source: 'mayahtrip', helpfulCount: 0, markedHelpfulByMe: false }]);
     });
 
     it('sem nada local, usa até 5 reviews do Google com texto, com ids estáveis', async () => {

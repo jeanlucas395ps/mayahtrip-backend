@@ -3,13 +3,13 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CONTA_DE_TESTE, montarApp } from '../../../../testing/app-http';
 import { AccessTokenOpcionalGuard } from '../../../identidade/interface/http/guards/access-token.guard';
-import { CatalogoUseCase, LugarAusenteError, MidiaAusenteError } from '../../application/catalogo.use-case';
+import { CatalogoUseCase, DicaAusenteError, LugarAusenteError, MidiaAusenteError } from '../../application/catalogo.use-case';
 import { CatalogoController } from './catalogo.controller';
 
 const BYTES = Buffer.from('imagem');
 
 describe('CatalogoController (HTTP)', () => {
-  const catalogo = { buscar: vi.fn(), capa: vi.fn(), lugar: vi.fn(), midia: vi.fn() };
+  const catalogo = { buscar: vi.fn(), capa: vi.fn(), lugar: vi.fn(), midia: vi.fn(), marcarUtil: vi.fn() };
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
 
@@ -70,10 +70,10 @@ describe('CatalogoController (HTTP)', () => {
   it('devolve o lugar e a mídia', async () => {
     catalogo.lugar.mockResolvedValue({ id: 'l1' });
     expect((await http().get('/v1/catalog/places/l1')).body).toEqual({ id: 'l1' });
-    expect(catalogo.lugar).toHaveBeenCalledWith('l1', undefined);
+    expect(catalogo.lugar).toHaveBeenCalledWith('l1', undefined, { refresh: false, userId: CONTA_DE_TESTE });
     catalogo.lugar.mockClear();
     await http().get('/v1/catalog/places/l1?refresh=true&idioma=pt-BR');
-    expect(catalogo.lugar).toHaveBeenCalledWith('l1', 'pt-BR', { refresh: true });
+    expect(catalogo.lugar).toHaveBeenCalledWith('l1', 'pt-BR', { refresh: true, userId: CONTA_DE_TESTE });
     catalogo.midia.mockResolvedValue({ bytes: BYTES, mime: 'image/png' });
     const res = await http().get('/v1/catalog/places/l1/media/m1');
     expect(res.headers['content-type']).toBe('image/png');
@@ -95,5 +95,37 @@ describe('CatalogoController (HTTP)', () => {
   it('erro inesperado vira 500', async () => {
     catalogo.lugar.mockRejectedValue(new Error('boom'));
     await http().get('/v1/catalog/places/l1').expect(500);
+  });
+
+  it('KAN-300: marca e desmarca útil e dica ausente vira 404', async () => {
+    catalogo.marcarUtil.mockResolvedValue({ helpfulCount: 1, markedHelpfulByMe: true });
+    const marcada = await http().post('/v1/catalog/places/l1/tips/t1/helpful');
+    expect(marcada.status).toBe(200);
+    expect(marcada.body).toEqual({ helpfulCount: 1, markedHelpfulByMe: true });
+    expect(catalogo.marcarUtil).toHaveBeenCalledWith(CONTA_DE_TESTE, 'l1', 't1', true);
+
+    catalogo.marcarUtil.mockResolvedValue({ helpfulCount: 0, markedHelpfulByMe: false });
+    const desmarcada = await http().delete('/v1/catalog/places/l1/tips/t1/helpful');
+    expect(desmarcada.status).toBe(200);
+    expect(desmarcada.body).toEqual({ helpfulCount: 0, markedHelpfulByMe: false });
+    expect(catalogo.marcarUtil).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'l1', 't1', false);
+
+    catalogo.marcarUtil.mockRejectedValue(new DicaAusenteError());
+    const ausente = await http().post('/v1/catalog/places/l1/tips/sumiu/helpful');
+    expect(ausente.status).toBe(404);
+    expect(ausente.body.message).toBe('Dica não encontrada.');
+  });
+
+  it('KAN-300: convidado não marca útil', async () => {
+    const anon = await montarApp({
+      controllers: [CatalogoController],
+      providers: [{ provide: CatalogoUseCase, useValue: catalogo }],
+      guards: [AccessTokenOpcionalGuard],
+      identidade: { contaId: null, accessJti: null },
+    });
+    const res = await request(anon.getHttpServer()).post('/v1/catalog/places/l1/tips/t1/helpful');
+    expect(res.status).toBe(401);
+    expect(catalogo.marcarUtil).not.toHaveBeenCalled();
+    await anon.close();
   });
 });

@@ -122,13 +122,16 @@ function secreta(chave: string): boolean {
   return CHAVES_SECRETAS.has(chave.toLowerCase().replace(/[_-]/g, ''));
 }
 
-function urlDe(input: RequestInfo | URL): string {
+type EntradaFetch = Parameters<typeof fetch>[0];
+type CorpoFetch = RequestInit['body'];
+
+function urlDe(input: EntradaFetch): string {
   if (typeof input === 'string') return input;
   if (input instanceof URL) return input.toString();
   return input.url;
 }
 
-function lerCorpo(body: BodyInit | null | undefined): unknown {
+function lerCorpo(body: CorpoFetch): unknown {
   if (body == null) return null;
   if (typeof body === 'string') {
     try {
@@ -142,7 +145,7 @@ function lerCorpo(body: BodyInit | null | undefined): unknown {
   return { tipo: 'corpo-nao-lido' };
 }
 
-function headersDe(init: RequestInit | undefined, input: RequestInfo | URL): Record<string, string> {
+function headersDe(init: RequestInit | undefined, input: EntradaFetch): Record<string, string> {
   const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
   const saida: Record<string, string> = {};
   headers.forEach((valor, chave) => {
@@ -162,7 +165,7 @@ function operacaoDe(bruta: string): string {
 
 export async function observarFetch(
   original: typeof fetch,
-  input: RequestInfo | URL,
+  input: EntradaFetch,
   init: RequestInit | undefined,
   deps: {
     habilitado: (tipo: TipoChamada) => boolean;
@@ -233,7 +236,7 @@ export function instalarLogDeChamadas(deps: {
 }): void {
   if (instalado) return;
   const original = globalThis.fetch.bind(globalThis);
-  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+  globalThis.fetch = ((input: EntradaFetch, init?: RequestInit) =>
     observarFetch(original, input, init, deps)) as typeof fetch;
   instalado = true;
 }

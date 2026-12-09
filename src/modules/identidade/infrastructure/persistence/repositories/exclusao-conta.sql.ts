@@ -55,6 +55,7 @@ export function comandosDeExclusao(): string[] {
     `DELETE FROM community.user_blocks WHERE blocker_user_id = $1 OR blocked_user_id = $1`,
     `DELETE FROM community.user_mutes WHERE muter_user_id = $1 OR muted_user_id = $1`,
     `DELETE FROM catalog.user_search_events WHERE user_id = $1`,
+    `DELETE FROM catalog.place_tip_helpful WHERE user_id = $1`,
     `DELETE FROM catalog.place_community_tips WHERE user_id = $1`,
     `DELETE FROM maya.maya_feedback
       WHERE user_id = $1
