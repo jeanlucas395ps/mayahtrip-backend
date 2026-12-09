@@ -1,29 +1,74 @@
-import { createPrivateKey, createSign, KeyObject } from 'node:crypto';
+import { createPrivateKey, createPublicKey, createSign, KeyObject } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
-import { TrocaCodigoApple } from '../../domain/ports/troca-codigo-apple.port';
-import { audienciasApple } from './apple-validador-token.adapter';
+import { IdentidadeAppleTrocada, TrocaCodigoApple } from '../../domain/ports/troca-codigo-apple.port';
+import { kidDoJwt, validarJwtApple } from './apple-jwt';
+import { audienciasApple, FonteJwksAppleHttp } from './apple-validador-token.adapter';
 
 const URL_TOKEN = 'https://appleid.apple.com/auth/token';
+const URL_REVOKE = 'https://appleid.apple.com/auth/revoke';
 
 @Injectable()
 export class AppleTrocaCodigoAdapter implements TrocaCodigoApple {
   private readonly logger = new Logger(AppleTrocaCodigoAdapter.name);
+  private readonly jwks = new FonteJwksAppleHttp();
 
   async trocar(authorizationCode: string): Promise<string | null> {
+    const json = await this.pedirToken(authorizationCode);
+    return json?.refresh ?? null;
+  }
+
+  async identificar(authorizationCode: string): Promise<IdentidadeAppleTrocada | null> {
+    const json = await this.pedirToken(authorizationCode);
+    if (!json?.idToken) return null;
+    const sub = await this.subDoIdToken(json.idToken);
+    if (!sub) return null;
+    return { sub, refresh: json.refresh };
+  }
+
+  async revogar(refreshToken: string): Promise<boolean> {
+    const segredo = segredoDeCliente();
+    const clientId = audienciasApple()[0];
+    if (!segredo || !clientId || !refreshToken.trim()) {
+      this.logger.warn('Apple: revogação ignorada (credencial ausente)');
+      return false;
+    }
+    const corpo = new URLSearchParams({
+      client_id: clientId,
+      client_secret: segredo,
+      token: refreshToken,
+      token_type_hint: 'refresh_token',
+    });
+    try {
+      const resposta = await fetch(URL_REVOKE, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: corpo,
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!resposta.ok) {
+        this.logger.warn(`Apple: revogação HTTP ${resposta.status}`);
+        return false;
+      }
+      return true;
+    } catch {
+      this.logger.warn('Apple: falha de rede ao revogar');
+      return false;
+    }
+  }
+
+  private async pedirToken(authorizationCode: string): Promise<{ refresh: string | null; idToken: string | null } | null> {
     const segredo = segredoDeCliente();
     const clientId = audienciasApple()[0];
     if (!segredo || !clientId || !authorizationCode.trim()) {
       this.logger.warn('Apple: troca de authorization code ignorada (credencial ausente)');
       return null;
     }
-
     const corpo = new URLSearchParams({
       grant_type: 'authorization_code',
       code: authorizationCode,
       client_id: clientId,
       client_secret: segredo,
     });
-
     try {
       const resposta = await fetch(URL_TOKEN, {
         method: 'POST',
@@ -35,10 +80,34 @@ export class AppleTrocaCodigoAdapter implements TrocaCodigoApple {
         this.logger.warn(`Apple: troca de authorization code HTTP ${resposta.status}`);
         return null;
       }
-      const json = (await resposta.json()) as { refresh_token?: unknown };
-      return typeof json.refresh_token === 'string' && json.refresh_token.trim() ? json.refresh_token : null;
+      const json = (await resposta.json()) as { refresh_token?: unknown; id_token?: unknown };
+      const refresh = typeof json.refresh_token === 'string' && json.refresh_token.trim() ? json.refresh_token : null;
+      const idToken = typeof json.id_token === 'string' && json.id_token.trim() ? json.id_token : null;
+      return { refresh, idToken };
     } catch {
       this.logger.warn('Apple: falha de rede ao trocar authorization code');
+      return null;
+    }
+  }
+
+  private async subDoIdToken(idToken: string): Promise<string | null> {
+    const kid = kidDoJwt(idToken);
+    if (!kid) return null;
+    const chaves = await this.jwks.chaves();
+    const jwk = chaves.find((chave) => chave.kid === kid);
+    if (!jwk) return null;
+    try {
+      const chave = createPublicKey({ key: jwk, format: 'jwk' } as never);
+      const resultado = validarJwtApple({
+        token: idToken,
+        nonce: '',
+        agoraSegundos: Math.floor(Date.now() / 1000),
+        audiencias: audienciasApple(),
+        chavePublica: chave,
+        exigirNonce: false,
+      });
+      return resultado.ok ? (resultado.perfil?.sub ?? null) : null;
+    } catch {
       return null;
     }
   }
