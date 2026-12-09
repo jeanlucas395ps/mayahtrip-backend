@@ -716,6 +716,21 @@ export class GeracaoProgressivaService {
               atividades = fallbackDiaLivre(cityAtualOuPadrao(cidadeAtual, cityFallback), cityFallback);
             }
           }
+          // KAN-282: bate-volta só a partir da cidade onde o dia está. Lisboa perto de Sintra
+          // não entra num dia que começa no Porto.
+          const aqui = cidadeAtual ?? contexto.trip.destinations[0] ?? '';
+          const bateVoltaDaqui = (nome: string | null | undefined) => {
+            if (!nome || ehCidadeDoDestino(nome, contexto.trip.destinations)) return true;
+            const chave = Object.keys(cidades.pertoDe).find((k) => mesmaCidade(k, nome));
+            if (!chave) return true;
+            return (cidades.pertoDe[chave] ?? []).some((p) => mesmaCidade(p, aqui));
+          };
+          atividades = atividades.filter((a) =>
+            a.transition ? bateVoltaDaqui(a.toCity) && bateVoltaDaqui(a.fromCity) : bateVoltaDaqui(a.city),
+          );
+          if (contarAtividadesReais(atividades) === 0) {
+            atividades = fallbackDiaLivre(cityAtualOuPadrao(cidadeAtual, cityFallback), cityFallback);
+          }
           // KAN-153 (QA 10564): bate-volta sem transição antes (inclui o que entrou pelo complemento).
           const bv = garantirBateVoltas(atividades, {
             destinos: contexto.trip.destinations,
@@ -735,6 +750,19 @@ export class GeracaoProgressivaService {
             this.log.log(JSON.stringify({ jobId, dia: dayNumber, transicoesSoltas: inv.removidas }));
             atividades = inv.atividades;
           }
+          // Parada num destino diferente de onde o dia está, sem transição, não entra no roteiro.
+          let posicao = cidadeAtual ?? '';
+          atividades = atividades.filter((a) => {
+            if (a.transition) {
+              if (a.toCity) posicao = a.toCity;
+              return true;
+            }
+            if (posicao && ehCidadeDoDestino(a.city, contexto.trip.destinations) && !mesmaCidade(a.city, posicao)) {
+              return false;
+            }
+            if (ehCidadeDoDestino(a.city, contexto.trip.destinations)) posicao = a.city;
+            return true;
+          });
         }
         {
           // Só destinos da viagem contam como «cidade onde o viajante está» (bate-volta e bairros não).

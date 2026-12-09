@@ -332,6 +332,12 @@ export class ResolucaoLugarService {
           [cityId, nome.slice(0, 255)],
         );
         if (porUnaccent.length > 0) return porUnaccent;
+        // KAN-282: o catálogo tem lugares com city_id nulo. O nome exato vale antes do Google.
+        const semCidade = await this.dados.query<Linha[]>(
+          `${sqlBase} AND p.city_id IS NULL AND lower(unaccent(p.name)) = lower(unaccent($1)) LIMIT 20`,
+          [nome.slice(0, 255)],
+        );
+        if (semCidade.length > 0) return semCidade;
       } catch {
         /* unaccent pode não existir */
       }

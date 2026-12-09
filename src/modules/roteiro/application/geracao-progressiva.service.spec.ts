@@ -192,7 +192,7 @@ describe('GeracaoProgressivaService', () => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
       sql([PARADAS, () => {
-        vi.setSystemTime(new Date('2026-01-01T00:02:00Z'));
+        vi.setSystemTime(new Date('2026-01-01T00:04:00Z'));
         return [base()];
       }]);
       const s = servico();
@@ -401,7 +401,7 @@ describe('GeracaoProgressivaService', () => {
       expect(gravadas.map((g) => g.title)).not.toContain('Cervejaria Ramiro');
     });
 
-    it('KAN-153 (retrabalho 10455): teto por ritmo — Tranquilo ≤ 3 e Equilibrado ≤ 6 por dia, sem «Transição» dentro da mesma cidade', async () => {
+    it('KAN-282: teto por ritmo — Tranquilo ≤ 6 e moderado ≤ 10 por dia, sem «Transição» dentro da mesma cidade', async () => {
       const diaCheio = () => {
         const visitas = Array.from({ length: 8 }, (_, i) =>
           atividade(`Lugar ${i + 1}`, 'Lisboa', { time: `${String(8 + i).padStart(2, '0')}:00` }),
@@ -425,7 +425,7 @@ describe('GeracaoProgressivaService', () => {
         }
         return porDia;
       };
-      for (const [ritmo, teto] of [['tranquilo', 3], ['equilibrado', 6]] as const) {
+      for (const [ritmo, teto] of [['tranquilo', 6], ['equilibrado', 10]] as const) {
         query.mockReset();
         const openai = new FakeOpenAi([diaCheio()]);
         const ctx = contextoPadrao(4, '', [{ nome: 'Lisboa' }]);

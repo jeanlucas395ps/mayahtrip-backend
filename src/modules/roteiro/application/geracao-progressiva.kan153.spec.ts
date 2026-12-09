@@ -170,11 +170,18 @@ describe('KAN-153 (QA 10551) — pipeline de geração com a OpenAI simulada', (
     sql(...contexto(3, 'tranquilo', ['Porto', 'Sintra']));
     await servico(new FakeOpenAi(respostas)).rodar('j', 'v', 'it');
     const linhas = gravadas();
-    expect(violacoesDaViagem(linhas, 3, ['Porto', 'Sintra'], 3)).toEqual([]);
+    expect(violacoesDaViagem(linhas, 3, ['Porto', 'Sintra'], 6)).toEqual([]);
     const d1 = linhas.filter((l) => l.dia === 'd1');
-    expect(d1.map((l) => l.title)).toEqual(['Livraria Lello', 'Torre dos Clérigos', 'Café Majestic']);
-    // Dia 3: a chegada a Sintra fica no início do dia.
-    expect(linhas.filter((l) => l.dia === 'd3')[0]).toMatchObject({ transition: true, toCity: 'Sintra' });
+    expect(d1.map((l) => l.title)).toEqual([
+      'Livraria Lello',
+      'Torre dos Clérigos',
+      'Café Majestic',
+      'Transição para Sintra',
+      'Palácio da Pena',
+      'Quinta da Regaleira',
+    ]);
+    // Com o teto 6 a ida a Sintra cabe no dia 1, então a transição não espera o dia 3.
+    expect(linhas.some((l) => l.transition === true && l.toCity === 'Sintra')).toBe(true);
   });
 
   it('Lisboa 4 dias, Tranquilo — dia 3 com «17:30 Transição para Sintra» cortada pelo teto', async () => {
@@ -191,7 +198,7 @@ describe('KAN-153 (QA 10551) — pipeline de geração com a OpenAI simulada', (
     sql(...contexto(4, 'tranquilo', ['Lisboa']));
     await servico(new FakeOpenAi(respostas)).rodar('j', 'v', 'it');
     const linhas = gravadas();
-    expect(violacoesDaViagem(linhas, 4, ['Lisboa'], 3)).toEqual([]);
+    expect(violacoesDaViagem(linhas, 4, ['Lisboa'], 6)).toEqual([]);
     expect(linhas.filter((l) => l.dia === 'd3').map((l) => l.title)).toEqual(['Jardim Botânico da Ajuda', 'Museu Calouste Gulbenkian', 'Praça do Rossio']);
   });
 
@@ -204,14 +211,14 @@ describe('KAN-153 (QA 10551) — pipeline de geração com a OpenAI simulada', (
     const openai = new FakeOpenAi(respostas, complementos);
     await servico(openai).rodar('j', 'v', 'it');
     expect(openai.pedidos).toHaveLength(2);
-    expect(violacoesDaViagem(gravadas(), 1, ['Lisboa'], 3)).toEqual([]);
+    expect(violacoesDaViagem(gravadas(), 1, ['Lisboa'], 6)).toEqual([]);
   });
 
   const CENARIOS = [
-    { nome: 'Porto + Sintra, 3 dias, Tranquilo', dias: 3, pace: 'tranquilo', destinos: ['Porto', 'Sintra'], base: 'Porto', outra: 'Sintra', teto: 3 },
-    { nome: 'Porto + Sintra, 3 dias, Equilibrado', dias: 3, pace: 'equilibrado', destinos: ['Porto', 'Sintra'], base: 'Porto', outra: 'Sintra', teto: 6 },
-    { nome: 'Lisboa, 4 dias, Tranquilo (bate-volta Sintra)', dias: 4, pace: 'tranquilo', destinos: ['Lisboa'], base: 'Lisbon', outra: 'Sintra', teto: 3 },
-    { nome: 'Lisboa, 4 dias, Equilibrado (bate-volta Sintra)', dias: 4, pace: 'equilibrado', destinos: ['Lisboa'], base: 'Lisboa', outra: 'Sintra', teto: 6 },
+    { nome: 'Porto + Sintra, 3 dias, Tranquilo', dias: 3, pace: 'tranquilo', destinos: ['Porto', 'Sintra'], base: 'Porto', outra: 'Sintra', teto: 6 },
+    { nome: 'Porto + Sintra, 3 dias, Equilibrado', dias: 3, pace: 'equilibrado', destinos: ['Porto', 'Sintra'], base: 'Porto', outra: 'Sintra', teto: 10 },
+    { nome: 'Lisboa, 4 dias, Tranquilo (bate-volta Sintra)', dias: 4, pace: 'tranquilo', destinos: ['Lisboa'], base: 'Lisbon', outra: 'Sintra', teto: 6 },
+    { nome: 'Lisboa, 4 dias, Equilibrado (bate-volta Sintra)', dias: 4, pace: 'equilibrado', destinos: ['Lisboa'], base: 'Lisboa', outra: 'Sintra', teto: 10 },
   ];
   const GERACOES = 200;
   for (const c of CENARIOS) {

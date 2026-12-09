@@ -332,11 +332,11 @@ describe('KAN-153 (QA 10564) — cidade fora do destino, bate-volta e transiçã
   });
 
   const CENARIOS = [
-    { nome: 'só Porto, 3 dias, Equilibrado', dias: 3, pace: 'equilibrado', destinos: ['Porto'], base: 'Porto', outras: ['Lisboa', 'Lisbon', 'Sintra', 'Atlantis'], teto: 6 },
-    { nome: 'só Porto, 3 dias, Tranquilo', dias: 3, pace: 'tranquilo', destinos: ['Porto'], base: 'Porto', outras: ['Lisboa', 'Sintra'], teto: 3 },
-    { nome: 'Porto + Sintra, 3 dias, Equilibrado', dias: 3, pace: 'equilibrado', destinos: ['Porto', 'Sintra'], base: 'Porto', outras: ['Sintra', 'Lisboa', 'Cascais'], teto: 6 },
-    { nome: 'Lisboa, 4 dias, Equilibrado', dias: 4, pace: 'equilibrado', destinos: ['Lisboa'], base: 'Lisbon', outras: ['Sintra', 'Cascais', 'Porto', 'Atlantis'], teto: 6 },
-    { nome: 'Lisboa, 4 dias, Tranquilo', dias: 4, pace: 'tranquilo', destinos: ['Lisboa'], base: 'Lisboa', outras: ['Sintra', 'Cascais'], teto: 3 },
+    { nome: 'só Porto, 3 dias, Equilibrado', dias: 3, pace: 'equilibrado', destinos: ['Porto'], base: 'Porto', outras: ['Lisboa', 'Lisbon', 'Sintra', 'Atlantis'], teto: 10 },
+    { nome: 'só Porto, 3 dias, Tranquilo', dias: 3, pace: 'tranquilo', destinos: ['Porto'], base: 'Porto', outras: ['Lisboa', 'Sintra'], teto: 6 },
+    { nome: 'Porto + Sintra, 3 dias, Equilibrado', dias: 3, pace: 'equilibrado', destinos: ['Porto', 'Sintra'], base: 'Porto', outras: ['Sintra', 'Lisboa', 'Cascais'], teto: 10 },
+    { nome: 'Lisboa, 4 dias, Equilibrado', dias: 4, pace: 'equilibrado', destinos: ['Lisboa'], base: 'Lisbon', outras: ['Sintra', 'Cascais', 'Porto', 'Atlantis'], teto: 10 },
+    { nome: 'Lisboa, 4 dias, Tranquilo', dias: 4, pace: 'tranquilo', destinos: ['Lisboa'], base: 'Lisboa', outras: ['Sintra', 'Cascais'], teto: 6 },
   ];
   const GERACOES = 150;
   for (const c of CENARIOS) {
