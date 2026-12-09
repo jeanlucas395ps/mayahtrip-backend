@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
 import { readFileSync } from 'node:fs';
+import { comOrigem, origemChamada } from '../../../common/logging/log-chamadas-externas';
 import { Socket } from 'node:net';
 import * as os from 'node:os';
 
@@ -1146,6 +1147,9 @@ interface FluxoSaude {
 }
 
 async function checarFluxos(dados: DataSource): Promise<FluxoSaude[]> {
+  if (origemChamada.getStore() !== 'monitoramento') {
+    return comOrigem('monitoramento', () => checarFluxos(dados));
+  }
   const [places, openai, asaas, unsplash, smtp, maya, storage, auth] = await Promise.all([
     pingGooglePlaces(),
     pingOpenAi(),

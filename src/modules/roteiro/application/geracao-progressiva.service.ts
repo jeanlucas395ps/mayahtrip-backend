@@ -5,6 +5,7 @@ import { OpenAiCliente } from '../../maya/infrastructure/openai/openai.cliente';
 import { ResolucaoLugarService } from './resolucao-lugar.service';
 import { ChaveAusenteError } from '../../maya/domain/openai.erros';
 import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
+import { comOrigem, origemChamada } from '../../../common/logging/log-chamadas-externas';
 import {
   CandidatoParada,
   DestinoViagem,
@@ -109,6 +110,9 @@ export class GeracaoProgressivaService {
    * ou catálogo. Idempotente o suficiente para um job.
    */
   async rodar(jobId: string, viagemId: string, itineraryId: string): Promise<void> {
+    if (origemChamada.getStore() !== 'roteiro') {
+      return comOrigem('roteiro', () => this.rodar(jobId, viagemId, itineraryId));
+    }
     // KAN-153 (retrabalho 10400): um único worker por job neste processo.
     if (this.emCurso.has(jobId)) return;
     this.emCurso.add(jobId);
