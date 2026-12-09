@@ -19,4 +19,6 @@ export const dataSource = new DataSource({
   entities: ['src/modules/**/infrastructure/persistence/entities/*.entity.ts'],
   migrations: ['src/modules/**/infrastructure/persistence/migrations/*.ts'],
   synchronize: false,
+  // Permite `transaction = false` em migrations (ex.: ALTER TYPE … ADD VALUE).
+  migrationsTransactionMode: 'each',
 });
