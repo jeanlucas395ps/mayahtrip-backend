@@ -263,11 +263,19 @@ export class CatalogoUseCase {
     return Boolean(depois);
   }
 
-  async lugar(id: string, idioma: string | undefined): Promise<LugarLido> {
+  async lugar(
+    id: string,
+    idioma: string | undefined,
+    opcoes?: { refresh?: boolean },
+  ): Promise<LugarLido> {
     if (!UUID.test(id)) throw new LugarAusenteError();
     const idiomaOk = idiomaDe(idioma);
     const lugar = await this.catalogo.lugar(id, idiomaOk);
-    if (lugar) return this.enriquecerFicha(await this.comCidade(lugar, idiomaOk));
+    if (lugar) {
+      const ficha = await this.enriquecerFicha(await this.comCidade(lugar, idiomaOk));
+      if (!opcoes?.refresh) return ficha;
+      return this.completarSobDemanda(ficha, idiomaOk);
+    }
 
     const pendente = await this.cache.lerPendente(id);
     if (pendente) {
@@ -315,6 +323,79 @@ export class CatalogoUseCase {
       cityName: cidade.name,
       addresses: (lugar.addresses ?? []).map((e) => (e.cityId ? e : { ...e, cityId: cidade.id })),
     };
+  }
+
+  /**
+   * KAN-276. Sem endereço e sem horário, consulta o Places uma vez.
+   * Falha ou vazio fica em cache negativo por 24 h e a ficha volta como está.
+   */
+  private async completarSobDemanda(lugar: LugarLido, idioma: IdiomaCatalogo): Promise<LugarLido> {
+    const semEndereco = !(lugar.addresses ?? []).some((item) => (item.line1 ?? '').trim().length > 0);
+    const semHorario =
+      (lugar.openingHoursWeekdayText ?? []).length === 0 && (lugar.openingHours ?? []).length === 0;
+    if (!semEndereco || !semHorario) return lugar;
+
+    const chave = `ficha-vazia:${lugar.id}`;
+    const marca = await this.cache.lerPendente(chave);
+    if (marca) return lugar;
+
+    const googleId =
+      lugar.googlePlaceId ??
+      lugar.externalReferences?.find((ref) => ehProviderGoogle(ref.provider))?.externalId ??
+      null;
+    if (!googleId) {
+      await this.cache.gravarPendente(chave, { vazio: true }, 24 * 60 * 60);
+      return lugar;
+    }
+
+    try {
+      const detalhe = await this.google.detalhes(googleId, idioma);
+      const temEndereco = (detalhe?.address ?? '').trim().length > 0;
+      const temHorario = (detalhe?.openingHoursWeekdayText?.length ?? 0) > 0;
+      if (!detalhe || (!temEndereco && !temHorario)) {
+        await this.cache.gravarPendente(chave, { vazio: true }, 24 * 60 * 60);
+        return lugar;
+      }
+      await this.catalogo.upsertDeOsm({
+        placeId: lugar.id,
+        provider: 'google_places',
+        externalId: googleId,
+        osmType: 'google',
+        osmId: googleId,
+        name: detalhe.name || lugar.name,
+        lat: lugar.latitude ?? detalhe.lat,
+        lng: lugar.longitude ?? detalhe.lng,
+        categorySlug: lugar.categorySlug ?? slugDeTypesGoogle(detalhe.types, detalhe.primaryType),
+        cityId: lugar.cityId ?? null,
+        cityName: lugar.cityName ?? null,
+        countryCode: null,
+        neighborhood: lugar.addresses?.[0]?.neighborhood ?? null,
+        line1: detalhe.address ?? null,
+        displayName: detalhe.address ?? lugar.name,
+        idioma,
+        googlePhotoReference: detalhe.photos[0]?.reference ?? detalhe.photoReference ?? lugar.googlePhotoReference,
+        rating: detalhe.rating ?? lugar.averageRating,
+        userRatingsTotal: detalhe.userRatingsTotal ?? lugar.totalReviews,
+        description: detalhe.description ?? lugar.description,
+        phone: detalhe.phone ?? lugar.phone,
+        website: detalhe.website ?? lugar.websiteUrl,
+        priceLevel: detalhe.priceLevel ?? null,
+        businessStatus: detalhe.businessStatus ?? null,
+        types: detalhe.types,
+        openingHoursWeekdayText: detalhe.openingHoursWeekdayText ?? [],
+        openingHoursPeriods: detalhe.openingHoursPeriods ?? [],
+        reviews: detalhe.reviews ?? [],
+      });
+      const gravado = await this.catalogo.lugar(lugar.id, idioma);
+      if (gravado) return this.enriquecerFicha(gravado);
+      return lugar;
+    } catch (erro) {
+      this.log.warn(
+        `Enriquecimento sob demanda falhou: ${erro instanceof Error ? erro.message : String(erro)}`,
+      );
+      await this.cache.gravarPendente(chave, { vazio: true }, 24 * 60 * 60);
+      return lugar;
+    }
   }
 
   /** Completa ficha com reviews/horários Google em metadata + galeria conforme reviews locais. */

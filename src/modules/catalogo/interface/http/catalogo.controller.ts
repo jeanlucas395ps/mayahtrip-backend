@@ -64,8 +64,16 @@ export class CatalogoController {
   }
 
   @Get(':id')
-  lugar(@Param('id') id: string, @Query('idioma') idioma?: string) {
-    return executar(() => this.catalogo.lugar(id, idioma));
+  lugar(
+    @Param('id') id: string,
+    @Query('idioma') idioma?: string,
+    @Query('refresh') refresh?: string,
+  ) {
+    return executar(() =>
+      refresh === 'true'
+        ? this.catalogo.lugar(id, idioma, { refresh: true })
+        : this.catalogo.lugar(id, idioma),
+    );
   }
 
   @Get(':id/media/:mediaId')
