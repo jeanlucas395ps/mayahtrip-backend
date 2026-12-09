@@ -8,6 +8,7 @@ import { signUpConfig } from '../../config/sign-up.config';
 import { MetricsModule } from '../../common/logging/metrics.module';
 import { ConfirmarContaUseCase, ReenviarCodigoUseCase } from './application/use-cases/confirmar-conta.use-case';
 import { CriarContaUseCase, CODIGO_TTL_MINUTOS } from './application/use-cases/criar-conta.use-case';
+import { EntrarComAppleUseCase } from './application/use-cases/entrar-com-apple.use-case';
 import { EntrarComGoogleUseCase, EntrarComSenhaUseCase } from './application/use-cases/entrar.use-case';
 import { VerificarEmailDisponivelUseCase } from './application/use-cases/verificar-email-disponivel.use-case';
 import { VerificarUsernameDisponivelUseCase } from './application/use-cases/verificar-username-disponivel.use-case';
@@ -39,6 +40,8 @@ import { REMETENTE_DE_EMAIL, RemetenteDeEmail } from './domain/ports/remetente-d
 import { RECUPERACAO_DE_SENHA_REPOSITORIO } from './domain/ports/recuperacao-de-senha-repositorio.port';
 import { RELOGIO } from './domain/ports/relogio.port';
 import { SESSAO_REPOSITORIO } from './domain/ports/sessao-repositorio.port';
+import { TROCA_CODIGO_APPLE } from './domain/ports/troca-codigo-apple.port';
+import { VALIDADOR_TOKEN_APPLE } from './domain/ports/validador-token-apple.port';
 import { VALIDADOR_TOKEN_GOOGLE } from './domain/ports/validador-token-google.port';
 import { emailConfig } from '../../config/email.config';
 import { ResendRemetenteDeEmailAdapter } from './infrastructure/email/resend-remetente-de-email.adapter';
@@ -54,6 +57,8 @@ import { PreferenciaTypeOrmRepositorio } from './infrastructure/persistence/repo
 import { RecuperacaoDeSenhaTypeOrmRepositorio } from './infrastructure/persistence/repositories/recuperacao-de-senha-typeorm.repositorio';
 import { SessaoTypeOrmRepositorio } from './infrastructure/persistence/repositories/sessao-typeorm.repositorio';
 import { Argon2HashDeSenhaAdapter } from './infrastructure/security/argon2-hash-de-senha.adapter';
+import { AppleTrocaCodigoAdapter } from './infrastructure/security/apple-troca-codigo.adapter';
+import { AppleValidadorTokenAdapter } from './infrastructure/security/apple-validador-token.adapter';
 import { GoogleValidadorTokenAdapter } from './infrastructure/security/google-validador-token.adapter';
 import { RedisListaDeRevogacao } from './infrastructure/security/redis-lista-de-revogacao.adapter';
 import { deveUsarGcs } from './infrastructure/storage/escolher-armazenamento';
@@ -88,6 +93,7 @@ import { AccessTokenGuard, AccessTokenOpcionalGuard } from './interface/http/gua
     ReenviarCodigoUseCase,
     EntrarComSenhaUseCase,
     EntrarComGoogleUseCase,
+    EntrarComAppleUseCase,
     EmitirHandoffUseCase,
     TrocarHandoffUseCase,
     PedirCodigoDeSenhaUseCase,
@@ -140,6 +146,8 @@ import { AccessTokenGuard, AccessTokenOpcionalGuard } from './interface/http/gua
     { provide: RELOGIO, useClass: SistemaRelogioAdapter },
     { provide: LISTA_DE_REVOGACAO, useClass: RedisListaDeRevogacao },
     { provide: VALIDADOR_TOKEN_GOOGLE, useClass: GoogleValidadorTokenAdapter },
+    { provide: VALIDADOR_TOKEN_APPLE, useClass: AppleValidadorTokenAdapter },
+    { provide: TROCA_CODIGO_APPLE, useClass: AppleTrocaCodigoAdapter },
     {
       provide: CODIGO_TTL_MINUTOS,
       inject: [signUpConfig.KEY],

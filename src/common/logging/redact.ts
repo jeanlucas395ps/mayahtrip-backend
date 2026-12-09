@@ -11,6 +11,13 @@ const SENSITIVE_KEYS = new Set([
   'README_API_KEY',
   'readme_api_key',
   'apiKey',
+  'identityToken',
+  'nonce',
+  'authorizationCode',
+  'appleAuthorizationCode',
+  'client_secret',
+  'refresh_token',
+  'APPLE_PRIVATE_KEY',
 ]);
 
 /**

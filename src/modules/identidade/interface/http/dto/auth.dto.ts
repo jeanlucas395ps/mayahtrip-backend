@@ -63,6 +63,35 @@ export class EntrarComGoogleDto {
   manterConectado?: boolean;
 }
 
+export class EntrarComAppleDto {
+  @IsString()
+  @MinLength(1)
+  identityToken!: string;
+
+  @IsString()
+  @MinLength(1)
+  nonce!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  authorizationCode?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  givenName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  familyName?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  manterConectado?: boolean;
+}
+
 export class RenovarSessaoDto {
   @IsString()
   refreshToken!: string;
