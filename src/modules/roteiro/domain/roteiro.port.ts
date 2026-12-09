@@ -164,7 +164,9 @@ export interface RoteiroRepositorio {
   criarParada(userId: string, viagemId: string, diaId: string, parada: ParadaNova): Promise<ResultadoParada>;
   criarDeslocamento(userId: string, viagemId: string, diaId: string, deslocamento: DeslocamentoNovo): Promise<RoteiroLido | FalhaRoteiro>;
   marcarFeito(userId: string, viagemId: string, paradaId: string, feito: boolean): Promise<RoteiroLido | FalhaRoteiro>;
-  removerParada(userId: string, viagemId: string, paradaId: string): Promise<RoteiroLido | FalhaRoteiro>;
+  removerParada(userId: string, viagemId: string, paradaId: string, alcance?: 'stop' | 'stay'): Promise<RoteiroLido | FalhaRoteiro>;
+  /** KAN-281: devolve a mesma parada (e a estadia, se houver) depois do Desfazer. */
+  restaurarParada(userId: string, viagemId: string, paradaId: string, sortOrder?: number): Promise<RoteiroLido | FalhaRoteiro>;
   /** KAN-232 e KAN-278: planejamento, horário, duração, dia e texto da parada. */
   atualizarPlanejamento(
     userId: string,

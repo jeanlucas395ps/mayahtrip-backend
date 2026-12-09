@@ -632,7 +632,7 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
                FROM itinerary.itinerary_stops s
                JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
                JOIN itinerary.trip_itineraries r ON r.id = d.itinerary_id
-               WHERE r.trip_id = t.id AND r.is_active) AS num_paradas,
+               WHERE r.trip_id = t.id AND r.is_active AND s.deleted_at IS NULL) AS num_paradas,
               (SELECT p.role::text FROM travel.trip_participants p
                WHERE p.trip_id = t.id AND p.user_id = $1 AND p.removed_at IS NULL
                LIMIT 1) AS caller_role
@@ -810,7 +810,7 @@ async function copiarRoteiro(tx: { query: DataSource['query'] }, origemId: strin
      FROM itinerary.itinerary_stops parada
      JOIN itinerary.itinerary_days dia_velho ON dia_velho.id = parada.itinerary_day_id
      JOIN itinerary.itinerary_days dia_novo ON dia_novo.itinerary_id = $2 AND dia_novo.day_number = dia_velho.day_number
-     WHERE dia_velho.itinerary_id = $1`,
+     WHERE dia_velho.itinerary_id = $1 AND parada.deleted_at IS NULL`,
     [roteiros[0].id, roteiroNovo],
   );
   await tx.query(

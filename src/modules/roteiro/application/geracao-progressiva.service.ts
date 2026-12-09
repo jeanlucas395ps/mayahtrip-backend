@@ -68,7 +68,7 @@ export class GeracaoProgressivaService {
         `SELECT s.id, s.title, s.place_id, d.day_number
          FROM itinerary.itinerary_stops s
          JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
-         WHERE d.itinerary_id = $1
+         WHERE d.itinerary_id = $1 AND s.deleted_at IS NULL
          ORDER BY d.day_number, s.sort_order, s.id`,
         [itineraryId],
       );
@@ -98,7 +98,7 @@ export class GeracaoProgressivaService {
                 ) AS city_name
          FROM itinerary.itinerary_stops s
          JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
-         WHERE d.itinerary_id = $1
+         WHERE d.itinerary_id = $1 AND s.deleted_at IS NULL
          ORDER BY d.day_number, s.sort_order, s.id`,
         [itineraryId],
       );
@@ -162,7 +162,7 @@ export class GeracaoProgressivaService {
       `SELECT s.id, s.title, s.place_id, d.day_number
        FROM itinerary.itinerary_stops s
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
-       WHERE d.itinerary_id = $1
+       WHERE d.itinerary_id = $1 AND s.deleted_at IS NULL
        ORDER BY d.day_number, s.sort_order, s.id`,
       [itineraryId],
     );
