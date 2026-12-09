@@ -5,6 +5,7 @@ import { CatalogoUseCase } from '../../catalogo/application/catalogo.use-case';
 import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
 import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
 import { chaveDoVisualizador } from '../domain/em-alta';
+import { ModeracaoTextoService } from './moderacao-texto.service';
 import {
   AbaDoFeed,
   AvaliacaoNova,
@@ -55,6 +56,7 @@ export class ComunidadeUseCase {
     @Inject(ARMAZENAMENTO) private readonly arquivos: ArmazenamentoDeArquivo,
     @Inject(NotificacaoUseCase) private readonly avisos: NotificacaoUseCase,
     @Inject(CatalogoUseCase) private readonly catalogo: CatalogoUseCase,
+    private readonly moderacao = new ModeracaoTextoService(),
   ) {}
 
   feed(userId: string | null, aba: AbaDoFeed, page?: string | number, pageSize?: string | number): Promise<FeedResposta> {
@@ -120,6 +122,10 @@ export class ComunidadeUseCase {
   }
 
   async comentar(userId: string, postId: string, content: string, parentId: string | null): Promise<ComentarioLido[] | FalhaComunidade> {
+    if (this.moderacao.recusado(content)) {
+      this.log.warn('conteudo recusado categoria=comentario');
+      return 'conteudo';
+    }
     const lista = await this.comunidade.comentar(userId, postId, content.trim(), parentId);
     if (typeof lista !== 'string') {
       const nome = await this.comunidade.nomeDe(userId);
@@ -171,6 +177,10 @@ export class ComunidadeUseCase {
     if (!Number.isInteger(rating) || rating < 1 || rating > 5) return 'nota';
     if (!arquivos.length || arquivos.length > MAX_MIDIAS_REVIEW) return 'midia';
     if (reviewText && reviewText.length > LEGENDA_MAX) return 'legenda';
+    if (reviewText && this.moderacao.recusado(reviewText)) {
+      this.log.warn('conteudo recusado categoria=avaliacao');
+      return 'conteudo';
+    }
     // MIME/tamanho antes de catálogo/storage (text/plain → 400, nunca 500 por I/O).
     for (const bruto of arquivos) {
       const mime = normalizarMime(bruto.mime);

@@ -376,7 +376,8 @@ function ehFalha(valor: unknown): valor is FalhaComunidade {
     valor === 'nivel' ||
     valor === 'pedido' ||
     valor === 'categoria' ||
-    valor === 'alvo'
+    valor === 'alvo' ||
+    valor === 'conteudo'
   );
 }
 
@@ -396,6 +397,9 @@ function httpDe(falha: FalhaComunidade): HttpException {
   if (falha === 'pedido') return new HttpException({ message: 'Pedido não encontrado.' }, HttpStatus.NOT_FOUND);
   if (falha === 'categoria') return new HttpException({ message: 'Categoria não encontrada.' }, HttpStatus.NOT_FOUND);
   if (falha === 'alvo') return new HttpException({ message: 'Escolha uma publicação, um comentário, uma avaliação ou um perfil.' }, HttpStatus.BAD_REQUEST);
+  if (falha === 'conteudo') {
+    return new HttpException({ code: 'CONTENT_REJECTED', field: 'text' }, HttpStatus.UNPROCESSABLE_ENTITY);
+  }
   return new HttpException({ message: 'Publicação não encontrada.' }, HttpStatus.NOT_FOUND);
 }
 
