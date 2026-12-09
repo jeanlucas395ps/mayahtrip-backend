@@ -9,6 +9,7 @@ export const validationSchema = Joi.object({
   DB_USERNAME: Joi.string().required(),
   DB_PASSWORD: Joi.string().required(),
   DB_NAME: Joi.string().required(),
+  DB_POOL_SIZE: Joi.number().integer().min(1).max(100).default(15),
 
   REDIS_URL: Joi.string().uri().required(),
 
@@ -25,8 +26,8 @@ export const validationSchema = Joi.object({
   SIGN_UP_RATE_LIMIT_PER_MINUTE: Joi.number().default(5),
 
   // Teto do guard único. O número de produto continua em aberto.
-  // 120/60000 é o valor que o processo já usava.
-  RATE_LIMIT_LIMITE: Joi.number().default(120),
+  // 600/min: roteiro carrega várias imagens em paralelo.
+  RATE_LIMIT_LIMITE: Joi.number().default(600),
   RATE_LIMIT_JANELA_MS: Joi.number().default(60_000),
 
   REFRESH_TTL_MANTER_CONECTADO_SEGUNDOS: Joi.number().default(30 * 24 * 60 * 60),

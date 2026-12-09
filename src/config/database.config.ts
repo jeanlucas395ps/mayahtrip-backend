@@ -6,6 +6,8 @@ export interface DatabaseConfig {
   username: string;
   password: string;
   database: string;
+  /** Teto do pool TypeORM (pg). Default 15 cobre ~50 usuários com 1 instância PM2. */
+  poolSize: number;
 }
 
 export const databaseConfig = registerAs('database', (): DatabaseConfig => ({
@@ -14,4 +16,5 @@ export const databaseConfig = registerAs('database', (): DatabaseConfig => ({
   username: process.env.DB_USERNAME as string,
   password: process.env.DB_PASSWORD as string,
   database: process.env.DB_NAME as string,
+  poolSize: Number(process.env.DB_POOL_SIZE ?? 15),
 }));

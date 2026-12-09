@@ -112,8 +112,23 @@ describe('configurações', () => {
 
   it('database: porta padrão 5432 e demais campos do ambiente', () => {
     expect(databaseConfig().port).toBe(5432);
-    Object.assign(process.env, { DB_HOST: 'h', DB_PORT: '6543', DB_USERNAME: 'u', DB_PASSWORD: 'p', DB_NAME: 'n' });
-    expect(databaseConfig()).toEqual({ host: 'h', port: 6543, username: 'u', password: 'p', database: 'n' });
+    expect(databaseConfig().poolSize).toBe(15);
+    Object.assign(process.env, {
+      DB_HOST: 'h',
+      DB_PORT: '6543',
+      DB_USERNAME: 'u',
+      DB_PASSWORD: 'p',
+      DB_NAME: 'n',
+      DB_POOL_SIZE: '20',
+    });
+    expect(databaseConfig()).toEqual({
+      host: 'h',
+      port: 6543,
+      username: 'u',
+      password: 'p',
+      database: 'n',
+      poolSize: 20,
+    });
   });
 
   describe('email', () => {
@@ -228,7 +243,7 @@ describe('configurações', () => {
   });
 
   it('rate limit, readme, redis e sign-up: defaults e valores do ambiente', () => {
-    expect(rateLimitConfig()).toEqual({ limite: 120, janelaMs: 60_000 });
+    expect(rateLimitConfig()).toEqual({ limite: 600, janelaMs: 60_000 });
     expect(readmeConfig()).toEqual({ apiKey: '' });
     expect(redisConfig()).toEqual({ url: undefined });
     expect(signUpConfig()).toEqual({ codeTtlMinutes: 10, rateLimitPerMinute: 5 });
@@ -287,7 +302,7 @@ describe('configurações', () => {
     it('aceita o mínimo e aplica os defaults', () => {
       const { error, value } = validationSchema.validate(base);
       expect(error).toBeUndefined();
-      expect(value).toMatchObject({ PORT: 3000, DB_PORT: 5432, JWT_ACCESS_TTL_SECONDS: 900, RATE_LIMIT_LIMITE: 120 });
+      expect(value).toMatchObject({ PORT: 3000, DB_PORT: 5432, JWT_ACCESS_TTL_SECONDS: 900, RATE_LIMIT_LIMITE: 600 });
     });
 
     it('recusa segredo JWT curto e obrigatórios ausentes', () => {
