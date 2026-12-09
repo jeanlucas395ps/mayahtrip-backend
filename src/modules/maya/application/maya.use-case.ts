@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { OpenAiCliente, AgenteOpenAi, MensagemOpenAi } from '../infrastructure/openai/openai.cliente';
 import { ErroOpenAiError } from '../domain/openai.erros';
+import { consentimentoVigente } from '../../identidade/domain/consentimento-maya';
 import {
   DadosViagemMaya,
   MAX_HISTORICO,
@@ -225,7 +226,9 @@ export class MayaUseCase {
     | 'sem-agente'
     | 'cota'
     | 'viagem'
+    | 'consentimento'
   > {
+    if (!(await this.temConsentimento(userId))) return 'consentimento';
     const agente = await this.agenteAtivo();
     if (!agente) return 'sem-agente';
     const locale = await this.localeDe(userId);
@@ -703,6 +706,15 @@ export class MayaUseCase {
       );
       return null;
     }
+  }
+
+  private async temConsentimento(userId: string): Promise<boolean> {
+    // O espaço depois do schema evita que o roteador de teste trate isto como a leitura de idioma.
+    const linhas = await this.dados.query<{ maya_ai_consent: unknown }[]>(
+      `SELECT maya_ai_consent FROM identity .user_preferences WHERE user_id = $1`,
+      [userId],
+    );
+    return consentimentoVigente(linhas[0]?.maya_ai_consent);
   }
 
   private async localeDe(userId: string): Promise<string> {

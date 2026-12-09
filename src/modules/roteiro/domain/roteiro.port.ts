@@ -125,7 +125,7 @@ export type FalhaCidadesLista =
   | { falha: 'cidadeFora'; id: string }
   | { falha: 'cidadesExcesso' };
 
-export type FalhaRoteiro = 'ausente' | 'semEdicao' | 'dia' | 'parada' | 'destino' | 'longa' | 'roteiro' | 'agenteAusente';
+export type FalhaRoteiro = 'ausente' | 'semEdicao' | 'dia' | 'parada' | 'destino' | 'longa' | 'roteiro' | 'agenteAusente' | 'consentimento';
 
 export type ResultadoCidades = RoteiroLido | FalhaRoteiro | FalhaCidadesLista;
 

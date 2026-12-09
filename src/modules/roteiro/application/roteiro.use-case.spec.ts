@@ -13,6 +13,14 @@ describe('RoteiroUseCase', () => {
     uc = new RoteiroUseCase(repo as never, geracao as never);
   });
 
+  it('sem aceite não dispara a geração do roteiro', async () => {
+    const dados = { query: vi.fn().mockResolvedValue([{ maya_ai_consent: null }]) };
+    const bloqueado = new RoteiroUseCase(repo as never, geracao as never, dados as never);
+    expect(await bloqueado.gerar('u', 'v', {} as never)).toBe('consentimento');
+    expect(repo.gerar).not.toHaveBeenCalled();
+    expect(geracao.rodar).not.toHaveBeenCalled();
+  });
+
   it('leituras, edições, otimização e reordenação vão ao repositório com os argumentos certos', async () => {
     const dia = { title: 'D1' } as never;
     const parada = { name: 'P' } as never;

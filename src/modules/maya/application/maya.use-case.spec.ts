@@ -57,6 +57,7 @@ describe('MayaUseCase', () => {
       .quando('AND trip_id = $2', [])
       .quando('FROM maya.maya_model_configs WHERE is_active', [{ model_name: 'gpt-4o-mini', configuration: CFG }])
       .quando('FROM identity.user_preferences', [{ locale: 'en' }])
+      .quando('maya_ai_consent', [{ maya_ai_consent: { granted: true, version: '2026-12', at: '2026-12-09T00:00:00.000Z' } }])
       .quando('SELECT 1 WHERE EXISTS', [])
       .quando('FROM maya.maya_usage', [{ total: '0' }])
       .quando('SELECT 1 FROM travel.trips viagem', [{ '?column?': 1 }])
@@ -126,6 +127,15 @@ describe('MayaUseCase', () => {
   });
 
   describe('conversar', () => {
+    it('sem aceite não grava a conversa nem chama a OpenAI', async () => {
+      banco.quando('maya_ai_consent', [{ maya_ai_consent: null }]);
+      process.env.OPENAI_API_KEY = 'sk-teste';
+      fetchFalso.mockResolvedValue(respostaOpenAi('não deveria'));
+      expect(await uc.conversar(USER, null, 'oi')).toBe('consentimento');
+      expect(fetchFalso).not.toHaveBeenCalled();
+      expect(banco.executadas('INSERT INTO maya.maya_conversations')).toEqual([]);
+    });
+
     it('recusa quando não há agente ativo, sem gravar nada', async () => {
       banco.quando('FROM maya.maya_model_configs WHERE is_active', []);
       expect(await uc.conversar(USER, null, 'oi')).toBe('sem-agente');
@@ -179,6 +189,7 @@ describe('MayaUseCase', () => {
 
     it('KAN-196: desculpa em pt-BR sem preferência ou com idioma desconhecido; es e en traduzidos', async () => {
       banco.quando('FROM identity.user_preferences', []);
+      banco.quando('maya_ai_consent', [{ maya_ai_consent: { granted: true, version: '2026-12' } }]);
       expect(await uc.conversar(USER, null, 'oi')).toMatchObject({ message: expect.stringContaining('Desculpe, estou com dificuldades') });
       banco.quando('FROM identity.user_preferences', [{ locale: 'es' }]);
       expect(await uc.conversar(USER, null, 'oi')).toMatchObject({ message: expect.stringContaining('Lo siento') });

@@ -146,6 +146,13 @@ describe('MayaController (HTTP)', () => {
     }
   });
 
+  it('sem consentimento vira 403 sem repetir a mensagem', async () => {
+    maya.conversar.mockResolvedValue('consentimento');
+    const res = await http().post('/v1/maya/conversations').send({ content: 'oi' });
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ code: 'MAYA_CONSENT_REQUIRED' });
+  });
+
   it('lê a conversa e devolve 404 quando não é da conta', async () => {
     maya.ler.mockResolvedValueOnce({ id: 'c1', messages: [] });
     expect((await http().get('/v1/maya/conversations/c1')).body).toEqual({ id: 'c1', messages: [] });

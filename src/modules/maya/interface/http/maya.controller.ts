@@ -144,11 +144,14 @@ export class MayaController {
   }
 }
 
-type FalhaMaya = 'ausente' | 'sem-agente' | 'cota' | 'viagem' | MayaIndisponivel;
+type FalhaMaya = 'ausente' | 'sem-agente' | 'cota' | 'viagem' | 'consentimento' | MayaIndisponivel;
 
 /** KAN-196: todo erro da Maya leva um `code` estável; falha da OpenAI vira 503 maya_unavailable. */
 export async function responder<T>(pedido: Promise<T | FalhaMaya>): Promise<T> {
   const resultado = await pedido;
+  if (resultado === 'consentimento') {
+    throw new HttpException({ code: 'MAYA_CONSENT_REQUIRED' }, HttpStatus.FORBIDDEN);
+  }
   if (resultado === 'ausente') {
     throw new HttpException({ code: 'conversation_not_found', message: 'Conversa não encontrada.' }, HttpStatus.NOT_FOUND);
   }
