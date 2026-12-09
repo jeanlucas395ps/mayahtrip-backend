@@ -37,9 +37,9 @@ interface Acesso {
 export class RoteiroPgRepositorio implements RoteiroRepositorio {
   constructor(@Inject(DataSource) private readonly dados: DataSource) {}
 
-  async ler(userId: string, viagemId: string): Promise<RoteiroLido | 'ausente'> {
+  async ler(userId: string, viagemId: string, dia?: number): Promise<RoteiroLido | 'ausente'> {
     if (!(await this.acesso(viagemId, userId))) return 'ausente';
-    return this.montar(viagemId);
+    return this.montar(viagemId, this.dados, dia);
   }
 
   async lerComoAdmin(viagemId: string): Promise<RoteiroLido | 'ausente'> {
@@ -677,15 +677,25 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     return linhas[0];
   }
 
-  private async montar(viagemId: string, tx: { query: DataSource['query'] } = this.dados): Promise<RoteiroLido> {
+  private async montar(
+    viagemId: string,
+    tx: { query: DataSource['query'] } = this.dados,
+    dia?: number,
+  ): Promise<RoteiroLido> {
     const roteiros = await tx.query<{ id: string }[]>(
       `SELECT id FROM itinerary.trip_itineraries WHERE trip_id = $1 AND is_active ORDER BY version DESC LIMIT 1`,
       [viagemId],
     );
     if (roteiros.length === 0) return { id: null, days: [] };
+    const paramsDia = dia == null ? [roteiros[0].id] : [roteiros[0].id, dia];
+    const filtroDia = dia == null ? '' : ' AND d.day_number = $2';
+    // KAN-301: os cartões de todos os dias precisam da contagem. O miolo
+    // (paradas, fotos, cidades) continua só no dia pedido.
     const dias = await tx.query<DiaLinha[]>(
       `SELECT d.id, d.day_number, d.date::text AS date, d.title, d.trip_destination_id,
-              COALESCE(c.name, td.custom_name) AS city_name
+              COALESCE(c.name, td.custom_name) AS city_name,
+              (SELECT COUNT(*)::int FROM itinerary.itinerary_stops contagem
+                WHERE contagem.itinerary_day_id = d.id AND contagem.deleted_at IS NULL) AS stop_count
        FROM itinerary.itinerary_days d
        LEFT JOIN travel.trip_destinations td ON td.id = d.trip_destination_id
        LEFT JOIN geography.cities c ON c.id = td.city_id
@@ -712,21 +722,21 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
        FROM itinerary.itinerary_stops s
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
        LEFT JOIN organization.trip_documents doc ON doc.id = s.attachment_doc_id AND doc.deleted_at IS NULL
-       WHERE d.itinerary_id = $1 AND s.deleted_at IS NULL
+       WHERE d.itinerary_id = $1 AND s.deleted_at IS NULL${filtroDia}
        ORDER BY s.sort_order, s.id`,
-      [roteiros[0].id],
+      paramsDia,
     );
     const deslocamentos = await tx.query<DeslocamentoLinha[]>(
       `SELECT t.id, t.itinerary_day_id, t.from_stop_id, t.to_stop_id, t.transport_type, t.duration_seconds
        FROM itinerary.itinerary_transfers t
        JOIN itinerary.itinerary_days d ON d.id = t.itinerary_day_id
-       WHERE d.itinerary_id = $1
+       WHERE d.itinerary_id = $1${filtroDia}
          AND (t.from_stop_id IS NULL OR NOT EXISTS (
            SELECT 1 FROM itinerary.itinerary_stops fs WHERE fs.id = t.from_stop_id AND fs.deleted_at IS NOT NULL))
          AND (t.to_stop_id IS NULL OR NOT EXISTS (
            SELECT 1 FROM itinerary.itinerary_stops ts WHERE ts.id = t.to_stop_id AND ts.deleted_at IS NOT NULL))
        ORDER BY t.id`,
-      [roteiros[0].id],
+      paramsDia,
     );
     const cidades = await tx.query<CidadeLinha[]>(
       `SELECT c.day_id, c.trip_destination_id, c."position" AS posicao,
@@ -736,9 +746,9 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
        JOIN travel.trip_destinations td ON td.id = c.trip_destination_id
        LEFT JOIN geography.cities ci ON ci.id = td.city_id
        LEFT JOIN geography.countries co ON co.id = ci.country_id
-       WHERE dia.itinerary_id = $1
+       WHERE dia.itinerary_id = $1${dia == null ? '' : ' AND dia.day_number = $2'}
        ORDER BY c.day_id, c."position", c.created_at`,
-      [roteiros[0].id],
+      paramsDia,
     );
     const cidadesPorDia = new Map<string, DiaLido['cities']>();
     for (const cidade of cidades) {
@@ -760,9 +770,9 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
        LEFT JOIN travel.trip_destinations td ON td.trip_id = l.trip_id
        LEFT JOIN geography.cities c ON c.id = td.city_id
        WHERE d.itinerary_id = $1 AND s.lodging_id IS NOT NULL
-         AND s.deleted_at IS NULL AND l.deleted_at IS NULL
+         AND s.deleted_at IS NULL AND l.deleted_at IS NULL${filtroDia}
        ORDER BY s.id, td.sort_order NULLS LAST`,
-      [roteiros[0].id],
+      paramsDia,
     );
     const hospedagemPorParada = new Map<string, DiaLido['stops'][number]['lodging']>();
     for (const linha of hospedagens) {
@@ -789,6 +799,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
       destinationId: dia.trip_destination_id,
       cityName: dia.city_name,
       cities: cidadesPorDia.get(dia.id) ?? [],
+      stopCount: Number(dia.stop_count ?? 0),
       stops: paradas
         .filter((parada) => parada.itinerary_day_id === dia.id)
         .map((parada) => {
@@ -1097,6 +1108,7 @@ interface DiaLinha {
   title: string | null;
   trip_destination_id: string | null;
   city_name: string | null;
+  stop_count?: number | string;
 }
 
 interface CidadeLinha {

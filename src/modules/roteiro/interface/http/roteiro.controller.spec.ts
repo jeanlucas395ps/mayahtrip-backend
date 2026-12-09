@@ -34,6 +34,15 @@ describe('RoteiroController (HTTP)', () => {
     expect(roteiros.ler).toHaveBeenCalledWith(CONTA_DE_TESTE, VIAGEM);
   });
 
+  it('KAN-301: ?day= devolve só esse dia e recusa dia inválido', async () => {
+    roteiros.ler.mockResolvedValue(ROTEIRO);
+    await http().get(`${BASE}?day=2`).expect(200);
+    expect(roteiros.ler).toHaveBeenCalledWith(CONTA_DE_TESTE, VIAGEM, 2);
+    await http().get(`${BASE}?day=0`).expect(400);
+    await http().get(`${BASE}?day=367`).expect(400);
+    await http().get(`${BASE}?day=dois`).expect(400);
+  });
+
   describe('falhas do caso de uso viram HTTP', () => {
     it.each([
       ['ausente', 404, 'Viagem não encontrada.'],

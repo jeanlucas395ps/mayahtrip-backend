@@ -69,6 +69,8 @@ export interface DiaLido {
   cityName?: string | null;
   /** KAN-243: 0, 1 ou várias cidades da viagem, na ordem escolhida. */
   cities?: CidadeDoDia[];
+  /** Total de paradas do dia, mesmo quando `stops` vem vazio (KAN-301). */
+  stopCount?: number;
   stops: ParadaLida[];
   transfers: DeslocamentoLido[];
 }
@@ -148,7 +150,8 @@ export interface GeracaoLida {
 }
 
 export interface RoteiroRepositorio {
-  ler(userId: string, viagemId: string): Promise<RoteiroLido | 'ausente'>;
+  /** `dia` (1-based) devolve só esse dia. Sem `dia`, o roteiro inteiro. */
+  ler(userId: string, viagemId: string, dia?: number): Promise<RoteiroLido | 'ausente'>;
   /** Leitura sem checar participação — só para o painel admin (acesso via `AdminGuard`). */
   lerComoAdmin(viagemId: string): Promise<RoteiroLido | 'ausente'>;
   criarDia(userId: string, viagemId: string, dia: DiaNovo): Promise<RoteiroLido | FalhaRoteiro>;

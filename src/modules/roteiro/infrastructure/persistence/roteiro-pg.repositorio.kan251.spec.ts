@@ -27,7 +27,7 @@ function repositorio(extra?: (sql: string) => unknown[] | undefined) {
 describe('KAN-251 transporte com datas próprias', () => {
   it('grava barco com partida, chegada e assento e devolve o fuso da cidade', async () => {
     const { repo, chamadas } = repositorio((sql) => {
-      if (!sql.includes('FROM itinerary.itinerary_stops')) return undefined;
+      if (!sql.includes('SELECT s.id, s.itinerary_day_id')) return undefined;
       return [
         {
           id: 's1',
