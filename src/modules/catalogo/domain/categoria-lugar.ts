@@ -112,32 +112,58 @@ export function idEstavelGoogle(placeId: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-/** Mapeia `types[]` do Google Places → slug MayahTrip. */
-export function slugDeTypesGoogle(types: string[] | undefined): SlugCategoriaLugar {
+const TIPOS_GENERICOS = new Set([
+  'point_of_interest',
+  'establishment',
+  'premise',
+  'geocode',
+  'political',
+  'locality',
+  'route',
+  'street_address',
+]);
+
+function temTipo(tipos: Set<string>, lista: string[]): boolean {
+  return lista.some((tipo) => tipos.has(tipo));
+}
+
+/**
+ * Mapeia `types[]` do Google Places → slug MayahTrip.
+ * `primaryType` entra no conjunto. Mercado, atração e monumento ganham de
+ * restaurante quando o lugar é misto.
+ */
+export function slugDeTypesGoogle(
+  types: string[] | undefined,
+  primaryType?: string | null,
+): SlugCategoriaLugar {
   const t = new Set((types ?? []).map((x) => x.toLowerCase()));
-  if (t.has('restaurant') || t.has('meal_takeaway') || t.has('meal_delivery') || t.has('food')) {
-    return 'restaurante';
-  }
-  if (t.has('cafe') || t.has('bakery') || t.has('dessert_shop')) return 'cafe-e-doces';
-  if (t.has('bar') || t.has('night_club') || t.has('liquor_store')) return 'bar-e-vida-noturna';
-  if (t.has('museum') || t.has('art_gallery')) return 'museu-e-arte';
-  if (
-    t.has('tourist_attraction') ||
-    t.has('historical_landmark') ||
-    t.has('landmark') ||
-    t.has('city_hall')
-  ) {
+  const primario = (primaryType ?? '').trim().toLowerCase();
+  if (primario && !TIPOS_GENERICOS.has(primario)) t.add(primario);
+  if (temTipo(t, ['market', 'shopping_mall', 'department_store', 'store'])) return 'compras-e-mercado';
+  if (temTipo(t, ['tourist_attraction', 'historical_landmark', 'landmark', 'city_hall'])) {
     return 'monumento-e-historia';
   }
-  if (t.has('church') || t.has('place_of_worship') || t.has('hindu_temple') || t.has('mosque') || t.has('synagogue')) {
+  if (temTipo(t, ['museum', 'art_gallery'])) return 'museu-e-arte';
+  if (temTipo(t, ['church', 'place_of_worship', 'hindu_temple', 'mosque', 'synagogue'])) {
     return 'igreja-e-religioso';
   }
-  if (t.has('park') || t.has('campground') || t.has('zoo') || t.has('aquarium')) return 'parque-e-natureza';
+  if (temTipo(t, ['park', 'campground', 'zoo', 'aquarium'])) return 'parque-e-natureza';
   if (t.has('beach')) return 'praia-e-mar';
-  if (t.has('shopping_mall') || t.has('store') || t.has('department_store') || t.has('market')) {
-    return 'compras-e-mercado';
-  }
+  if (temTipo(t, ['bar', 'night_club', 'liquor_store'])) return 'bar-e-vida-noturna';
+  if (temTipo(t, ['cafe', 'bakery', 'dessert_shop'])) return 'cafe-e-doces';
+  if (temTipo(t, ['restaurant', 'meal_takeaway', 'meal_delivery', 'food'])) return 'restaurante';
   return 'outros';
+}
+
+/** Sem avaliações o catálogo não devolve 0. */
+export function avaliacaoDoGoogle(
+  rating: unknown,
+  total: unknown,
+): { rating: number | null; userRatingsTotal: number | null } {
+  const nota = typeof rating === 'number' && rating > 0 ? rating : null;
+  const quantidade = typeof total === 'number' && total > 0 ? Math.round(total) : null;
+  if (nota == null || quantidade == null) return { rating: null, userRatingsTotal: null };
+  return { rating: nota, userRatingsTotal: quantidade };
 }
 
 /** Mapeia class/type do Nominatim → slug MayahTrip. Sem match → outros. */
