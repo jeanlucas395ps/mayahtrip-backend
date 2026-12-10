@@ -2,6 +2,7 @@ import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CatalogoUseCase } from '../../catalogo/application/catalogo.use-case';
 import { ComunidadeUseCase } from './comunidade.use-case';
+import { usarLojaIdempotencia, type LojaIdempotencia } from './idempotencia-review';
 
 const foto = (extra: Record<string, unknown> = {}) => ({ bytes: Buffer.from('x'), mime: 'image/png', width: 100, height: 100, ...extra });
 
@@ -327,6 +328,42 @@ describe('ComunidadeUseCase', () => {
       if (typeof guardada === 'string') throw new Error(guardada);
       expect(await uc.avaliarPorTokens('user-2', 'lugar', 5, null, [{ id: guardada.id, token: guardada.token }])).toBe('midia');
       expect(await uc.guardarMidiaAvulsa('user-1', { bytes: Buffer.from('x'), mime: 'text/plain', width: 1, height: 1 })).toBe('midia');
+    });
+
+    it('KAN-321: a mesma Idempotency-Key publica uma vez só', async () => {
+      const dados = new Map<string, string>();
+      const loja: LojaIdempotencia = {
+        get: async (chave) => dados.get(chave) ?? null,
+        async setNx(chave, valor) {
+          if (dados.has(chave)) return false;
+          dados.set(chave, valor);
+          return true;
+        },
+        async set(chave, valor) {
+          dados.set(chave, valor);
+        },
+        async del(chave) {
+          dados.delete(chave);
+        },
+      };
+      usarLojaIdempotencia(loja);
+      try {
+        const jpeg = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#abc' } }).jpeg().toBuffer();
+        const guardada = await uc.guardarMidiaAvulsa('user-1', { bytes: jpeg, mime: 'image/jpeg', width: 8, height: 8 });
+        if (typeof guardada === 'string') throw new Error(guardada);
+        repo.avaliar.mockResolvedValue({ id: 'p-unico' });
+        const chave = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+        const refs = [{ id: guardada.id, token: guardada.token }];
+        const a = await uc.avaliarPorTokens('user-1', 'lugar', 5, 'oi', refs, { idempotencyKey: chave });
+        const b = await uc.avaliarPorTokens('user-1', 'lugar', 5, 'oi', refs, { idempotencyKey: chave });
+        const c = await uc.avaliarPorTokens('user-1', 'lugar', 5, 'oi', refs, { idempotencyKey: chave });
+        expect(repo.avaliar).toHaveBeenCalledTimes(1);
+        expect(a).toEqual({ id: 'p-unico' });
+        expect(b).toEqual(a);
+        expect(c).toEqual(a);
+      } finally {
+        usarLojaIdempotencia(undefined);
+      }
     });
 
     it('foto 3000 px fica com lado ≤ 1920 e ≤ 1 MB', async () => {

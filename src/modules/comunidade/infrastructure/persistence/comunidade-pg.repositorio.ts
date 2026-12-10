@@ -516,42 +516,65 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
     const texto = entrada.reviewText?.trim() || null;
     if (texto && texto.length > 500) return 'legenda';
     try {
-      const criadas = await this.dados.query<{ id: string }[]>(
-        `INSERT INTO community.posts (user_id, content, visibility, origin, status, published_at)
-         VALUES ($1, $2, 'public', 'review', 'published', clock_timestamp())
-         RETURNING id`,
-        [userId, texto ?? ''],
-      );
-      const postId = criadas[0].id;
-      await this.ligarLugares(postId, [placeId]);
-      const avaliacoes = await this.dados.query<{ id: string }[]>(
-        `INSERT INTO community.place_reviews (place_id, user_id, post_id, rating, review_text, status)
-         VALUES ($1, $2, $3, $4, $5, 'published')
-         RETURNING id`,
-        [placeId, userId, postId, entrada.rating, texto],
-      );
-      for (let i = 0; i < entrada.midias.length; i++) {
-        const midia = entrada.midias[i];
-        const duracao = midia.mediaType === 'video' ? midia.durationSeconds ?? null : null;
-        await this.dados.query(
-          `INSERT INTO community.post_media (post_id, media_type, storage_key, width, height, byte_size, duration_seconds, is_cover)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [postId, midia.mediaType, midia.storageKey, midia.width, midia.height, midia.byteSize, duracao, i === 0],
+      const postId = await this.dados.transaction(async (tx) => {
+        await tx.query(
+          `UPDATE community.place_reviews r
+           SET status = 'hidden', updated_at = clock_timestamp()
+           FROM community.posts p
+           WHERE r.post_id = p.id
+             AND p.origin = 'review'
+             AND p.status = 'published'
+             AND p.deleted_at IS NULL
+             AND p.created_at < clock_timestamp() - interval '1 hour'
+             AND NOT EXISTS (SELECT 1 FROM community.post_media m WHERE m.post_id = p.id)`,
         );
-        await this.dados.query(
-          `INSERT INTO community.place_review_media (review_id, media_type, storage_key, width, height, byte_size, duration_seconds, is_cover)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [avaliacoes[0].id, midia.mediaType, midia.storageKey, midia.width, midia.height, midia.byteSize, duracao, i === 0],
+        await tx.query(
+          `UPDATE community.posts p
+           SET status = 'hidden', deleted_at = clock_timestamp(), updated_at = clock_timestamp()
+           WHERE p.origin = 'review'
+             AND p.status = 'published'
+             AND p.deleted_at IS NULL
+             AND p.created_at < clock_timestamp() - interval '1 hour'
+             AND NOT EXISTS (SELECT 1 FROM community.post_media m WHERE m.post_id = p.id)`,
         );
-      }
-      if (entrada.markStopDone && entrada.stopId) {
-        await this.dados.query(
-          `UPDATE itinerary.itinerary_stops
-           SET completed_at = COALESCE(completed_at, clock_timestamp()), completed_by_user_id = COALESCE(completed_by_user_id, $2)
-           WHERE id = $1 AND completed_at IS NULL`,
-          [entrada.stopId, userId],
+        const criadas = await tx.query<{ id: string }[]>(
+          `INSERT INTO community.posts (user_id, content, visibility, origin, status, published_at)
+           VALUES ($1, $2, 'public', 'review', 'published', clock_timestamp())
+           RETURNING id`,
+          [userId, texto ?? ''],
         );
-      }
+        const id = criadas[0].id;
+        await tx.query(`INSERT INTO community.post_places (post_id, place_id, sort_order) VALUES ($1, $2, 0)`, [id, placeId]);
+        const avaliacoes = await tx.query<{ id: string }[]>(
+          `INSERT INTO community.place_reviews (place_id, user_id, post_id, rating, review_text, status)
+           VALUES ($1, $2, $3, $4, $5, 'published')
+           RETURNING id`,
+          [placeId, userId, id, entrada.rating, texto],
+        );
+        for (let i = 0; i < entrada.midias.length; i++) {
+          const midia = entrada.midias[i];
+          const duracao = midia.mediaType === 'video' ? midia.durationSeconds ?? null : null;
+          await tx.query(
+            `INSERT INTO community.post_media (post_id, media_type, storage_key, width, height, byte_size, duration_seconds, is_cover)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+            [id, midia.mediaType, midia.storageKey, midia.width, midia.height, midia.byteSize, duracao, i === 0],
+          );
+          await tx.query(
+            `INSERT INTO community.place_review_media (review_id, media_type, storage_key, width, height, byte_size, duration_seconds, is_cover)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+            [avaliacoes[0].id, midia.mediaType, midia.storageKey, midia.width, midia.height, midia.byteSize, duracao, i === 0],
+          );
+        }
+        if (entrada.markStopDone && entrada.stopId) {
+          await tx.query(
+            `UPDATE itinerary.itinerary_stops
+             SET completed_at = COALESCE(completed_at, clock_timestamp()), completed_by_user_id = COALESCE(completed_by_user_id, $2)
+             WHERE id = $1 AND completed_at IS NULL`,
+            [entrada.stopId, userId],
+          );
+        }
+        return id;
+      });
       const lista = await this.listar(`WHERE p.id = $2 AND p.user_id = $1`, [userId, postId]);
       if (lista[0]) return lista[0];
       // KAN-200: sem perfil o JOIN antigo sumia a linha e virava resposta vazia/500 no cliente.

@@ -6,6 +6,7 @@ import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/p
 import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
 import { chaveDoVisualizador } from '../domain/em-alta';
 import { encolherFotoSePrecisar, LIMITE_ENTRADA_FOTO, MAX_BYTES_FOTO_ENVIO } from './comprimir-foto-review';
+import { chaveIdempotenciaValida, executarIdempotente, lojaIdempotencia } from './idempotencia-review';
 import { assinarMidiaPendente, lerMidiaPendente, segredoMidiaPendente } from './midia-pendente.token';
 import { ModeracaoTextoService } from './moderacao-texto.service';
 import {
@@ -189,8 +190,13 @@ export class ComunidadeUseCase {
     rating: number,
     reviewText: string | null,
     arquivos: MidiaRecebida[],
-    opcoes?: { stopId?: string | null; markStopDone?: boolean },
+    opcoes?: { stopId?: string | null; markStopDone?: boolean; idempotencyKey?: string | null },
   ): Promise<PublicacaoLida | FalhaComunidade> {
+    if (chaveIdempotenciaValida(opcoes?.idempotencyKey)) {
+      return executarIdempotente(lojaIdempotencia(), userId, opcoes.idempotencyKey, () =>
+        this.avaliar(userId, placeId, rating, reviewText, arquivos, { ...opcoes, idempotencyKey: null }),
+      );
+    }
     // KAN-185: NaN/float não podem escapar para o INSERT (virava 500).
     if (!Number.isInteger(rating) || rating < 1 || rating > 5) return 'nota';
     if (!arquivos.length || arquivos.length > MAX_MIDIAS_REVIEW) return 'midia';
@@ -353,8 +359,13 @@ export class ComunidadeUseCase {
     rating: number,
     reviewText: string | null,
     refs: ReferenciaMidia[],
-    opcoes?: { stopId?: string | null; markStopDone?: boolean },
+    opcoes?: { stopId?: string | null; markStopDone?: boolean; idempotencyKey?: string | null },
   ): Promise<PublicacaoLida | FalhaComunidade> {
+    if (chaveIdempotenciaValida(opcoes?.idempotencyKey)) {
+      return executarIdempotente(lojaIdempotencia(), userId, opcoes.idempotencyKey, () =>
+        this.avaliarPorTokens(userId, placeId, rating, reviewText, refs, { ...opcoes, idempotencyKey: null }),
+      );
+    }
     if (!Number.isInteger(rating) || rating < 1 || rating > 5) return 'nota';
     if (!refs.length || refs.length > MAX_MIDIAS_REVIEW) return 'midia';
     if (reviewText && reviewText.length > LEGENDA_MAX) return 'legenda';
