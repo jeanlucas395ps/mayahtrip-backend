@@ -26,7 +26,7 @@ import {
   RequestComConta,
   RequestComContaOpcional,
 } from '../../../identidade/interface/http/guards/access-token.guard';
-import { ComunidadeUseCase } from '../../application/comunidade.use-case';
+import { ComunidadeUseCase, ReferenciaMidia } from '../../application/comunidade.use-case';
 import {
   AbaDoFeed,
   ComentarioLido,
@@ -36,7 +36,7 @@ import {
   ViewRegistrada,
 } from '../../domain/comunidade.port';
 import { ComentarioDto, DenunciaDto, PublicacaoDto } from './dto/comunidade.dto';
-import { MSG_MIDIA_REVIEW, opcoesMulterReview } from './review-upload.multer';
+import { LIMITE_MIDIA_AVULSA_BYTES, MSG_MIDIA_REVIEW, opcoesMulterReview } from './review-upload.multer';
 
 const LIMITE_MULTER = 50 * 1024 * 1024;
 /** Abas públicas sem token: para-voce e em-alta (KAN-119). */
@@ -245,6 +245,20 @@ export class ComunidadeController {
     if (resultado !== 'ok') throw httpDe(resultado);
   }
 
+  /** KAN-320: uma foto ou vídeo por vez, já comprimida no app e de novo aqui. */
+  @Post('media')
+  @UseGuards(AccessTokenGuard)
+  @HttpCode(HttpStatus.CREATED)
+  @UseInterceptors(FileInterceptor('arquivo', opcoesMulterReview(LIMITE_MIDIA_AVULSA_BYTES)))
+  enviarMidia(
+    @Req() request: RequestComConta,
+    @UploadedFile() arquivo: { buffer?: Buffer; mimetype?: string; originalname?: string } | undefined,
+    @Body() corpoBruto: { width?: string; height?: string; mime?: string; duration?: string },
+  ) {
+    const foto = fotoDe(arquivo, corpoBruto.width, corpoBruto.height, corpoBruto.mime, corpoBruto.duration);
+    return responder(this.comunidade.guardarMidiaAvulsa(request.contaId, foto));
+  }
+
   @Post('places/:id/reviews')
   @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.CREATED)
@@ -265,10 +279,21 @@ export class ComunidadeController {
       durations?: string;
       duration?: string;
       stopId?: string;
-      markStopDone?: string;
+      markStopDone?: string | boolean;
+      medias?: unknown;
     },
   ): Promise<PublicacaoLida> {
     const nota = Number(corpoBruto.rating);
+    const markStopDone = corpoBruto.markStopDone === true || corpoBruto.markStopDone === 'true' || corpoBruto.markStopDone === '1';
+    const refs = referenciasDeMidia(corpoBruto.medias);
+    if ((arquivos ?? []).length === 0 && refs) {
+      return responder(
+        this.comunidade.avaliarPorTokens(request.contaId, id, nota, corpoBruto.reviewText?.trim() || null, refs, {
+          stopId: corpoBruto.stopId?.trim() || null,
+          markStopDone,
+        }),
+      );
+    }
     const widths = (corpoBruto.widths ?? corpoBruto.width ?? '')
       .split(',')
       .map((v) => v.trim())
@@ -288,7 +313,6 @@ export class ComunidadeController {
     const midias = (arquivos ?? []).map((arquivo, i) =>
       fotoDe(arquivo, widths[i] ?? widths[0], heights[i] ?? heights[0], mimes[i], durations[i] ?? durations[0]),
     );
-    const markStopDone = corpoBruto.markStopDone === 'true' || corpoBruto.markStopDone === '1';
     return responder(
       this.comunidade.avaliar(request.contaId, id, nota, corpoBruto.reviewText?.trim() || null, midias, {
         stopId: corpoBruto.stopId?.trim() || null,
@@ -318,6 +342,19 @@ export class ComunidadeController {
       }),
     );
   }
+}
+
+function referenciasDeMidia(bruto: unknown): ReferenciaMidia[] | null {
+  if (!Array.isArray(bruto) || bruto.length === 0) return null;
+  const refs: ReferenciaMidia[] = [];
+  for (const item of bruto) {
+    if (!item || typeof item !== 'object') return null;
+    const id = (item as { id?: unknown }).id;
+    const token = (item as { token?: unknown }).token;
+    if (typeof id !== 'string' || typeof token !== 'string' || !id || !token) return null;
+    refs.push({ id, token });
+  }
+  return refs;
 }
 
 function fotoDe(
@@ -350,6 +387,7 @@ function mimeDeArquivo(
   const nome = (arquivo?.originalname || '').toLowerCase();
   if (nome.endsWith('.png')) return 'image/png';
   if (nome.endsWith('.webp')) return 'image/webp';
+  if (nome.endsWith('.heic') || nome.endsWith('.heif')) return 'image/heic';
   if (nome.endsWith('.mp4')) return 'video/mp4';
   if (nome.endsWith('.mov')) return 'video/quicktime';
   if (nome.endsWith('.webm')) return 'video/webm';
