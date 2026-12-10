@@ -17,6 +17,7 @@ import {
   COMUNIDADE,
   ComunidadeRepositorio,
   DenunciaNova,
+  EdicaoPublicacao,
   FalhaComunidade,
   FeedPaginacao,
   FeedResposta,
@@ -81,6 +82,27 @@ export class ComunidadeUseCase {
 
   feed(userId: string | null, aba: AbaDoFeed, page?: string | number, pageSize?: string | number): Promise<FeedResposta> {
     return this.comunidade.feed(userId, aba, paginacaoDe(page, pageSize));
+  }
+
+  meusPosts(userId: string, page?: string | number, pageSize?: string | number): Promise<PublicacaoLida[]> {
+    return this.comunidade.meusPosts(userId, paginacaoDe(page, pageSize));
+  }
+
+  mencoes(userId: string, page?: string | number, pageSize?: string | number): Promise<PublicacaoLida[]> {
+    return this.comunidade.mencoes(userId, paginacaoDe(page, pageSize));
+  }
+
+  editar(userId: string, postId: string, entrada: EdicaoPublicacao): Promise<PublicacaoLida | FalhaComunidade> {
+    if (entrada.content != null && entrada.content.trim().length > LEGENDA_MAX) return Promise.resolve('legenda');
+    if (entrada.rating != null && (!Number.isInteger(entrada.rating) || entrada.rating < 1 || entrada.rating > 5)) {
+      return Promise.resolve('nota');
+    }
+    const content = entrada.content === undefined ? undefined : entrada.content?.trim() || null;
+    return this.comunidade.editar(userId, postId, { ...entrada, content });
+  }
+
+  apagar(userId: string, postId: string): Promise<'ok' | FalhaComunidade> {
+    return this.comunidade.apagar(userId, postId);
   }
 
   async criar(userId: string, entrada: PublicacaoNova): Promise<PublicacaoLida | FalhaComunidade> {

@@ -1,4 +1,4 @@
-import { ArrayMinSize, IsArray, IsIn, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
+import { ArrayMinSize, IsArray, IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
 
 export class PublicacaoDto {
   @IsOptional()
@@ -18,6 +18,24 @@ export class PublicacaoDto {
   @IsArray()
   @IsUUID('4', { each: true })
   mentionIds?: string[];
+}
+
+export class EditarPublicacaoDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  content?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  rating?: number;
+
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  mediaOrder?: string[];
 }
 
 export class ComentarioDto {

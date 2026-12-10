@@ -9,6 +9,7 @@ import {
   HttpStatus,
   Inject,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -38,7 +39,7 @@ import {
   PublicacaoLida,
   ViewRegistrada,
 } from '../../domain/comunidade.port';
-import { ComentarioDto, DenunciaDto, PublicacaoDto } from './dto/comunidade.dto';
+import { ComentarioDto, DenunciaDto, EditarPublicacaoDto, PublicacaoDto } from './dto/comunidade.dto';
 import { LIMITE_MIDIA_AVULSA_BYTES, MSG_MIDIA_REVIEW, opcoesMulterReview } from './review-upload.multer';
 
 const LIMITE_MULTER = 50 * 1024 * 1024;
@@ -71,6 +72,46 @@ export class ComunidadeController {
       throw new HttpException({ message: 'Não foi possível entrar.' }, HttpStatus.UNAUTHORIZED);
     }
     return this.comunidade.feed(request.contaId, abaOk, page, pageSize);
+  }
+
+  /** KAN-324: publicações do usuário logado. */
+  @Get('me/posts')
+  @UseGuards(AccessTokenGuard)
+  meusPosts(
+    @Req() request: RequestComConta,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ): Promise<PublicacaoLida[]> {
+    return this.comunidade.meusPosts(request.contaId, page, pageSize);
+  }
+
+  /** KAN-324: posts em que o usuário foi marcado. */
+  @Get('me/mentions')
+  @UseGuards(AccessTokenGuard)
+  mencoes(
+    @Req() request: RequestComConta,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ): Promise<PublicacaoLida[]> {
+    return this.comunidade.mencoes(request.contaId, page, pageSize);
+  }
+
+  @Patch('posts/:id')
+  @UseGuards(AccessTokenGuard)
+  editar(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Body(corpo(EditarPublicacaoDto)) dto: EditarPublicacaoDto,
+  ): Promise<PublicacaoLida> {
+    return responder(this.comunidade.editar(request.contaId, id, dto));
+  }
+
+  @Delete('posts/:id')
+  @UseGuards(AccessTokenGuard)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async apagar(@Req() request: RequestComConta, @Param('id') id: string): Promise<void> {
+    const resultado = await this.comunidade.apagar(request.contaId, id);
+    if (resultado !== 'ok') throw httpDe(resultado);
   }
 
   /** KAN-322: foto (thumb|full) ou vídeo do post, se o leitor pode vê-lo. */
@@ -447,11 +488,13 @@ function ehFalha(valor: unknown): valor is FalhaComunidade {
     valor === 'pedido' ||
     valor === 'categoria' ||
     valor === 'alvo' ||
-    valor === 'conteudo'
+    valor === 'conteudo' ||
+    valor === 'autor'
   );
 }
 
 function httpDe(falha: FalhaComunidade): HttpException {
+  if (falha === 'autor') return new HttpException({ message: 'Só o autor pode alterar esta publicação.' }, HttpStatus.FORBIDDEN);
   if (falha === 'proibido') return new HttpException({ message: 'Você não pode fazer isso com esta pessoa.' }, HttpStatus.FORBIDDEN);
   if (falha === 'lugar') return new HttpException({ message: 'Lugar não encontrado.' }, HttpStatus.NOT_FOUND);
   if (falha === 'pessoa') return new HttpException({ message: 'Pessoa não encontrada.' }, HttpStatus.NOT_FOUND);

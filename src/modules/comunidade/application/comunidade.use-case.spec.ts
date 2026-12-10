@@ -11,7 +11,7 @@ describe('ComunidadeUseCase', () => {
     feed: vi.fn(), criar: vi.fn(), anexar: vi.fn(), salvar: vi.fn(), curtir: vi.fn(), registrarView: vi.fn(), nomeDe: vi.fn(), comentarios: vi.fn(),
     comentar: vi.fn(), autorDoComentario: vi.fn(), autorDaPublicacao: vi.fn(), apagarComentario: vi.fn(), curtirComentario: vi.fn(),
     seguir: vi.fn(), deixarDeSeguir: vi.fn(), responderPedido: vi.fn(), bloquear: vi.fn(), silenciar: vi.fn(), avaliar: vi.fn(), lerMidia: vi.fn(),
-    categorias: vi.fn(), denunciar: vi.fn(),
+    categorias: vi.fn(), denunciar: vi.fn(), meusPosts: vi.fn(), mencoes: vi.fn(), editar: vi.fn(), apagar: vi.fn(),
   };
   const arquivos = { guardar: vi.fn(), apagar: vi.fn(), ler: vi.fn() };
   const avisos = { publicar: vi.fn() };
@@ -390,5 +390,21 @@ describe('ComunidadeUseCase', () => {
       expect(guardada.byteSize).toBeLessThanOrEqual(1024 * 1024);
       expect(guardada.mime).toBe('image/jpeg');
     });
+  });
+
+  it('KAN-324: legenda longa não chega no repositório e a válida segue', async () => {
+    expect(await uc.editar('u', 'p', { content: 'x'.repeat(501) })).toBe('legenda');
+    expect(repo.editar).not.toHaveBeenCalled();
+    expect(await uc.editar('u', 'p', { rating: 9 })).toBe('nota');
+    repo.editar.mockResolvedValue({ id: 'p' });
+    await uc.editar('u', 'p', { content: '  nova  ', rating: 4, mediaOrder: ['m'] });
+    expect(repo.editar).toHaveBeenCalledWith('u', 'p', { content: 'nova', rating: 4, mediaOrder: ['m'] });
+    repo.meusPosts.mockResolvedValue([]);
+    repo.mencoes.mockResolvedValue([{ id: 'm' }]);
+    repo.apagar.mockResolvedValue('ok');
+    expect(await uc.meusPosts('u', '1', '10')).toEqual([]);
+    expect(repo.meusPosts).toHaveBeenCalledWith('u', { page: 1, pageSize: 10 });
+    expect(await uc.mencoes('u')).toEqual([{ id: 'm' }]);
+    expect(await uc.apagar('u', 'p')).toBe('ok');
   });
 });

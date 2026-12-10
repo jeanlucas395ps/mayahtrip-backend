@@ -17,7 +17,7 @@ describe('ComunidadeController (HTTP)', () => {
     comentarios: vi.fn(), comentar: vi.fn(),
     apagarComentario: vi.fn(), curtirComentario: vi.fn(), seguir: vi.fn(), deixarDeSeguir: vi.fn(), responderPedido: vi.fn(),
     bloquear: vi.fn(), silenciar: vi.fn(), avaliar: vi.fn(), guardarMidiaAvulsa: vi.fn(), avaliarPorTokens: vi.fn(), categorias: vi.fn(), denunciar: vi.fn(),
-    lerMidiaPublicacao: vi.fn(),
+    lerMidiaPublicacao: vi.fn(), meusPosts: vi.fn(), mencoes: vi.fn(), editar: vi.fn(), apagar: vi.fn(),
   };
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
@@ -498,6 +498,26 @@ describe('ComunidadeController (HTTP)', () => {
       uc.denunciar.mockResolvedValueOnce('alvo');
       const res = await http().post('/v1/reports').send({ categoryId: U1 });
       expect([res.status, res.body.message]).toEqual([400, 'Escolha uma publicação, um comentário, uma avaliação ou um perfil.']);
+    });
+  });
+
+  describe('KAN-324 meus posts', () => {
+    it('lista, edita e apaga só pelo autor', async () => {
+      uc.meusPosts.mockResolvedValue([{ id: 'p1' }]);
+      uc.mencoes.mockResolvedValue([{ id: 'p2' }]);
+      expect((await http().get('/v1/me/posts?page=2&pageSize=5')).body).toEqual([{ id: 'p1' }]);
+      expect(uc.meusPosts).toHaveBeenCalledWith(CONTA_DE_TESTE, '2', '5');
+      expect((await http().get('/v1/me/mentions')).body).toEqual([{ id: 'p2' }]);
+      uc.editar.mockResolvedValue({ id: 'p1', content: 'nova' });
+      const editado = await http().patch(`/v1/posts/${U1}`).send({ content: 'nova', rating: 4 });
+      expect(editado.status).toBe(200);
+      expect(uc.editar).toHaveBeenCalledWith(CONTA_DE_TESTE, U1, { content: 'nova', rating: 4 });
+      uc.apagar.mockResolvedValue('ok');
+      expect((await http().delete(`/v1/posts/${U1}`)).status).toBe(204);
+      uc.apagar.mockResolvedValue('autor');
+      const negado = await http().delete(`/v1/posts/${U2}`);
+      expect(negado.status).toBe(403);
+      expect(negado.body.message).toBe('Só o autor pode alterar esta publicação.');
     });
   });
 });
