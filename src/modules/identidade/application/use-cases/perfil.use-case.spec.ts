@@ -19,7 +19,7 @@ const perfil = (extra: Record<string, unknown> = {}) => ({
 const storage = { bucket: 'users', bucketPlaces: 'places' };
 
 describe('PerfilUseCase', () => {
-  const perfis = { buscarPorUsuario: vi.fn(), buscarPorUsername: vi.fn(), salvar: vi.fn(), segue: vi.fn() };
+  const perfis = { buscarPorUsuario: vi.fn(), buscarPorUsername: vi.fn(), salvar: vi.fn(), segue: vi.fn(), jornada: vi.fn() };
   const armazenamento = { guardar: vi.fn(), apagar: vi.fn(), ler: vi.fn() };
   const preparador = { preparar: vi.fn() };
   let uc: PerfilUseCase;
@@ -27,6 +27,7 @@ describe('PerfilUseCase', () => {
   beforeEach(() => {
     for (const m of [...Object.values(perfis), ...Object.values(armazenamento), preparador.preparar]) m.mockReset();
     armazenamento.apagar.mockResolvedValue(undefined);
+    perfis.jornada.mockResolvedValue({ seguidores: 2, seguindo: 1, posts: 4, viagens: 6, cidades: 3, lugares: 8, km: 120 });
     uc = new PerfilUseCase(perfis as never, armazenamento as never, preparador as never, storage as never);
   });
 
@@ -39,6 +40,7 @@ describe('PerfilUseCase', () => {
     expect(await uc.meu('u1')).toMatchObject({
       id: 'u1', nome: 'Ana', usuario: 'ana', cidade: 'SP', visibilidade: 'privado',
       temAvatar: true, temCapa: true, capaPadraoId: 'roma_coliseu', conteudoVisivel: true,
+      jornada: { seguidores: 2, seguindo: 1, posts: 4, viagens: 6, cidades: 3, lugares: 8, km: 120 },
     });
     perfis.buscarPorUsuario.mockResolvedValueOnce(null);
     await expect(uc.meu('u1')).rejects.toBeInstanceOf(PerfilAusenteError);

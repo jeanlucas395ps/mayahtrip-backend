@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { PerfilGravado, PerfilInvalidoError, VisibilidadeDoPerfil } from '../../../domain/perfil';
-import { PerfilRepositorio, UsernameEmUsoError } from '../../../domain/ports/perfil-repositorio.port';
+import { JornadaDoPerfil, PerfilRepositorio, UsernameEmUsoError } from '../../../domain/ports/perfil-repositorio.port';
 
 interface LinhaPerfil {
   user_id: string;
@@ -74,6 +74,51 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
       [seguidorId, seguidoId],
     );
     return Boolean(linhas[0]);
+  }
+
+  async jornada(userId: string): Promise<JornadaDoPerfil> {
+    const acesso = `(t.owner_user_id = $1 OR EXISTS (
+      SELECT 1 FROM travel.trip_participants p
+      WHERE p.trip_id = t.id AND p.user_id = $1 AND p.removed_at IS NULL
+    ))`;
+    const encerrada = `t.deleted_at IS NULL AND t.is_active AND t.start_date IS NOT NULL AND CURRENT_DATE > t.end_date AND ${acesso}`;
+    const linhas = await this.dados.query<
+      { seguidores: string; seguindo: string; posts: string; viagens: string; cidades: string; lugares: string; metros: string | null }[]
+    >(
+      `SELECT
+         (SELECT count(*) FROM community.user_follows f WHERE f.followed_user_id = $1) AS seguidores,
+         (SELECT count(*) FROM community.user_follows f WHERE f.follower_user_id = $1) AS seguindo,
+         (SELECT count(*) FROM community.posts post
+           WHERE post.user_id = $1 AND post.deleted_at IS NULL AND post.status = 'published') AS posts,
+         (SELECT count(*) FROM travel.trips t WHERE t.deleted_at IS NULL AND t.is_active AND ${acesso}) AS viagens,
+         (SELECT count(DISTINCT d.city_id) FROM travel.trip_destinations d
+           JOIN travel.trips t ON t.id = d.trip_id
+           WHERE d.city_id IS NOT NULL AND ${encerrada}) AS cidades,
+         (SELECT count(DISTINCT s.place_id)
+           FROM itinerary.itinerary_stops s
+           JOIN itinerary.itinerary_days dia ON dia.id = s.itinerary_day_id
+           JOIN itinerary.trip_itineraries r ON r.id = dia.itinerary_id AND r.is_active
+           JOIN travel.trips t ON t.id = r.trip_id
+           WHERE s.deleted_at IS NULL AND s.place_id IS NOT NULL AND ${encerrada}) AS lugares,
+         (SELECT sum(tr.distance_meters)
+           FROM itinerary.itinerary_transfers tr
+           JOIN itinerary.itinerary_days dia ON dia.id = tr.itinerary_day_id
+           JOIN itinerary.trip_itineraries r ON r.id = dia.itinerary_id AND r.is_active
+           JOIN travel.trips t ON t.id = r.trip_id
+           WHERE ${encerrada}) AS metros`,
+      [userId],
+    );
+    const linha = linhas[0];
+    const metros = Number(linha?.metros ?? 0);
+    return {
+      seguidores: Number(linha?.seguidores ?? 0),
+      seguindo: Number(linha?.seguindo ?? 0),
+      posts: Number(linha?.posts ?? 0),
+      viagens: Number(linha?.viagens ?? 0),
+      cidades: Number(linha?.cidades ?? 0),
+      lugares: Number(linha?.lugares ?? 0),
+      km: metros > 0 ? Math.round(metros / 1000) : null,
+    };
   }
 }
 
