@@ -36,6 +36,16 @@ describe('DocumentosController (HTTP)', () => {
       expect(docs.guardar).toHaveBeenCalledWith(CONTA_DE_TESTE, 't1', 'Passaporte', 'identidade', Buffer.from('pdf-bytes'), 'application/pdf', true);
     });
 
+    it('KAN-323: JPG em octet-stream entra como image/jpeg', async () => {
+      const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00]);
+      const res = await http()
+        .post('/v1/trips/t1/documents')
+        .field('name', 'Foto')
+        .attach('arquivo', jpeg, { filename: 'qa_foto_2.jpg', contentType: 'application/octet-stream' });
+      expect(res.status).toBe(201);
+      expect(docs.guardar.mock.calls[0][5]).toBe('image/jpeg');
+    });
+
     it.each([
       ['"1"', '1', true],
       ['"false"', 'false', false],
