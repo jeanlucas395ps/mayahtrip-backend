@@ -28,5 +28,7 @@ export interface PerfilRepositorio {
   buscarPorUsername(username: string): Promise<PerfilGravado | null>;
   salvar(perfil: PerfilGravado): Promise<void>;
   segue(seguidorId: string, seguidoId: string): Promise<boolean>;
+  /** `bloqueei` = o espectador bloqueou o perfil. `bloqueou` = o perfil bloqueou o espectador. */
+  bloqueioEntre(espectadorId: string, perfilUserId: string): Promise<'nenhum' | 'bloqueei' | 'bloqueou'>;
   jornada(userId: string): Promise<JornadaDoPerfil>;
 }

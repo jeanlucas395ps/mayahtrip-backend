@@ -207,6 +207,14 @@ export class ComunidadeUseCase {
     return this.comunidade.silenciar(userId, alvoId, ativo);
   }
 
+  listarBloqueados(userId: string) {
+    return this.comunidade.listarBloqueados(userId);
+  }
+
+  listarSilenciados(userId: string) {
+    return this.comunidade.listarSilenciados(userId);
+  }
+
   async avaliar(
     userId: string,
     placeId: string,

@@ -9,7 +9,7 @@ describe('ComunidadeUseCase', () => {
   const repo = {
     feed: vi.fn(), criar: vi.fn(), anexar: vi.fn(), salvar: vi.fn(), curtir: vi.fn(), registrarView: vi.fn(), nomeDe: vi.fn(), comentarios: vi.fn(),
     comentar: vi.fn(), autorDoComentario: vi.fn(), autorDaPublicacao: vi.fn(), apagarComentario: vi.fn(), curtirComentario: vi.fn(),
-    seguir: vi.fn(), deixarDeSeguir: vi.fn(), responderPedido: vi.fn(), bloquear: vi.fn(), silenciar: vi.fn(), avaliar: vi.fn(), lerMidia: vi.fn(),
+    seguir: vi.fn(), deixarDeSeguir: vi.fn(), responderPedido: vi.fn(), bloquear: vi.fn(), silenciar: vi.fn(), listarBloqueados: vi.fn(), listarSilenciados: vi.fn(), avaliar: vi.fn(), lerMidia: vi.fn(),
     categorias: vi.fn(), denunciar: vi.fn(), meusPosts: vi.fn(), mencoes: vi.fn(), editar: vi.fn(), apagar: vi.fn(),
   };
   const arquivos = { guardar: vi.fn(), apagar: vi.fn(), ler: vi.fn() };
