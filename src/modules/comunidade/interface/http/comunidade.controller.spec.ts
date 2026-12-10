@@ -16,7 +16,7 @@ describe('ComunidadeController (HTTP)', () => {
     feed: vi.fn(), criar: vi.fn(), anexar: vi.fn(), salvar: vi.fn(), curtir: vi.fn(), registrarView: vi.fn(),
     comentarios: vi.fn(), comentar: vi.fn(),
     apagarComentario: vi.fn(), curtirComentario: vi.fn(), seguir: vi.fn(), deixarDeSeguir: vi.fn(), responderPedido: vi.fn(),
-    bloquear: vi.fn(), silenciar: vi.fn(), avaliar: vi.fn(), categorias: vi.fn(), denunciar: vi.fn(),
+    bloquear: vi.fn(), silenciar: vi.fn(), avaliar: vi.fn(), guardarMidiaAvulsa: vi.fn(), avaliarPorTokens: vi.fn(), categorias: vi.fn(), denunciar: vi.fn(),
   };
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
@@ -413,6 +413,34 @@ describe('ComunidadeController (HTTP)', () => {
       uc.avaliar.mockResolvedValueOnce('legenda');
       const legenda = await enviar().field('rating', '5').field('reviewText', 'x'.repeat(501)).attach('arquivos', PNG, { filename: 'a.jpg', contentType: 'image/jpeg' });
       expect([legenda.status, legenda.body.message]).toEqual([400, 'A legenda tem no máximo 500 caracteres.']);
+    });
+
+    it('KAN-320: JSON com tokens publica sem reenviar os bytes', async () => {
+      uc.avaliarPorTokens.mockResolvedValue({ id: 'p1' });
+      const res = await http()
+        .post('/v1/places/pl1/reviews')
+        .send({ rating: 5, reviewText: '  oi  ', stopId: ' s1 ', markStopDone: true, medias: [{ id: 'abc', token: 'tok' }] });
+      expect(res.status).toBe(201);
+      expect(uc.avaliarPorTokens).toHaveBeenCalledWith(CONTA_DE_TESTE, 'pl1', 5, 'oi', [{ id: 'abc', token: 'tok' }], {
+        stopId: 's1',
+        markStopDone: true,
+      });
+      expect(uc.avaliar).not.toHaveBeenCalled();
+    });
+
+    it('KAN-320: POST /media recebe um arquivo', async () => {
+      uc.guardarMidiaAvulsa.mockResolvedValue({ id: 'm', token: 't', mime: 'image/jpeg', width: 10, height: 8, byteSize: 4, mediaType: 'photo' });
+      const res = await http()
+        .post('/v1/media')
+        .field('width', '100')
+        .field('height', '80')
+        .attach('arquivo', PNG, { filename: 'a.jpg', contentType: 'image/jpeg' });
+      expect(res.status).toBe(201);
+      expect(res.body).toMatchObject({ id: 'm', token: 't', mediaType: 'photo' });
+      expect(uc.guardarMidiaAvulsa).toHaveBeenCalledWith(
+        CONTA_DE_TESTE,
+        expect.objectContaining({ mime: 'image/jpeg', width: 100, height: 80 }),
+      );
     });
   });
 

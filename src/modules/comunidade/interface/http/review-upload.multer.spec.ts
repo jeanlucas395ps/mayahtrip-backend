@@ -7,6 +7,8 @@ describe('review-upload.multer (KAN-185)', () => {
     expect(mimeReviewAceite('image/jpeg', 'a.jpg')).toBe(true);
     expect(mimeReviewAceite('image/png', 'a.png')).toBe(true);
     expect(mimeReviewAceite('image/webp', 'a.webp')).toBe(true);
+    expect(mimeReviewAceite('image/heic', 'a.heic')).toBe(true);
+    expect(mimeReviewAceite('application/octet-stream', 'foto.heic')).toBe(true);
     expect(mimeReviewAceite('video/mp4', 'a.mp4')).toBe(true);
     expect(mimeReviewAceite('application/octet-stream', 'foto.jpg')).toBe(true);
     expect(mimeReviewAceite('', 'clip.webm')).toBe(true);
