@@ -9,9 +9,24 @@ export class UsernameEmUsoError extends Error {
   }
 }
 
+/**
+ * KAN-325. Visitado = viagem com data de fim já passada.
+ * Planejadas entram só em `viagens`. Km é a soma das rotas; null se não há distância.
+ */
+export interface JornadaDoPerfil {
+  seguidores: number;
+  seguindo: number;
+  posts: number;
+  viagens: number;
+  cidades: number;
+  lugares: number;
+  km: number | null;
+}
+
 export interface PerfilRepositorio {
   buscarPorUsuario(userId: string): Promise<PerfilGravado | null>;
   buscarPorUsername(username: string): Promise<PerfilGravado | null>;
   salvar(perfil: PerfilGravado): Promise<void>;
   segue(seguidorId: string, seguidoId: string): Promise<boolean>;
+  jornada(userId: string): Promise<JornadaDoPerfil>;
 }

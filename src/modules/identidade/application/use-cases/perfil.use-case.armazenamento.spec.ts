@@ -9,7 +9,7 @@ const perfil = (extra: Record<string, unknown> = {}) => ({
 
 /** Falhas ao limpar arquivos antigos e fallbacks de bucket: o perfil nunca deve falhar por causa disso. */
 describe('PerfilUseCase — armazenamento', () => {
-  const perfis = { buscarPorUsuario: vi.fn(), buscarPorUsername: vi.fn(), salvar: vi.fn(), segue: vi.fn() };
+  const perfis = { buscarPorUsuario: vi.fn(), buscarPorUsername: vi.fn(), salvar: vi.fn(), segue: vi.fn(), jornada: vi.fn() };
   const armazenamento = { guardar: vi.fn(), apagar: vi.fn(), ler: vi.fn() };
   const preparador = { preparar: vi.fn() };
   const montar = (storage: { bucket: string; bucketPlaces: string }) => new PerfilUseCase(perfis as never, armazenamento as never, preparador as never, storage as never);
