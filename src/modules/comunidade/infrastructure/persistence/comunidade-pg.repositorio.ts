@@ -4,6 +4,7 @@ import { currentLocale } from '../../../../common/i18n/locale-context';
 import { escolherJanelaEmAlta, viewDentroDe24h } from '../../domain/em-alta';
 import { resumoLugarNoFeed } from '../../domain/lugar-no-feed';
 import { urlDaMidiaDoPost } from '../../application/variante-midia';
+import { LinhaPessoaRestrita, PessoaRestrita, pessoaRestrita } from '../../domain/pessoa-restrita';
 import {
   AbaDoFeed,
   AvaliacaoNova,
@@ -607,6 +608,28 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
       await this.dados.query(`DELETE FROM community.user_mutes WHERE muter_user_id = $1 AND muted_user_id = $2`, [userId, alvoId]);
     }
     return 'ok';
+  }
+
+  async listarBloqueados(userId: string): Promise<PessoaRestrita[]> {
+    return this.listarRestritos('community.user_blocks', 'blocker_user_id', 'blocked_user_id', userId);
+  }
+
+  async listarSilenciados(userId: string): Promise<PessoaRestrita[]> {
+    return this.listarRestritos('community.user_mutes', 'muter_user_id', 'muted_user_id', userId);
+  }
+
+  private async listarRestritos(tabela: string, dono: string, alvo: string, userId: string): Promise<PessoaRestrita[]> {
+    const linhas = await this.dados.query<LinhaPessoaRestrita[]>(
+      `SELECT conta.id AS user_id, perfil.display_name AS nome, perfil.username,
+              (perfil.avatar_storage_key IS NOT NULL) AS tem_avatar
+       FROM ${tabela} relacao
+       JOIN identity.users conta ON conta.id = relacao.${alvo} AND conta.deleted_at IS NULL
+       JOIN identity.user_profiles perfil ON perfil.user_id = conta.id
+       WHERE relacao.${dono} = $1
+       ORDER BY perfil.display_name, conta.id`,
+      [userId],
+    );
+    return linhas.map(pessoaRestrita);
   }
 
   async avaliar(userId: string, placeId: string, entrada: AvaliacaoNova): Promise<PublicacaoLida | FalhaComunidade> {

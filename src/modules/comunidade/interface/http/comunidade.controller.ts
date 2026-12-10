@@ -280,6 +280,18 @@ export class ComunidadeController {
     if (resultado !== 'ok') throw httpDe(resultado);
   }
 
+  @Get('me/blocks')
+  @UseGuards(AccessTokenGuard)
+  bloqueados(@Req() request: RequestComConta) {
+    return this.comunidade.listarBloqueados(request.contaId);
+  }
+
+  @Get('me/mutes')
+  @UseGuards(AccessTokenGuard)
+  silenciados(@Req() request: RequestComConta) {
+    return this.comunidade.listarSilenciados(request.contaId);
+  }
+
   @Post('people/:id/block')
   @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.NO_CONTENT)

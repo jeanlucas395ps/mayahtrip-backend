@@ -127,7 +127,9 @@ export class PerfilUseCase {
   async lerAvatar(username: string, espectadorId: string | null): Promise<{ bytes: Buffer; mime: string }> {
     const perfil = await this.perfis.buscarPorUsername(username.replace(/^@+/, ''));
     if (!perfil?.avatarStorageKey) throw new PerfilAusenteError();
-    if (!(await this.podeVerConteudo(perfil, espectadorId))) throw new PerfilAusenteError();
+    const relacao = await this.relacaoDeBloqueio(perfil, espectadorId);
+    if (relacao === 'bloqueou') throw new PerfilAusenteError();
+    if (relacao === 'nenhum' && !(await this.podeVerConteudo(perfil, espectadorId))) throw new PerfilAusenteError();
     const arquivo = await this.armazenamento.ler(perfil.avatarStorageKey, this.opcoesUsers());
     if (!arquivo) throw new PerfilAusenteError();
     return arquivo;
@@ -207,7 +209,16 @@ export class PerfilUseCase {
     return perfil;
   }
 
+  private async relacaoDeBloqueio(
+    perfil: PerfilGravado,
+    espectadorId: string | null,
+  ): Promise<'nenhum' | 'bloqueei' | 'bloqueou'> {
+    if (!espectadorId || espectadorId === perfil.userId) return 'nenhum';
+    return this.perfis.bloqueioEntre(espectadorId, perfil.userId);
+  }
+
   private async podeVerConteudo(perfil: PerfilGravado, espectadorId: string | null): Promise<boolean> {
+    if ((await this.relacaoDeBloqueio(perfil, espectadorId)) !== 'nenhum') return false;
     if (perfil.visibility === 'public' || espectadorId === perfil.userId) return true;
     if (!espectadorId) return false;
     return this.perfis.segue(espectadorId, perfil.userId);

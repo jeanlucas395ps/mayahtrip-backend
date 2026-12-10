@@ -19,7 +19,14 @@ const perfil = (extra: Record<string, unknown> = {}) => ({
 const storage = { bucket: 'users', bucketPlaces: 'places' };
 
 describe('PerfilUseCase', () => {
-  const perfis = { buscarPorUsuario: vi.fn(), buscarPorUsername: vi.fn(), salvar: vi.fn(), segue: vi.fn(), jornada: vi.fn() };
+  const perfis = {
+    buscarPorUsuario: vi.fn(),
+    buscarPorUsername: vi.fn(),
+    salvar: vi.fn(),
+    segue: vi.fn(),
+    jornada: vi.fn(),
+    bloqueioEntre: vi.fn(async () => 'nenhum' as const),
+  };
   const armazenamento = { guardar: vi.fn(), apagar: vi.fn(), ler: vi.fn() };
   const preparador = { preparar: vi.fn() };
   let uc: PerfilUseCase;
@@ -79,6 +86,17 @@ describe('PerfilUseCase', () => {
       expect(await uc.publicar('ana', 'u2')).toMatchObject({ conteudoVisivel: false });
       perfis.buscarPorUsername.mockResolvedValue(null);
       await expect(uc.publicar('ana', null)).rejects.toBeInstanceOf(PerfilAusenteError);
+    });
+
+    it('KAN-328: bloqueio esconde o perfil nos dois sentidos; quem bloqueou ainda lê o avatar', async () => {
+      perfis.buscarPorUsername.mockResolvedValue(perfil({ avatarStorageKey: 'k' }));
+      perfis.bloqueioEntre.mockResolvedValueOnce('bloqueei');
+      expect(await uc.publicar('ana', 'u2')).toMatchObject({ conteudoVisivel: false, bio: null });
+      perfis.bloqueioEntre.mockResolvedValueOnce('bloqueei');
+      armazenamento.ler.mockResolvedValueOnce({ bytes: Buffer.from('x'), mime: 'image/png' });
+      expect(await uc.lerAvatar('ana', 'u2')).toMatchObject({ mime: 'image/png' });
+      perfis.bloqueioEntre.mockResolvedValueOnce('bloqueou');
+      await expect(uc.lerAvatar('ana', 'u2')).rejects.toBeInstanceOf(PerfilAusenteError);
     });
 
     it.each([

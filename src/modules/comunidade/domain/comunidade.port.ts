@@ -1,4 +1,7 @@
+import { PessoaRestrita } from './pessoa-restrita';
+
 export const COMUNIDADE = Symbol('COMUNIDADE');
+export type { PessoaRestrita };
 
 export type AbaDoFeed = 'para-voce' | 'seguindo' | 'salvos' | 'em-alta';
 export type Visibilidade = 'public' | 'private';
@@ -162,6 +165,8 @@ export interface ComunidadeRepositorio {
   responderPedido(userId: string, requesterId: string, aceitar: boolean): Promise<'ok' | FalhaComunidade>;
   bloquear(userId: string, alvoId: string, ativo: boolean): Promise<'ok' | FalhaComunidade>;
   silenciar(userId: string, alvoId: string, ativo: boolean): Promise<'ok' | FalhaComunidade>;
+  listarBloqueados(userId: string): Promise<PessoaRestrita[]>;
+  listarSilenciados(userId: string): Promise<PessoaRestrita[]>;
   avaliar(userId: string, placeId: string, entrada: AvaliacaoNova): Promise<PublicacaoLida | FalhaComunidade>;
   /** Mídia do post se o leitor pode vê-lo. */
   lerMidia(postId: string, mediaId: string, userId: string | null): Promise<{ storageKey: string; mediaType: 'photo' | 'video' } | 'ausente'>;

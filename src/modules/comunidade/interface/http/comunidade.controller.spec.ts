@@ -16,7 +16,7 @@ describe('ComunidadeController (HTTP)', () => {
     feed: vi.fn(), criar: vi.fn(), anexar: vi.fn(), salvar: vi.fn(), curtir: vi.fn(), registrarView: vi.fn(),
     comentarios: vi.fn(), comentar: vi.fn(),
     apagarComentario: vi.fn(), curtirComentario: vi.fn(), seguir: vi.fn(), deixarDeSeguir: vi.fn(), responderPedido: vi.fn(),
-    bloquear: vi.fn(), silenciar: vi.fn(), avaliar: vi.fn(), guardarMidiaAvulsa: vi.fn(), avaliarPorTokens: vi.fn(), categorias: vi.fn(), denunciar: vi.fn(),
+    bloquear: vi.fn(), silenciar: vi.fn(), listarBloqueados: vi.fn(), listarSilenciados: vi.fn(), avaliar: vi.fn(), guardarMidiaAvulsa: vi.fn(), avaliarPorTokens: vi.fn(), categorias: vi.fn(), denunciar: vi.fn(),
     lerMidiaPublicacao: vi.fn(), meusPosts: vi.fn(), mencoes: vi.fn(), editar: vi.fn(), apagar: vi.fn(),
   };
   let app: INestApplication;
@@ -333,6 +333,18 @@ describe('ComunidadeController (HTTP)', () => {
       uc.responderPedido.mockResolvedValue('pedido');
       const res = await http().post('/v1/people/u1/follow-request/accept');
       expect([res.status, res.body.message]).toEqual([404, 'Pedido não encontrado.']);
+    });
+
+    it('KAN-328: lista bloqueados e silenciados da conta', async () => {
+      uc.listarBloqueados.mockResolvedValue([{ userId: 'b', nome: 'Bia', username: 'bia', avatarUrl: null }]);
+      uc.listarSilenciados.mockResolvedValue([]);
+      const bloqueados = await http().get('/v1/me/blocks');
+      const silenciados = await http().get('/v1/me/mutes');
+      expect(bloqueados.status).toBe(200);
+      expect(bloqueados.body).toEqual([{ userId: 'b', nome: 'Bia', username: 'bia', avatarUrl: null }]);
+      expect(uc.listarBloqueados).toHaveBeenCalledWith(CONTA_DE_TESTE);
+      expect(silenciados.status).toBe(200);
+      expect(silenciados.body).toEqual([]);
     });
 
     it.each([

@@ -76,6 +76,24 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
     return Boolean(linhas[0]);
   }
 
+  async bloqueioEntre(espectadorId: string, perfilUserId: string): Promise<'nenhum' | 'bloqueei' | 'bloqueou'> {
+    const linhas = await this.dados.query<{ bloqueei: boolean; bloqueou: boolean }[]>(
+      `SELECT
+         EXISTS (
+           SELECT 1 FROM community.user_blocks
+           WHERE blocker_user_id = $1 AND blocked_user_id = $2
+         ) AS bloqueei,
+         EXISTS (
+           SELECT 1 FROM community.user_blocks
+           WHERE blocker_user_id = $2 AND blocked_user_id = $1
+         ) AS bloqueou`,
+      [espectadorId, perfilUserId],
+    );
+    if (linhas[0]?.bloqueou) return 'bloqueou';
+    if (linhas[0]?.bloqueei) return 'bloqueei';
+    return 'nenhum';
+  }
+
   async jornada(userId: string): Promise<JornadaDoPerfil> {
     const acesso = `(t.owner_user_id = $1 OR EXISTS (
       SELECT 1 FROM travel.trip_participants p
