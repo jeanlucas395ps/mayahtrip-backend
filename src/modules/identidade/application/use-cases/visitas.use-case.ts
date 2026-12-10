@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { CidadePlanejada } from '../../domain/paises-planejados';
 import { dataDeVisita, percentualDoMundo } from '../../domain/visita';
 import { VISITA_REPOSITORIO, VisitaRepositorio } from '../../domain/ports/visita-repositorio.port';
 import { OrigemVisita } from '../../domain/visita';
@@ -36,11 +37,12 @@ export interface MapaVisivel {
     viagemId: string | null;
     quando: string | null;
   }[];
-  /** Países de viagens futuras/atuais ainda não visitados (KAN-205). */
+  /** Países de viagens futuras/atuais ainda não visitados (KAN-205, KAN-327). */
   paisesProximos: {
     paisId: string;
     nome: string;
     iso2: string | null;
+    cidades: CidadePlanejada[];
   }[];
   paisesVisitados: number;
   paisesPlanejados: number;

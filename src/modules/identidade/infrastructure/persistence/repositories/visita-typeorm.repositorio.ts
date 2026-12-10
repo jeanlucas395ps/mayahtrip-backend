@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
+import { LinhaPaisPlanejado, PaisPlanejado, agruparPaisesPlanejados } from '../../../domain/paises-planejados';
 import { OrigemVisita, VisitaAtual, decidirMarcacao, podeRemover } from '../../../domain/visita';
 import {
   Marcacao,
@@ -113,24 +114,27 @@ export class VisitaTypeOrmRepositorio implements VisitaRepositorio {
     return Number(linhas[0]?.total ?? 0);
   }
 
-  async listarPlanejados(
-    userId: string,
-    locale: string,
-  ): Promise<{ paisId: string; nome: string; iso2: string | null }[]> {
-    const linhas = await this.dados.query<{ pais_id: string; nome: string; iso2: string | null }[]>(
-      `SELECT q.pais_id, COALESCE(tr.translated_name, c.name) AS nome, c.iso2
-       FROM (${sqlPaisesPlanejados()}) q
-       JOIN geography.countries c ON c.id = q.pais_id
+  async listarPlanejados(userId: string, locale: string): Promise<PaisPlanejado[]> {
+    const linhas = await this.dados.query<LinhaPaisPlanejado[]>(
+      `SELECT c.id AS pais_id,
+              COALESCE(tr.translated_name, c.name) AS nome,
+              c.iso2,
+              COALESCE(tc.translated_name, ci.name) AS cidade,
+              d.arrival_date::text AS chegada,
+              d.departure_date::text AS saida
+       FROM travel.trips t
+       JOIN travel.trip_destinations d ON d.trip_id = t.id
+       JOIN geography.cities ci ON ci.id = d.city_id
+       JOIN geography.countries c ON c.id = ci.country_id
        LEFT JOIN geography.geographic_translations tr
          ON tr.entity_type = 'country' AND tr.entity_id = c.id AND tr.locale = $2
-       ORDER BY nome`,
+       LEFT JOIN geography.geographic_translations tc
+         ON tc.entity_type = 'city' AND tc.entity_id = ci.id AND tc.locale = $2
+       WHERE ${sqlFiltroPlanejado()}
+       ORDER BY nome, d.arrival_date NULLS LAST, cidade`,
       [userId, locale],
     );
-    return linhas.map((linha) => ({
-      paisId: linha.pais_id,
-      nome: linha.nome,
-      iso2: linha.iso2?.trim() || null,
-    }));
+    return agruparPaisesPlanejados(linhas);
   }
 
   async viagensEncerradasDoUsuario(userId: string): Promise<string[]> {
@@ -288,13 +292,8 @@ function chaveUnica(erro: unknown): boolean {
 }
 
 /** $1 = userId. Países de viagens com fim ≥ hoje (próximas ou em curso), ainda não visitados. */
-function sqlPaisesPlanejados(): string {
-  return `SELECT DISTINCT c.id AS pais_id
-       FROM travel.trips t
-       JOIN travel.trip_destinations d ON d.trip_id = t.id
-       JOIN geography.cities ci ON ci.id = d.city_id
-       JOIN geography.countries c ON c.id = ci.country_id
-       WHERE t.deleted_at IS NULL
+function sqlFiltroPlanejado(): string {
+  return `t.deleted_at IS NULL
          AND t.end_date IS NOT NULL
          AND t.end_date >= CURRENT_DATE
          AND (
@@ -311,4 +310,13 @@ function sqlPaisesPlanejados(): string {
            SELECT 1 FROM identity.user_visited_countries v
            WHERE v.user_id = $1 AND v.country_id = c.id
          )`;
+}
+
+function sqlPaisesPlanejados(): string {
+  return `SELECT DISTINCT c.id AS pais_id
+       FROM travel.trips t
+       JOIN travel.trip_destinations d ON d.trip_id = t.id
+       JOIN geography.cities ci ON ci.id = d.city_id
+       JOIN geography.countries c ON c.id = ci.country_id
+       WHERE ${sqlFiltroPlanejado()}`;
 }
