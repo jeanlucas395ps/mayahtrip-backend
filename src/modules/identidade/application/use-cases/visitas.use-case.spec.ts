@@ -30,6 +30,7 @@ class RepositorioEmMemoria {
       paisId: `planejado-${i}`,
       nome: `P${i}`,
       iso2: null as string | null,
+      cidades: [] as { nome: string; chegada: string | null; saida: string | null }[],
     }));
   viagensEncerradasDoUsuario = async () => this.encerradas;
   marcarPais = async (id: string, m: { origem: 'manual' | 'trip'; viagemId: string | null; quando: string | null }) => this.gravar(this.paises, id, m);
