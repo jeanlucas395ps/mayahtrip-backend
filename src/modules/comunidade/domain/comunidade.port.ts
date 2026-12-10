@@ -87,6 +87,13 @@ export interface PublicacaoNova {
   mentionIds: string[];
 }
 
+/** KAN-324: o autor altera legenda, nota e a ordem das mídias. */
+export interface EdicaoPublicacao {
+  content?: string | null;
+  rating?: number | null;
+  mediaOrder?: string[];
+}
+
 export interface MidiaNova {
   storageKey: string;
   mime: string;
@@ -131,10 +138,15 @@ export type FalhaComunidade =
   | 'pedido'
   | 'categoria'
   | 'alvo'
-  | 'conteudo';
+  | 'conteudo'
+  | 'autor';
 
 export interface ComunidadeRepositorio {
   feed(userId: string | null, aba: AbaDoFeed, paginacao?: FeedPaginacao): Promise<FeedResposta>;
+  meusPosts(userId: string, paginacao?: FeedPaginacao): Promise<PublicacaoLida[]>;
+  mencoes(userId: string, paginacao?: FeedPaginacao): Promise<PublicacaoLida[]>;
+  editar(userId: string, postId: string, entrada: EdicaoPublicacao): Promise<PublicacaoLida | FalhaComunidade>;
+  apagar(userId: string, postId: string): Promise<'ok' | FalhaComunidade>;
   criar(userId: string, entrada: PublicacaoNova): Promise<PublicacaoLida | FalhaComunidade>;
   anexar(userId: string, postId: string, midia: MidiaNova): Promise<PublicacaoLida | FalhaComunidade>;
   salvar(userId: string, postId: string, salvo: boolean): Promise<PublicacaoLida | FalhaComunidade>;

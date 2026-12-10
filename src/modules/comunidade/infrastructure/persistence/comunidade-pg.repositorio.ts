@@ -10,6 +10,7 @@ import {
   ComentarioLido,
   ComunidadeRepositorio,
   DenunciaNova,
+  EdicaoPublicacao,
   FalhaComunidade,
   FeedEmAltaResposta,
   FeedPaginacao,
@@ -118,6 +119,99 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
           ? `AND EXISTS (SELECT 1 FROM community.saved_posts salvo WHERE salvo.user_id = $1 AND salvo.post_id = p.id)`
           : '';
     return this.listar(`WHERE ${VISIVEL} ${extra} ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`, [userId, pageSize, offset]);
+  }
+
+  /** KAN-324: posts publicados do próprio autor, do mais novo ao mais antigo. */
+  async meusPosts(userId: string, paginacao: FeedPaginacao = { page: 1, pageSize: 30 }): Promise<PublicacaoLida[]> {
+    const { page, pageSize } = paginacao;
+    const offset = (page - 1) * pageSize;
+    return this.listar(
+      `WHERE p.user_id = $1 AND ${VISIVEL} ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`,
+      [userId, pageSize, offset],
+    );
+  }
+
+  /** Posts em que o leitor foi marcado, respeitando bloqueio e perfil privado. */
+  async mencoes(userId: string, paginacao: FeedPaginacao = { page: 1, pageSize: 30 }): Promise<PublicacaoLida[]> {
+    const { page, pageSize } = paginacao;
+    const offset = (page - 1) * pageSize;
+    return this.listar(
+      `WHERE ${VISIVEL}
+         AND EXISTS (
+           SELECT 1 FROM community.post_mentions mencao
+           WHERE mencao.post_id = p.id AND mencao.mentioned_user_id = $1
+         )
+       ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`,
+      [userId, pageSize, offset],
+    );
+  }
+
+  async editar(userId: string, postId: string, entrada: EdicaoPublicacao): Promise<PublicacaoLida | FalhaComunidade> {
+    const dono = await this.donoDoPost(userId, postId);
+    if (dono !== 'ok') return dono;
+    if (entrada.content !== undefined) {
+      await this.dados.query(
+        `UPDATE community.posts SET content = $3, updated_at = clock_timestamp() WHERE id = $2 AND user_id = $1`,
+        [userId, postId, entrada.content],
+      );
+      await this.dados.query(
+        `UPDATE community.place_reviews
+         SET review_text = $3, updated_at = clock_timestamp()
+         WHERE post_id = $2 AND user_id = $1 AND status = 'published'`,
+        [userId, postId, entrada.content],
+      );
+    }
+    if (entrada.rating != null) {
+      await this.dados.query(
+        `UPDATE community.place_reviews
+         SET rating = $3, updated_at = clock_timestamp()
+         WHERE post_id = $2 AND user_id = $1 AND status = 'published'`,
+        [userId, postId, entrada.rating],
+      );
+    }
+    const ordem = entrada.mediaOrder ?? [];
+    for (let i = 0; i < ordem.length; i++) {
+      await this.dados.query(
+        `UPDATE community.post_media SET sort_order = $3, is_cover = $4 WHERE post_id = $1 AND id = $2`,
+        [postId, ordem[i], i, i === 0],
+      );
+    }
+    const lista = await this.listar(`WHERE p.id = $2 AND p.user_id = $1 AND ${VISIVEL}`, [userId, postId]);
+    return lista[0] ?? 'ausente';
+  }
+
+  async apagar(userId: string, postId: string): Promise<'ok' | FalhaComunidade> {
+    const dono = await this.donoDoPost(userId, postId);
+    if (dono !== 'ok') return dono;
+    await this.dados.transaction(async (tx) => {
+      await tx.query(
+        `UPDATE community.posts
+         SET status = 'hidden', deleted_at = clock_timestamp(), updated_at = clock_timestamp()
+         WHERE id = $1`,
+        [postId],
+      );
+      await tx.query(
+        `UPDATE community.place_reviews SET status = 'hidden', updated_at = clock_timestamp() WHERE post_id = $1`,
+        [postId],
+      );
+      await tx.query(
+        `UPDATE community.comments
+         SET deleted_at = clock_timestamp(), updated_at = clock_timestamp()
+         WHERE post_id = $1 AND deleted_at IS NULL`,
+        [postId],
+      );
+    });
+    return 'ok';
+  }
+
+  private async donoDoPost(userId: string, postId: string): Promise<'ok' | FalhaComunidade> {
+    const linhas = await this.dados.query<{ user_id: string }[]>(
+      `SELECT user_id FROM community.posts WHERE id = $1 AND deleted_at IS NULL`,
+      [postId],
+    );
+    if (linhas.length === 0) return 'ausente';
+    if (linhas[0].user_id !== userId) return 'autor';
+    return 'ok';
   }
 
   /**
