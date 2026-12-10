@@ -78,9 +78,8 @@ export class ContaTypeOrmRepositorio implements ContaRepositorio {
   async salvar(conta: Conta): Promise<Conta> {
     const codigo = conta.codigoVerificacao;
     const status = conta.estado === 'confirmada' ? 'active' : 'pending';
-    const username = conta.username ?? usernameDe(conta.email.valor, conta.id);
-
     await this.dados.transaction(async (tx) => {
+      const username = conta.username ?? (await usernameLivre(tx, conta.nome.trim() || conta.email.valor, conta.id));
       await tx.query(
         `INSERT INTO identity.users (id, email, password_hash, status, email_verified_at, created_at, updated_at)
          VALUES ($1, $2, $3, $4::identity.user_status, CASE WHEN $5 = 'active' THEN now() ELSE NULL END, $6, now())
@@ -199,10 +198,28 @@ function hashParaGravar(valor: string): string {
   return /^[0-9a-f]{64}$/.test(valor) ? valor : hashDeCodigo(valor);
 }
 
-function usernameDe(email: string, id: string): string {
-  const local = email.split('@')[0] ?? '';
-  const limpo = local.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 60);
-  const sufixo = id.replace(/-/g, '').slice(0, 8);
-  const base = limpo.length > 0 ? limpo : 'viajante';
-  return `${base}.${sufixo}`;
+/** KAN-326: @ a partir do nome, sem sufixo de UUID. */
+export function baseDeUsername(nomeOuEmail: string): string {
+  const fonte = nomeOuEmail.includes('@') ? (nomeOuEmail.split('@')[0] ?? '') : nomeOuEmail;
+  const semAcento = fonte.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const limpo = semAcento.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const base = limpo.slice(0, 24);
+  return base.length >= 3 ? base : 'viajante';
+}
+
+async function usernameLivre(
+  tx: { query: DataSource['query'] },
+  nomeOuEmail: string,
+  userId: string,
+): Promise<string> {
+  const raiz = baseDeUsername(nomeOuEmail);
+  for (let n = 0; n < 100; n++) {
+    const candidato = (n === 0 ? raiz : `${raiz}${n + 1}`).slice(0, 30);
+    const linhas = await tx.query<{ user_id: string }[]>(
+      `SELECT user_id FROM identity.user_profiles WHERE lower(username) = lower($1) LIMIT 1`,
+      [candidato],
+    );
+    if (linhas.length === 0 || linhas[0].user_id === userId) return candidato;
+  }
+  return `${raiz}2`.slice(0, 30);
 }
