@@ -10,7 +10,7 @@ import {
 } from '../../domain/capas-padrao';
 import { aplicarEdicao, EdicaoDePerfil, PerfilGravado, VisibilidadeDoPerfil } from '../../domain/perfil';
 import { ARMAZENAMENTO, ArmazenamentoDeArquivo, OpcoesDeArmazenamento } from '../../domain/ports/armazenamento.port';
-import { PERFIL_REPOSITORIO, PerfilRepositorio, UsernameEmUsoError } from '../../domain/ports/perfil-repositorio.port';
+import { JornadaDoPerfil, PERFIL_REPOSITORIO, PerfilRepositorio, UsernameEmUsoError } from '../../domain/ports/perfil-repositorio.port';
 import { PREPARADOR_DE_AVATAR, PreparadorDeAvatar } from '../../domain/ports/preparador-de-avatar.port';
 
 /** Mesmo teto já fechado para foto: 10 MB. A API reduz para 256 px. */
@@ -29,6 +29,8 @@ export interface PerfilVisivel {
   temCapa: boolean;
   capaPadraoId: string | null;
   conteudoVisivel: boolean;
+  /** KAN-325. Só no perfil da própria conta. */
+  jornada?: JornadaDoPerfil;
 }
 
 export interface CapaPadraoVisivel {
@@ -72,7 +74,8 @@ export class PerfilUseCase {
 
   async meu(userId: string): Promise<PerfilVisivel> {
     const perfil = await this.exigir(userId);
-    return visao(perfil, true);
+    const jornada = await this.perfis.jornada(userId);
+    return { ...visao(perfil, true), jornada };
   }
 
   async editar(userId: string, edicao: EdicaoDePerfil): Promise<PerfilVisivel> {

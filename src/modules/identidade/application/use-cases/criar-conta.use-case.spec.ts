@@ -40,6 +40,7 @@ function montarCasoDeUso(overrides?: {
     }),
     salvar: vi.fn(),
     segue: vi.fn(),
+    jornada: vi.fn(),
   };
   const hash: HashDeSenha = {
     gerar: vi.fn().mockResolvedValue('hash-argon2id-opaco'),
