@@ -7,16 +7,22 @@ export const MIMES_REVIEW = new Set([
   'image/jpg',
   'image/png',
   'image/webp',
+  'image/heic',
+  'image/heif',
+  'image/heic-sequence',
   'video/mp4',
   'video/quicktime',
   'video/webm',
   'video/mov',
 ]);
 
-const EXT_REVIEW = /\.(jpe?g|png|webp|mp4|mov|webm)$/i;
+const EXT_REVIEW = /\.(jpe?g|png|webp|heic|heif|mp4|mov|webm)$/i;
+
+/** Uma mídia por `POST /media`, abaixo do teto de 32 MB do Cloud Run. */
+export const LIMITE_MIDIA_AVULSA_BYTES = 15 * 1024 * 1024;
 
 export const MSG_MIDIA_REVIEW =
-  'Envie 1 a 10 fotos (JPG/PNG/WebP) ou vídeos (MP4/MOV/WebM), até 50 MB cada.';
+  'Envie 1 a 10 fotos (JPG/PNG/WebP/HEIC) ou vídeos (MP4/MOV/WebM), até 50 MB cada.';
 
 /**
  * KAN-185: rejeita MIME inválido com HttpException (400).

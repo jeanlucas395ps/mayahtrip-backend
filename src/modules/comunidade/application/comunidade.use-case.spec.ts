@@ -1,5 +1,5 @@
 import sharp from 'sharp';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CatalogoUseCase } from '../../catalogo/application/catalogo.use-case';
 import { ComunidadeUseCase } from './comunidade.use-case';
 
@@ -273,6 +273,71 @@ describe('ComunidadeUseCase', () => {
       repo.avaliar.mockResolvedValue({ id: 'p' });
       await uc.avaliar('u', 'l', 5, null, [foto({ width: 5000, height: 4000 })]);
       expect(repo.avaliar.mock.lastCall![2].midias[0]).toMatchObject({ width: 1920, height: 1920 });
+    });
+
+    it('KAN-320: foto larga real é gravada em JPEG ≤ 1920', async () => {
+      const larga = await sharp({ create: { width: 2500, height: 1000, channels: 3, background: '#48a' } }).jpeg().toBuffer();
+      repo.avaliar.mockResolvedValue({ id: 'p' });
+      await uc.avaliar('u', 'l', 5, null, [foto({ bytes: larga, mime: 'image/jpeg', width: 2500, height: 1000 })]);
+      const midia = repo.avaliar.mock.lastCall![2].midias[0];
+      expect(midia.width).toBeLessThanOrEqual(1920);
+      expect(midia.height).toBeLessThanOrEqual(1920);
+      expect(midia.mime).toBe('image/jpeg');
+      expect(midia.byteSize).toBeLessThanOrEqual(1024 * 1024);
+    });
+  });
+
+  describe('KAN-320 mídia avulsa + tokens', () => {
+    const segredo = process.env.JWT_ACCESS_SECRET;
+
+    beforeEach(() => {
+      process.env.JWT_ACCESS_SECRET = 'segredo-de-teste-kan-320';
+    });
+
+    afterEach(() => {
+      if (segredo === undefined) delete process.env.JWT_ACCESS_SECRET;
+      else process.env.JWT_ACCESS_SECRET = segredo;
+    });
+
+    it('guarda JPEG pequeno e a review só referencia o token', async () => {
+      const jpeg = await sharp({ create: { width: 20, height: 10, channels: 3, background: '#abc' } }).jpeg().toBuffer();
+      const guardada = await uc.guardarMidiaAvulsa('user-1', { bytes: jpeg, mime: 'image/jpeg', width: 20, height: 10 });
+      expect(guardada).toMatchObject({ mime: 'image/jpeg', mediaType: 'photo', width: 20, height: 10 });
+      if (typeof guardada === 'string') throw new Error(guardada);
+      expect(guardada.byteSize).toBeLessThanOrEqual(1024 * 1024);
+      expect(arquivos.guardar).toHaveBeenCalledOnce();
+      repo.avaliar.mockResolvedValue({ id: 'p' });
+      const r = await uc.avaliarPorTokens('user-1', 'lugar', 5, 'oi', [{ id: guardada.id, token: guardada.token }]);
+      expect(r).toEqual({ id: 'p' });
+      expect(arquivos.guardar).toHaveBeenCalledOnce();
+      expect(repo.avaliar.mock.lastCall![2].midias[0]).toMatchObject({
+        mediaType: 'photo',
+        mime: 'image/jpeg',
+        width: 20,
+        height: 10,
+        storageKey: expect.stringContaining(`comunidade/pendentes/user-1/${guardada.id}.`),
+      });
+    });
+
+    it('rejeita token inválido, de outro usuário e mídia que não é foto', async () => {
+      expect(await uc.avaliarPorTokens('user-1', 'lugar', 5, null, [{ id: 'x', token: 'nope' }])).toBe('midia');
+      expect(arquivos.guardar).not.toHaveBeenCalled();
+      const jpeg = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#fff' } }).jpeg().toBuffer();
+      const guardada = await uc.guardarMidiaAvulsa('user-1', { bytes: jpeg, mime: 'image/jpeg', width: 8, height: 8 });
+      if (typeof guardada === 'string') throw new Error(guardada);
+      expect(await uc.avaliarPorTokens('user-2', 'lugar', 5, null, [{ id: guardada.id, token: guardada.token }])).toBe('midia');
+      expect(await uc.guardarMidiaAvulsa('user-1', { bytes: Buffer.from('x'), mime: 'text/plain', width: 1, height: 1 })).toBe('midia');
+    });
+
+    it('foto 3000 px fica com lado ≤ 1920 e ≤ 1 MB', async () => {
+      const jpeg = await sharp({ create: { width: 3000, height: 1000, channels: 3, background: '#123456' } }).jpeg({ quality: 90 }).toBuffer();
+      const guardada = await uc.guardarMidiaAvulsa('u', { bytes: jpeg, mime: 'image/jpeg', width: 3000, height: 1000 });
+      expect(typeof guardada).not.toBe('string');
+      if (typeof guardada === 'string') return;
+      expect(guardada.width).toBeLessThanOrEqual(1920);
+      expect(guardada.height).toBeLessThanOrEqual(1920);
+      expect(guardada.byteSize).toBeLessThanOrEqual(1024 * 1024);
+      expect(guardada.mime).toBe('image/jpeg');
     });
   });
 });

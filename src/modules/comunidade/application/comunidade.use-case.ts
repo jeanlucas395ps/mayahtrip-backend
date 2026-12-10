@@ -5,6 +5,8 @@ import { CatalogoUseCase } from '../../catalogo/application/catalogo.use-case';
 import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
 import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
 import { chaveDoVisualizador } from '../domain/em-alta';
+import { encolherFotoSePrecisar, LIMITE_ENTRADA_FOTO, MAX_BYTES_FOTO_ENVIO } from './comprimir-foto-review';
+import { assinarMidiaPendente, lerMidiaPendente, segredoMidiaPendente } from './midia-pendente.token';
 import { ModeracaoTextoService } from './moderacao-texto.service';
 import {
   AbaDoFeed,
@@ -26,6 +28,7 @@ export const FEED_PAGE_SIZE = 30;
 export const FEED_PAGE_SIZE_MAX = 50;
 
 const FOTOS = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const HEIC = new Set(['image/heic', 'image/heif', 'image/heic-sequence']);
 const VIDEOS = new Set(['video/mp4', 'video/quicktime', 'video/webm']);
 const TETO = 10 * 1024 * 1024;
 const TETO_VIDEO = 50 * 1024 * 1024;
@@ -43,6 +46,21 @@ export interface FotoRecebida {
 
 export interface MidiaRecebida extends FotoRecebida {
   durationSeconds?: number | null;
+}
+
+export interface MidiaAvulsa {
+  id: string;
+  token: string;
+  mime: string;
+  width: number;
+  height: number;
+  byteSize: number;
+  mediaType: 'photo' | 'video';
+}
+
+export interface ReferenciaMidia {
+  id: string;
+  token: string;
 }
 
 const LEGENDA_MAX = 500;
@@ -182,12 +200,19 @@ export class ComunidadeUseCase {
       return 'conteudo';
     }
     // MIME/tamanho antes de catálogo/storage (text/plain → 400, nunca 500 por I/O).
+    const preparados: MidiaRecebida[] = [];
     for (const bruto of arquivos) {
-      const mime = normalizarMime(bruto.mime);
-      if (!FOTOS.has(mime) && !VIDEOS.has(mime)) return 'midia';
       if (bruto.bytes.length === 0) return 'midia';
-      if (FOTOS.has(mime) && bruto.bytes.length > TETO) return 'midia';
+      const mime = normalizarMime(bruto.mime);
+      const foto = FOTOS.has(mime) || HEIC.has(mime);
+      if (!foto && !VIDEOS.has(mime)) return 'midia';
+      if (foto && bruto.bytes.length > LIMITE_ENTRADA_FOTO) return 'midia';
       if (VIDEOS.has(mime) && bruto.bytes.length > TETO_VIDEO) return 'midia';
+      const encolhida = foto ? await encolherFotoSePrecisar(bruto) : bruto;
+      const mimeFinal = normalizarMime(encolhida.mime);
+      if (FOTOS.has(mimeFinal) && encolhida.bytes.length > TETO) return 'midia';
+      if (HEIC.has(mimeFinal)) return 'midia';
+      preparados.push(encolhida);
     }
     // Hits Google da busca podem ainda não ter sido persistidos (só Redis/Kafka).
     const noBanco = await this.catalogo.garantirNoBanco(placeId);
@@ -195,7 +220,7 @@ export class ComunidadeUseCase {
     const midias: AvaliacaoNova['midias'] = [];
     const chaves: string[] = [];
     try {
-      for (const bruto of arquivos) {
+      for (const bruto of preparados) {
         const arquivo = await normalizarMidia(bruto);
         const ok = midiaValida(arquivo);
         if (ok !== 'ok') {
@@ -247,6 +272,128 @@ export class ComunidadeUseCase {
       this.log.error(`review upload failed placeId=${placeId}: ${causa}`);
       throw erro;
     }
+  }
+
+  /**
+   * KAN-320: uma mídia por request. A review depois só manda o token.
+   * Foto sai em JPEG ≤ 1 MB e ≤ 1920 px; vídeo segue o teto de 15 MB.
+   */
+  async guardarMidiaAvulsa(userId: string, arquivo: MidiaRecebida): Promise<MidiaAvulsa | FalhaComunidade> {
+    if (arquivo.bytes.length === 0) return 'midia';
+    const mime = normalizarMime(arquivo.mime);
+    const foto = FOTOS.has(mime) || HEIC.has(mime);
+    const video = VIDEOS.has(mime);
+    if (!foto && !video) return 'midia';
+    if (arquivo.bytes.length > (foto ? LIMITE_ENTRADA_FOTO : TETO_VIDEO)) return 'midia';
+
+    let bytes = arquivo.bytes;
+    let mimeFinal = mime;
+    let width = arquivo.width;
+    let height = arquivo.height;
+    let duration = arquivo.durationSeconds ?? null;
+    let kind: 'photo' | 'video' = 'photo';
+
+    if (foto) {
+      const encolhida = await encolherFotoSePrecisar(arquivo);
+      mimeFinal = normalizarMime(encolhida.mime);
+      if (!FOTOS.has(mimeFinal) || encolhida.bytes.length === 0 || encolhida.bytes.length > MAX_BYTES_FOTO_ENVIO) return 'midia';
+      bytes = encolhida.bytes;
+      width = encolhida.width;
+      height = encolhida.height;
+      duration = null;
+    } else {
+      kind = 'video';
+      if (!Number.isInteger(duration) || (duration as number) < 1 || (duration as number) > 60) return 'midia';
+      width = Math.min(MAX_LADO_FOTO, Math.max(1, Math.round(Number(width)) || 1280));
+      height = Math.min(MAX_LADO_FOTO, Math.max(1, Math.round(Number(height)) || 720));
+    }
+
+    const id = randomUUID();
+    const ext = kind === 'photo' ? 'jpg' : mimeFinal === 'video/webm' ? 'webm' : mimeFinal === 'video/quicktime' ? 'mov' : 'mp4';
+    const key = `comunidade/pendentes/${userId}/${id}.${ext}`;
+    try {
+      await this.arquivos.guardar(key, bytes, mimeFinal === 'image/jpg' ? 'image/jpeg' : mimeFinal);
+    } catch (erroStorage) {
+      const causa = erroStorage instanceof Error ? erroStorage.message : String(erroStorage);
+      this.log.error(`media upload storage failed userId=${userId}: ${causa}`);
+      throw new ServiceUnavailableException({
+        message: 'Não foi possível enviar a mídia. Tente de novo em instantes.',
+      });
+    }
+
+    const token = assinarMidiaPendente(
+      {
+        sub: userId,
+        key,
+        mime: mimeFinal === 'image/jpg' ? 'image/jpeg' : mimeFinal,
+        w: width,
+        h: height,
+        n: bytes.length,
+        kind,
+        dur: duration,
+        exp: Date.now() + 2 * 60 * 60 * 1000,
+      },
+      segredoMidiaPendente(),
+    );
+    return {
+      id,
+      token,
+      mime: mimeFinal === 'image/jpg' ? 'image/jpeg' : mimeFinal,
+      width,
+      height,
+      byteSize: bytes.length,
+      mediaType: kind,
+    };
+  }
+
+  /** Publica a review com mídias já gravadas (tokens de `POST /media`). */
+  async avaliarPorTokens(
+    userId: string,
+    placeId: string,
+    rating: number,
+    reviewText: string | null,
+    refs: ReferenciaMidia[],
+    opcoes?: { stopId?: string | null; markStopDone?: boolean },
+  ): Promise<PublicacaoLida | FalhaComunidade> {
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) return 'nota';
+    if (!refs.length || refs.length > MAX_MIDIAS_REVIEW) return 'midia';
+    if (reviewText && reviewText.length > LEGENDA_MAX) return 'legenda';
+    if (reviewText && this.moderacao.recusado(reviewText)) {
+      this.log.warn('conteudo recusado categoria=avaliacao');
+      return 'conteudo';
+    }
+    const midias: AvaliacaoNova['midias'] = [];
+    for (const ref of refs) {
+      const claims = lerMidiaPendente(ref.token, segredoMidiaPendente());
+      if (!claims || claims.sub !== userId) return 'midia';
+      if (!claims.key.startsWith(`comunidade/pendentes/${userId}/${ref.id}.`)) return 'midia';
+      const mime = normalizarMime(claims.mime);
+      if (claims.kind === 'photo' && (!FOTOS.has(mime) || claims.n > MAX_BYTES_FOTO_ENVIO)) return 'midia';
+      if (claims.kind === 'video' && !VIDEOS.has(mime)) return 'midia';
+      if (claims.w < 1 || claims.h < 1 || claims.w > MAX_LADO_FOTO || claims.h > MAX_LADO_FOTO) return 'midia';
+      midias.push({
+        storageKey: claims.key,
+        mime,
+        width: claims.w,
+        height: claims.h,
+        byteSize: claims.n,
+        mediaType: claims.kind,
+        durationSeconds: claims.kind === 'video' ? claims.dur : null,
+      });
+    }
+    const noBanco = await this.catalogo.garantirNoBanco(placeId);
+    if (!noBanco) return 'lugar';
+    const resultado = await this.comunidade.avaliar(userId, placeId, {
+      rating,
+      reviewText,
+      midias,
+      stopId: opcoes?.stopId ?? null,
+      markStopDone: opcoes?.markStopDone === true,
+    });
+    if (typeof resultado === 'string') {
+      for (const midia of midias) await this.arquivos.apagar(midia.storageKey);
+    }
+    return resultado;
   }
 
   categorias(): Promise<{ id: string; name: string }[]> {
