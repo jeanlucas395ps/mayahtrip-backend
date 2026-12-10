@@ -16,6 +16,7 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { normalizarDocumento } from '../../../../../common/http/mime-de-conteudo';
 import { DocumentoAusenteError, DocumentoUseCase, DocumentoVisivel } from '../../../application/use-cases/documento.use-case';
 import { DocumentoInvalidoError, LIMITE_DOCUMENTO_BYTES } from '../../../domain/documento';
 import { LocaleOficial } from '../../../domain/value-objects/idioma.vo';
@@ -41,7 +42,11 @@ export class DocumentoController {
   ): Promise<DocumentoVisivel> {
     const locale = localeDe(idioma);
     const campos = (request.body ?? {}) as { tipo?: string; codigo?: string; carteira?: string };
-    if (!arquivo?.buffer || !arquivo.mimetype) {
+    if (!arquivo?.buffer) {
+      throw new HttpException({ message: mensagemDocumento('arquivo', locale) }, HttpStatus.BAD_REQUEST);
+    }
+    const normal = await normalizarDocumento(arquivo.buffer, arquivo.mimetype, arquivo.originalname);
+    if (!normal) {
       throw new HttpException({ message: mensagemDocumento('arquivo', locale) }, HttpStatus.BAD_REQUEST);
     }
     return executar(
@@ -51,8 +56,8 @@ export class DocumentoController {
           codigo: campos.codigo,
           carteira: campos.carteira,
           nomeArquivo: arquivo.originalname,
-          mime: arquivo.mimetype,
-          bytes: arquivo.buffer as Buffer,
+          mime: normal.mime,
+          bytes: normal.bytes,
         }),
       locale,
     );

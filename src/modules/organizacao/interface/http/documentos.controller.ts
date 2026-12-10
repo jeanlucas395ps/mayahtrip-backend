@@ -19,6 +19,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags } from '@nestjs/swagger';
+import { normalizarDocumento } from '../../../../common/http/mime-de-conteudo';
 import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface/http/guards/access-token.guard';
 import { DocumentosUseCase } from '../../application/documentos.use-case';
 import { DocumentosLidos, FalhaDocumento, LinkNovo } from '../../domain/documentos.port';
@@ -40,18 +41,22 @@ export class DocumentosController {
   @Post('documents')
   @HttpCode(HttpStatus.CREATED)
   @UseInterceptors(FileInterceptor('arquivo', { limits: { fileSize: LIMITE_MULTER } }))
-  guardar(
+  async guardar(
     @Req() request: RequestComConta,
     @Param('id') id: string,
-    @UploadedFile() arquivo: { buffer?: Buffer; mimetype?: string } | undefined,
+    @UploadedFile() arquivo: { buffer?: Buffer; mimetype?: string; originalname?: string } | undefined,
     @Body() corpoBruto: { name?: string; documentType?: string; isShared?: string },
   ): Promise<DocumentosLidos> {
-    if (!arquivo?.buffer || !arquivo.mimetype || typeof corpoBruto.name !== 'string') {
+    if (!arquivo?.buffer || typeof corpoBruto.name !== 'string') {
+      throw new HttpException({ message: 'Envie uma foto JPG, PNG, WebP ou um PDF.' }, HttpStatus.BAD_REQUEST);
+    }
+    const normal = await normalizarDocumento(arquivo.buffer, arquivo.mimetype, arquivo.originalname);
+    if (!normal) {
       throw new HttpException({ message: 'Envie uma foto JPG, PNG, WebP ou um PDF.' }, HttpStatus.BAD_REQUEST);
     }
     const isShared = corpoBruto.isShared === 'true' || corpoBruto.isShared === '1';
     return responder(
-      this.documentos.guardar(request.contaId, id, corpoBruto.name, corpoBruto.documentType, arquivo.buffer, arquivo.mimetype, isShared),
+      this.documentos.guardar(request.contaId, id, corpoBruto.name, corpoBruto.documentType, normal.bytes, normal.mime, isShared),
     );
   }
 
