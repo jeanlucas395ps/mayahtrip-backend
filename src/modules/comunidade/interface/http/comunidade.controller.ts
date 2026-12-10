@@ -266,6 +266,7 @@ export class ComunidadeController {
   avaliar(
     @Req() request: RequestComConta,
     @Param('id') id: string,
+    @Headers('idempotency-key') idempotencyKey: string | string[] | undefined,
     @UploadedFiles() arquivos: { buffer?: Buffer; mimetype?: string; originalname?: string }[] | undefined,
     @Body()
     corpoBruto: {
@@ -285,13 +286,16 @@ export class ComunidadeController {
   ): Promise<PublicacaoLida> {
     const nota = Number(corpoBruto.rating);
     const markStopDone = corpoBruto.markStopDone === true || corpoBruto.markStopDone === 'true' || corpoBruto.markStopDone === '1';
+    const chave = chaveIdempotenciaDe(idempotencyKey);
+    const opcoes = {
+      stopId: corpoBruto.stopId?.trim() || null,
+      markStopDone,
+      ...(chave ? { idempotencyKey: chave } : {}),
+    };
     const refs = referenciasDeMidia(corpoBruto.medias);
     if ((arquivos ?? []).length === 0 && refs) {
       return responder(
-        this.comunidade.avaliarPorTokens(request.contaId, id, nota, corpoBruto.reviewText?.trim() || null, refs, {
-          stopId: corpoBruto.stopId?.trim() || null,
-          markStopDone,
-        }),
+        this.comunidade.avaliarPorTokens(request.contaId, id, nota, corpoBruto.reviewText?.trim() || null, refs, opcoes),
       );
     }
     const widths = (corpoBruto.widths ?? corpoBruto.width ?? '')
@@ -314,10 +318,7 @@ export class ComunidadeController {
       fotoDe(arquivo, widths[i] ?? widths[0], heights[i] ?? heights[0], mimes[i], durations[i] ?? durations[0]),
     );
     return responder(
-      this.comunidade.avaliar(request.contaId, id, nota, corpoBruto.reviewText?.trim() || null, midias, {
-        stopId: corpoBruto.stopId?.trim() || null,
-        markStopDone,
-      }),
+      this.comunidade.avaliar(request.contaId, id, nota, corpoBruto.reviewText?.trim() || null, midias, opcoes),
     );
   }
 
@@ -342,6 +343,11 @@ export class ComunidadeController {
       }),
     );
   }
+}
+
+function chaveIdempotenciaDe(bruto: string | string[] | undefined): string | null {
+  const valor = (Array.isArray(bruto) ? bruto[0] : bruto)?.trim() ?? '';
+  return valor || null;
 }
 
 function referenciasDeMidia(bruto: unknown): ReferenciaMidia[] | null {
