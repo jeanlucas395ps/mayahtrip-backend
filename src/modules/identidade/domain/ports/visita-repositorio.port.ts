@@ -1,3 +1,4 @@
+import { PaisPlanejado } from '../paises-planejados';
 import { OrigemVisita } from '../visita';
 
 export const VISITA_REPOSITORIO = Symbol('VISITA_REPOSITORIO');
@@ -47,8 +48,8 @@ export interface VisitaRepositorio {
   listarPaises(userId: string, locale: string): Promise<VisitaPais[]>;
   listarCidades(userId: string, locale: string): Promise<VisitaCidade[]>;
   contarPlanejados(userId: string): Promise<number>;
-  /** Países de viagens futuras/atuais ainda não visitados (KAN-205). */
-  listarPlanejados(userId: string, locale: string): Promise<{ paisId: string; nome: string; iso2: string | null }[]>;
+  /** Países de viagens futuras/atuais ainda não visitados, com cidades e datas (KAN-205, KAN-327). */
+  listarPlanejados(userId: string, locale: string): Promise<PaisPlanejado[]>;
   /** Viagens encerradas do usuário (para backfill do mapa). */
   viagensEncerradasDoUsuario(userId: string): Promise<string[]>;
   marcarPais(paisId: string, marcacao: Marcacao): Promise<void>;
