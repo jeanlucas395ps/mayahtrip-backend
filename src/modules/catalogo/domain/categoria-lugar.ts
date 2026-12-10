@@ -139,15 +139,20 @@ export function slugDeTypesGoogle(
   const t = new Set((types ?? []).map((x) => x.toLowerCase()));
   const primario = (primaryType ?? '').trim().toLowerCase();
   if (primario && !TIPOS_GENERICOS.has(primario)) t.add(primario);
-  if (temTipo(t, ['market', 'shopping_mall', 'department_store', 'store'])) return 'compras-e-mercado';
+  if (temTipo(t, ['market', 'shopping_mall', 'department_store', 'store', 'supermarket', 'grocery_store', 'farmers_market', 'flea_market', 'book_store'])) {
+    return 'compras-e-mercado';
+  }
+  if (t.has('observation_deck')) return 'mirante';
   if (temTipo(t, ['tourist_attraction', 'historical_landmark', 'landmark', 'city_hall'])) {
     return 'monumento-e-historia';
   }
-  if (temTipo(t, ['museum', 'art_gallery'])) return 'museu-e-arte';
+  if (temTipo(t, ['museum', 'art_gallery', 'performing_arts_theater'])) return 'museu-e-arte';
   if (temTipo(t, ['church', 'place_of_worship', 'hindu_temple', 'mosque', 'synagogue'])) {
     return 'igreja-e-religioso';
   }
-  if (temTipo(t, ['park', 'campground', 'zoo', 'aquarium'])) return 'parque-e-natureza';
+  if (temTipo(t, ['park', 'campground', 'zoo', 'aquarium', 'hiking_area', 'national_park', 'botanical_garden', 'amusement_park'])) {
+    return 'parque-e-natureza';
+  }
   if (t.has('beach')) return 'praia-e-mar';
   if (temTipo(t, ['bar', 'night_club', 'liquor_store'])) return 'bar-e-vida-noturna';
   if (temTipo(t, ['cafe', 'bakery', 'dessert_shop'])) return 'cafe-e-doces';
