@@ -10,10 +10,10 @@ describe('ComunidadeUseCase', () => {
   const repo = {
     feed: vi.fn(), criar: vi.fn(), anexar: vi.fn(), salvar: vi.fn(), curtir: vi.fn(), registrarView: vi.fn(), nomeDe: vi.fn(), comentarios: vi.fn(),
     comentar: vi.fn(), autorDoComentario: vi.fn(), autorDaPublicacao: vi.fn(), apagarComentario: vi.fn(), curtirComentario: vi.fn(),
-    seguir: vi.fn(), deixarDeSeguir: vi.fn(), responderPedido: vi.fn(), bloquear: vi.fn(), silenciar: vi.fn(), avaliar: vi.fn(),
+    seguir: vi.fn(), deixarDeSeguir: vi.fn(), responderPedido: vi.fn(), bloquear: vi.fn(), silenciar: vi.fn(), avaliar: vi.fn(), lerMidia: vi.fn(),
     categorias: vi.fn(), denunciar: vi.fn(),
   };
-  const arquivos = { guardar: vi.fn(), apagar: vi.fn() };
+  const arquivos = { guardar: vi.fn(), apagar: vi.fn(), ler: vi.fn() };
   const avisos = { publicar: vi.fn() };
   const catalogo = { garantirNoBanco: vi.fn() };
   let uc: ComunidadeUseCase;
@@ -31,6 +31,20 @@ describe('ComunidadeUseCase', () => {
     const explicitos = (Reflect.getMetadata('self:paramtypes', ComunidadeUseCase) ?? []) as { index: number; param: unknown }[];
     expect(explicitos.map((p) => p.index).sort()).toEqual([0, 1, 2, 3]);
     expect(explicitos.find((p) => p.index === 3)?.param).toBe(CatalogoUseCase);
+  });
+
+  it('KAN-322: a foto do post volta no tamanho pedido', async () => {
+    const jpeg = await sharp({ create: { width: 800, height: 400, channels: 3, background: '#abc' } }).jpeg().toBuffer();
+    repo.lerMidia.mockResolvedValue({ storageKey: 'k', mediaType: 'photo' });
+    arquivos.ler.mockResolvedValue({ bytes: jpeg, mime: 'image/jpeg' });
+    const thumb = await uc.lerMidiaPublicacao('u', 'p', 'm', 'thumb');
+    expect(thumb).not.toBe('ausente');
+    if (thumb === 'ausente') return;
+    const meta = await sharp(thumb.bytes).metadata();
+    expect(thumb.mime).toBe('image/jpeg');
+    expect(Math.max(meta.width ?? 0, meta.height ?? 0)).toBeLessThanOrEqual(400);
+    repo.lerMidia.mockResolvedValue('ausente');
+    expect(await uc.lerMidiaPublicacao(null, 'p', 'm', 'full')).toBe('ausente');
   });
 
   it('grava o comentário limpo', async () => {

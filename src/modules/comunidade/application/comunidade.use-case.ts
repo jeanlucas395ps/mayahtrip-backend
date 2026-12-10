@@ -6,6 +6,7 @@ import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/p
 import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
 import { chaveDoVisualizador } from '../domain/em-alta';
 import { encolherFotoSePrecisar, LIMITE_ENTRADA_FOTO, MAX_BYTES_FOTO_ENVIO } from './comprimir-foto-review';
+import { varianteDeFoto } from './variante-midia';
 import { chaveIdempotenciaValida, executarIdempotente, lojaIdempotencia } from './idempotencia-review';
 import { assinarMidiaPendente, lerMidiaPendente, segredoMidiaPendente } from './midia-pendente.token';
 import { ModeracaoTextoService } from './moderacao-texto.service';
@@ -413,6 +414,21 @@ export class ComunidadeUseCase {
 
   denunciar(userId: string, entrada: DenunciaNova): Promise<{ id: string } | FalhaComunidade> {
     return this.comunidade.denunciar(userId, entrada);
+  }
+
+  /** KAN-322: bytes da mídia do post (thumb 400 / full 1080 para foto). */
+  async lerMidiaPublicacao(
+    userId: string | null,
+    postId: string,
+    mediaId: string,
+    variante: 'thumb' | 'full',
+  ): Promise<{ bytes: Buffer; mime: string } | 'ausente'> {
+    const ref = await this.comunidade.lerMidia(postId, mediaId, userId);
+    if (ref === 'ausente') return 'ausente';
+    const arquivo = await this.arquivos.ler(ref.storageKey);
+    if (!arquivo) return 'ausente';
+    if (ref.mediaType === 'photo') return varianteDeFoto(arquivo.bytes, arquivo.mime, variante);
+    return { bytes: arquivo.bytes, mime: arquivo.mime || 'video/mp4' };
   }
 }
 

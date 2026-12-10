@@ -3,6 +3,7 @@ import { DataSource } from 'typeorm';
 import { currentLocale } from '../../../../common/i18n/locale-context';
 import { escolherJanelaEmAlta, viewDentroDe24h } from '../../domain/em-alta';
 import { resumoLugarNoFeed } from '../../domain/lugar-no-feed';
+import { urlDaMidiaDoPost } from '../../application/variante-midia';
 import {
   AbaDoFeed,
   AvaliacaoNova,
@@ -56,6 +57,12 @@ const VISIVEL_PUBLICO = `
  * Score «Em alta» (KAN-147 / D-2): likes_7d + comments_7d + views_7d (soma simples).
  * `inicio`/`fim` em timestamptz; fim exclusivo na janela anterior.
  */
+function notaDaReview(bruto: number | string | null | undefined): number | null {
+  if (bruto == null) return null;
+  const n = Number(bruto);
+  return Number.isInteger(n) && n >= 1 && n <= 5 ? n : null;
+}
+
 function scoreEmAltaSql(inicio: string, fim?: string): string {
   const ate = fim ? `AND c.created_at < ${fim}` : '';
   const ateV = fim ? `AND v.created_at < ${fim}` : '';
@@ -555,9 +562,9 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
           const midia = entrada.midias[i];
           const duracao = midia.mediaType === 'video' ? midia.durationSeconds ?? null : null;
           await tx.query(
-            `INSERT INTO community.post_media (post_id, media_type, storage_key, width, height, byte_size, duration_seconds, is_cover)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-            [id, midia.mediaType, midia.storageKey, midia.width, midia.height, midia.byteSize, duracao, i === 0],
+            `INSERT INTO community.post_media (post_id, media_type, storage_key, width, height, byte_size, duration_seconds, is_cover, sort_order)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+            [id, midia.mediaType, midia.storageKey, midia.width, midia.height, midia.byteSize, duracao, i === 0, i],
           );
           await tx.query(
             `INSERT INTO community.place_review_media (review_id, media_type, storage_key, width, height, byte_size, duration_seconds, is_cover)
@@ -595,6 +602,9 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
         places: [],
         mentions: [],
         cover: null,
+        media: [],
+        rating: entrada.rating,
+        tags: [],
       };
     } catch (erro) {
       const codigo = codigoDe(erro);
@@ -769,6 +779,19 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
       `SELECT id, post_id, width, height FROM community.post_media WHERE post_id = ANY($1::uuid[]) AND is_cover`,
       [ids],
     );
+    const midias = await this.dados.query<
+      { id: string; post_id: string; media_type: 'photo' | 'video'; width: number; height: number }[]
+    >(
+      `SELECT id, post_id, media_type, width, height
+       FROM community.post_media
+       WHERE post_id = ANY($1::uuid[])
+       ORDER BY sort_order ASC NULLS LAST, created_at ASC, id ASC`,
+      [ids],
+    );
+    const notas = await this.dados.query<{ post_id: string; rating: number }[]>(
+      `SELECT post_id, rating FROM community.place_reviews WHERE post_id = ANY($1::uuid[]) AND status = 'published'`,
+      [ids],
+    );
     return linhas.map((linha) => ({
       id: linha.id,
       authorId: linha.user_id,
@@ -793,7 +816,36 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
         })),
       mentions: mencoes.filter((mencao) => mencao.post_id === linha.id).map((mencao) => ({ userId: mencao.user_id, username: mencao.username })),
       cover: capas.filter((capa) => capa.post_id === linha.id).map((capa) => ({ id: capa.id, width: capa.width, height: capa.height }))[0] ?? null,
+      media: midias
+        .filter((midia) => midia.post_id === linha.id)
+        .map((midia, ordem) => ({
+          id: midia.id,
+          type: midia.media_type,
+          url: urlDaMidiaDoPost(linha.id, midia.id),
+          thumbnailUrl: urlDaMidiaDoPost(linha.id, midia.id, 'thumb'),
+          width: midia.width,
+          height: midia.height,
+          order: ordem,
+        })),
+      rating: notaDaReview(notas.find((nota) => nota.post_id === linha.id)?.rating),
+      tags: [],
     }));
+  }
+
+  async lerMidia(
+    postId: string,
+    mediaId: string,
+    userId: string | null,
+  ): Promise<{ storageKey: string; mediaType: 'photo' | 'video' } | 'ausente'> {
+    const visivel = userId ? await this.ve(userId, postId) : await this.vePublico(postId);
+    if (!visivel) return 'ausente';
+    const linhas = await this.dados.query<{ storage_key: string; media_type: 'photo' | 'video' }[]>(
+      `SELECT storage_key, media_type FROM community.post_media WHERE id = $1 AND post_id = $2`,
+      [mediaId, postId],
+    );
+    const linha = linhas[0];
+    if (!linha) return 'ausente';
+    return { storageKey: linha.storage_key, mediaType: linha.media_type };
   }
 
   private async lerComentarios(userId: string, postId: string): Promise<ComentarioLido[]> {

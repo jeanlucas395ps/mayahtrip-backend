@@ -17,6 +17,7 @@ describe('ComunidadeController (HTTP)', () => {
     comentarios: vi.fn(), comentar: vi.fn(),
     apagarComentario: vi.fn(), curtirComentario: vi.fn(), seguir: vi.fn(), deixarDeSeguir: vi.fn(), responderPedido: vi.fn(),
     bloquear: vi.fn(), silenciar: vi.fn(), avaliar: vi.fn(), guardarMidiaAvulsa: vi.fn(), avaliarPorTokens: vi.fn(), categorias: vi.fn(), denunciar: vi.fn(),
+    lerMidiaPublicacao: vi.fn(),
   };
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
@@ -426,6 +427,19 @@ describe('ComunidadeController (HTTP)', () => {
         markStopDone: true,
       });
       expect(uc.avaliar).not.toHaveBeenCalled();
+    });
+
+    it('KAN-322: entrega a mídia do post e 404 quando não existe', async () => {
+      uc.lerMidiaPublicacao.mockResolvedValue({ bytes: Buffer.from('jpeg'), mime: 'image/jpeg' });
+      const ok = await http().get('/v1/posts/p1/media/m1?v=thumb');
+      expect(ok.status).toBe(200);
+      expect(ok.headers['content-type']).toMatch(/image\/jpeg/);
+      expect(ok.headers['cache-control']).toContain('max-age=86400');
+      expect(uc.lerMidiaPublicacao).toHaveBeenCalledWith(CONTA_DE_TESTE, 'p1', 'm1', 'thumb');
+      uc.lerMidiaPublicacao.mockResolvedValue('ausente');
+      const falta = await http().get('/v1/posts/p1/media/m1');
+      expect(falta.status).toBe(404);
+      expect(uc.lerMidiaPublicacao).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'p1', 'm1', 'full');
     });
 
     it('KAN-321: repete a Idempotency-Key no caso de uso', async () => {
