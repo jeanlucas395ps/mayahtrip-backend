@@ -171,7 +171,7 @@ describe('GooglePlacesHttpCliente — capa de cidade, URLs de foto e filtros de 
   });
 
   describe('textSearch: o que conta como lugar útil', () => {
-    it('descarta cidades/países genéricos, mas mantém os que têm outro tipo útil ou mais de 3 tipos', async () => {
+    it('fica só com tipo da lista do roteiro', async () => {
       fetchMock.mockResolvedValueOnce(json({
         places: [
           lugar('cidade', { types: ['locality', 'political'] }),
@@ -183,7 +183,7 @@ describe('GooglePlacesHttpCliente — capa de cidade, URLs de foto e filtros de 
         ],
       }));
       const r = await cliente().textSearch({ ...busca, query: 'sp' });
-      expect(r.items.map((i) => i.placeId).sort()).toEqual(['longo', 'misto', 'outro', 'vazio']);
+      expect(r.items.map((i) => i.placeId).sort()).toEqual(['misto', 'outro']);
     });
 
     it('lote cacheado é reaproveitado e a paginação respeita o limite de 50 por página', async () => {

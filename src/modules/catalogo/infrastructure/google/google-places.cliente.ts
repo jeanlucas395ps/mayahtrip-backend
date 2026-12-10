@@ -5,6 +5,7 @@ import Redis from 'ioredis';
 import { googlePlacesConfig } from '../../../../config/google-places.config';
 import { redisConfig } from '../../../../config/redis.config';
 import { avaliacaoDoGoogle } from '../../domain/categoria-lugar';
+import { lugarCabeNoRoteiro, TIPOS_LUGAR_ROTEIRO } from '../../domain/tipos-lugar-roteiro';
 import {
   DetalheGooglePlace,
   GooglePlacesCliente,
@@ -236,15 +237,14 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
           lat: arred(opcoes.lat),
           lng: arred(opcoes.lng),
           lang: opcoes.idioma,
-          // Nearby inicial: filtro de tipos (restaurante / atração / histórico).
-          tipos: opcoes.modo === 'nearby' ? TIPOS_NEARBY_INICIAL.join(',') : (opcoes.includedType ?? ''),
+          tipos: opcoes.includedType === 'lodging' ? 'lodging' : TIPOS_LUGAR_ROTEIRO.join(','),
           // Só entra no hash quando o chamador pede um raio explícito (ex.: 200 m).
           r: opcoes.radiusM,
         }),
       )
       .digest('hex')
       .slice(0, 24);
-    const chave = `gplaces:lote:v3:${hash}`;
+    const chave = `gplaces:lote:v4:${hash}`;
     const cached = await this.lerJson<ResultadoGooglePlace[]>(chave);
     if (cached) return cached;
 
@@ -256,8 +256,7 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
       for (const raw of pagina.places) {
         const item = mapearResultado(raw);
         if (!item) continue;
-        const aceito =
-          opcoes.modo === 'nearby' ? ehPoiNearbyInicial(item.types) : opcoes.includedType === 'lodging' ? ehHospedagem(item.types) : ehPoiUtil(item.types);
+        const aceito = opcoes.includedType === 'lodging' ? ehHospedagem(item.types) : lugarCabeNoRoteiro(item.types);
         if (!aceito) continue;
         if (acumulado.some((a) => a.placeId === item.placeId)) continue;
         acumulado.push(item);
@@ -352,8 +351,7 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
     if (opcoes.pageToken) corpo.pageToken = opcoes.pageToken;
 
     if (opcoes.modo === 'nearby') {
-      // Sem digitar: só restaurantes, atrações e pontos históricos (Table A).
-      corpo.includedTypes = [...TIPOS_NEARBY_INICIAL];
+      corpo.includedTypes = [...TIPOS_LUGAR_ROTEIRO];
       corpo.rankPreference = 'DISTANCE';
       corpo.locationRestriction = {
         circle: {
@@ -566,57 +564,9 @@ function limparUrlFoto(url: string): string {
   }
 }
 
-/**
- * Tipos Google Places (New / Table A) no nearby **sem digitar**:
- * restaurantes, atrações e pontos históricos.
- */
-export const TIPOS_NEARBY_INICIAL = [
-  'restaurant',
-  'tourist_attraction',
-  'historical_landmark',
-  'museum',
-] as const;
-
-const TIPOS_NEARBY_INICIAL_SET = new Set<string>(TIPOS_NEARBY_INICIAL);
-
-function ehPoiNearbyInicial(types: string[]): boolean {
-  return types.some((t) => TIPOS_NEARBY_INICIAL_SET.has(t.toLowerCase()));
-}
-
 function ehHospedagem(types: string[]): boolean {
   const tipos = new Set(['lodging', 'hotel', 'guest_house', 'hostel', 'campground', 'motel', 'resort_hotel', 'bed_and_breakfast', 'cottage']);
   return types.length === 0 || types.some((tipo) => tipos.has(tipo));
-}
-
-function ehPoiUtil(types: string[]): boolean {
-  const uteis = new Set([
-    'establishment',
-    'point_of_interest',
-    'restaurant',
-    'cafe',
-    'bar',
-    'museum',
-    'art_gallery',
-    'tourist_attraction',
-    'historical_landmark',
-    'park',
-    'church',
-    'place_of_worship',
-    'shopping_mall',
-    'store',
-    'natural_feature',
-    'aquarium',
-    'zoo',
-    'amusement_park',
-    'night_club',
-    'bakery',
-    'food',
-  ]);
-  if (types.some((t) => uteis.has(t))) return true;
-  const soGenerico =
-    (types.includes('locality') || types.includes('political') || types.includes('country')) &&
-    types.length <= 3;
-  return !soGenerico;
 }
 
 function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {

@@ -13,6 +13,7 @@ vi.mock('ioredis', () => ({
   },
 }));
 
+import { TIPOS_LUGAR_ROTEIRO } from '../../domain/tipos-lugar-roteiro';
 import { GooglePlacesHttpCliente } from './google-places.cliente';
 
 const cfg = {
@@ -115,12 +116,7 @@ describe('GooglePlacesHttpCliente', () => {
     expect(redis.set).toHaveBeenCalledOnce();
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const corpoNearby = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
-    expect(corpoNearby.includedTypes).toEqual([
-      'restaurant',
-      'tourist_attraction',
-      'historical_landmark',
-      'museum',
-    ]);
+    expect(corpoNearby.includedTypes).toEqual([...TIPOS_LUGAR_ROTEIRO]);
     expect(corpoNearby.rankPreference).toBe('DISTANCE');
 
     const segunda = await c.nearby({ lat: 0, lng: 0, idioma: 'pt-BR', page: 2, pageSize: 2 });
@@ -148,6 +144,8 @@ describe('GooglePlacesHttpCliente', () => {
     expect(init.method).toBe('POST');
     const corpo = JSON.parse(String(init.body));
     expect(corpo.textQuery).toBe('pizza');
+    expect(corpo.includedType).toBeUndefined();
+    expect(corpo.includedTypes).toBeUndefined();
     expect(corpo.languageCode).toBe('pt-BR');
     expect(corpo.locationBias.circle.radius).toBe(50000);
   });
