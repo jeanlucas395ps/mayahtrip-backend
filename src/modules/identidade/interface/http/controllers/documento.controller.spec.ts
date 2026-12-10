@@ -35,6 +35,12 @@ describe('DocumentoController (HTTP)', () => {
       expect(documentos.criar).toHaveBeenCalledWith(CONTA_DE_TESTE, { tipo: 'onibus', codigo: 'ABC', carteira: 'google', nomeArquivo: 'b.pdf', mime: 'application/pdf', bytes: expect.any(Buffer) });
     });
 
+    it('KAN-323: octet-stream com bytes de PDF vira application/pdf', async () => {
+      const res = await http().post('/v1/me/documents').field('tipo', 'aviao').attach('arquivo', PDF, { filename: 'qa_foto_2.jpg', contentType: 'application/octet-stream' });
+      expect(res.status).toBe(201);
+      expect(documentos.criar.mock.calls[0][1].mime).toBe('application/pdf');
+    });
+
     it.each([
       ['pt-BR', 'Envie uma imagem JPG, PNG, WebP ou um PDF.'],
       ['en', 'Send a JPG, PNG, WebP image or a PDF.'],
