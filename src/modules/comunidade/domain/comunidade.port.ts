@@ -33,6 +33,22 @@ export interface PublicacaoLida {
   }[];
   mentions: { userId: string; username: string }[];
   cover: { id: string; width: number; height: number } | null;
+  /** KAN-322: fotos/vídeos do autor, na ordem de envio. Vazio = sem mídia. */
+  media: MidiaPublicada[];
+  /** Nota da review (1–5). Null em post que não é avaliação. */
+  rating: number | null;
+  /** Etiquetas da review. A coluna ainda não existe: fica vazia. */
+  tags: string[];
+}
+
+export interface MidiaPublicada {
+  id: string;
+  type: 'photo' | 'video';
+  url: string;
+  thumbnailUrl: string;
+  width: number;
+  height: number;
+  order: number;
 }
 
 /** Resposta de «Em alta» com indicador da janela usada (KAN-147). */
@@ -135,6 +151,8 @@ export interface ComunidadeRepositorio {
   bloquear(userId: string, alvoId: string, ativo: boolean): Promise<'ok' | FalhaComunidade>;
   silenciar(userId: string, alvoId: string, ativo: boolean): Promise<'ok' | FalhaComunidade>;
   avaliar(userId: string, placeId: string, entrada: AvaliacaoNova): Promise<PublicacaoLida | FalhaComunidade>;
+  /** Mídia do post se o leitor pode vê-lo. */
+  lerMidia(postId: string, mediaId: string, userId: string | null): Promise<{ storageKey: string; mediaType: 'photo' | 'video' } | 'ausente'>;
   categorias(): Promise<{ id: string; name: string }[]>;
   denunciar(userId: string, entrada: DenunciaNova): Promise<{ id: string } | FalhaComunidade>;
   nomeDe(userId: string): Promise<string>;

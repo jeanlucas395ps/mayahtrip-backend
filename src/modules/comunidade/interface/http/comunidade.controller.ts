@@ -12,6 +12,7 @@ import {
   Post,
   Query,
   Req,
+  Res,
   UploadedFile,
   UploadedFiles,
   UseGuards,
@@ -19,6 +20,8 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
+import { responderCapa } from '../../../../common/http/capa-http';
 import { ApiTags } from '@nestjs/swagger';
 import {
   AccessTokenGuard,
@@ -68,6 +71,29 @@ export class ComunidadeController {
       throw new HttpException({ message: 'Não foi possível entrar.' }, HttpStatus.UNAUTHORIZED);
     }
     return this.comunidade.feed(request.contaId, abaOk, page, pageSize);
+  }
+
+  /** KAN-322: foto (thumb|full) ou vídeo do post, se o leitor pode vê-lo. */
+  @Get('posts/:id/media/:mediaId')
+  @UseGuards(AccessTokenOpcionalGuard)
+  async midiaDoPost(
+    @Req() request: RequestComContaOpcional,
+    @Param('id') id: string,
+    @Param('mediaId') mediaId: string,
+    @Query('v') variante: string | undefined,
+    @Res() res: Response,
+  ): Promise<void> {
+    const arquivo = await this.comunidade.lerMidiaPublicacao(
+      request.contaId ?? null,
+      id,
+      mediaId,
+      variante === 'thumb' ? 'thumb' : 'full',
+    );
+    if (arquivo === 'ausente') {
+      throw new HttpException({ message: 'Mídia não encontrada.' }, HttpStatus.NOT_FOUND);
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    responderCapa(request, res, arquivo);
   }
 
   @Post('posts')
