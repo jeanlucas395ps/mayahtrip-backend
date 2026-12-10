@@ -428,6 +428,20 @@ describe('ComunidadeController (HTTP)', () => {
       expect(uc.avaliar).not.toHaveBeenCalled();
     });
 
+    it('KAN-321: repete a Idempotency-Key no caso de uso', async () => {
+      uc.avaliarPorTokens.mockResolvedValue({ id: 'p1' });
+      const res = await http()
+        .post('/v1/places/pl1/reviews')
+        .set('Idempotency-Key', 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee')
+        .send({ rating: 5, medias: [{ id: 'abc', token: 'tok' }] });
+      expect(res.status).toBe(201);
+      expect(uc.avaliarPorTokens).toHaveBeenCalledWith(CONTA_DE_TESTE, 'pl1', 5, null, [{ id: 'abc', token: 'tok' }], {
+        stopId: null,
+        markStopDone: false,
+        idempotencyKey: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      });
+    });
+
     it('KAN-320: POST /media recebe um arquivo', async () => {
       uc.guardarMidiaAvulsa.mockResolvedValue({ id: 'm', token: 't', mime: 'image/jpeg', width: 10, height: 8, byteSize: 4, mediaType: 'photo' });
       const res = await http()
