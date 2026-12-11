@@ -57,6 +57,8 @@ export interface ParadaLida {
   /** KAN-337: coordenadas do lugar, quando disponíveis (do catálogo ou do Google Places). */
   locationLat?: number | null;
   locationLng?: number | null;
+  /** KAN-338: moeda local do lugar (ex.: "CHF" para Zürich, "EUR" para Milão). */
+  costCurrency?: string | null;
 }
 
 export interface DeslocamentoLido {
