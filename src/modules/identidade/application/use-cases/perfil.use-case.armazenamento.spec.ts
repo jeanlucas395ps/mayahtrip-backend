@@ -14,6 +14,7 @@ describe('PerfilUseCase — armazenamento', () => {
     buscarPorUsername: vi.fn(),
     salvar: vi.fn(),
     segue: vi.fn(),
+    pedidoPendente: vi.fn(async () => false),
     jornada: vi.fn(),
     bloqueioEntre: vi.fn(async () => 'nenhum' as const),
   };

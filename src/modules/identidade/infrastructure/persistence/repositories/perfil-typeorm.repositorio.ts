@@ -76,6 +76,16 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
     return Boolean(linhas[0]);
   }
 
+  async pedidoPendente(seguidorId: string, seguidoId: string): Promise<boolean> {
+    const linhas = await this.dados.query<{ ok: number }[]>(
+      `SELECT 1 AS ok
+       FROM community.user_follow_requests
+       WHERE requester_user_id = $1 AND target_user_id = $2 AND status = 'pending'`,
+      [seguidorId, seguidoId],
+    );
+    return Boolean(linhas[0]);
+  }
+
   async bloqueioEntre(espectadorId: string, perfilUserId: string): Promise<'nenhum' | 'bloqueei' | 'bloqueou'> {
     const linhas = await this.dados.query<{ bloqueei: boolean; bloqueou: boolean }[]>(
       `SELECT
