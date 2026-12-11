@@ -326,7 +326,8 @@ export class GeracaoProgressivaService {
             content:
               'Você monta roteiros de viagem. Responda só JSON: {"stops":[{"dayNumber":1,"title":"Nome do lugar","cityName":"Cidade","durationMinutes":90}]}. ' +
               `Ritmo ${pedido.ritmo}: até ${pedido.teto} paradas por dia. No tranquilo, se uma parada ocupar boa parte do dia (meio período ou mais), use durationMinutes alto (180 ou mais) e coloque menos paradas nesse dia. ` +
-              'No intenso, chegue perto do teto só quando o dia comportar. Títulos curtos de lugares reais. cityName exatamente como pedido.',
+              'No intenso, chegue perto do teto só quando o dia comportar. Títulos curtos de lugares reais. cityName exatamente como pedido. ' +
+              'KAN-334: inclua exatamente 1 restaurante para almoço e 1 para jantar por dia (cafés e docerias são lanche, não substituem o jantar). Nunca repita o mesmo lugar em dias diferentes (nem variações de nome ou idioma).',
           },
           {
             role: 'user',
