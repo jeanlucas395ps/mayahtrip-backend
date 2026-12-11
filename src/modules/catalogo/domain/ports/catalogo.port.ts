@@ -223,10 +223,9 @@ export interface CatalogoRepositorio {
   idsPorOsm(externalIds: string[]): Promise<Map<string, string>>;
   enfileirarUpsertOsm(payload: PayloadUpsertOsm, eventType: string): Promise<void>;
   upsertDeOsm(payload: PayloadUpsertOsm): Promise<string>;
-  /** Cidade da geografia mais próxima, quando o repositório souber resolver. */
-  cidadeMaisProxima?(
-    lat: number,
-    lng: number,
-    idioma: IdiomaCatalogo,
-  ): Promise<{ id: string; name: string } | null>;
+  /**
+   * KAN-179: cidade da geografia mais próxima da coordenada (caixa de ~0,5°),
+   * no idioma pedido; `null` se não houver. Usada quando o lugar não tem `city_id`.
+   */
+  cidadeMaisProxima?(lat: number, lng: number, idioma: IdiomaCatalogo): Promise<{ id: string; name: string } | null>;
 }

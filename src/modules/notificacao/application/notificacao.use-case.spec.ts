@@ -93,6 +93,7 @@ describe('NotificacaoUseCase', () => {
     it('convite novo publica com o payload do convite', async () => {
       banco
         .quando("payload->>'inviteId'", [])
+        .quando('FROM travel.trips', [])
         .quando('FROM identity.user_preferences', [])
         .quando('locale = $2', [MODELO])
         .quando('INSERT INTO notification.notifications', [{ id: 'n1' }])
@@ -102,6 +103,56 @@ describe('NotificacaoUseCase', () => {
       const parametros = banco.executadas('INSERT INTO notification.notifications')[0].parametros;
       expect(parametros[1]).toBe('trip.invite');
       expect(JSON.parse(parametros[4] as string)).toEqual({ inviteId: 'i1', tripId: 't1', tripTitle: 'Rio', username: '' });
+    });
+
+    // KAN-174: datas e número de pessoas da viagem no payload do convite.
+    function rotasConvite(viagem: unknown[]) {
+      banco
+        .quando("payload->>'inviteId'", [])
+        .quando('FROM travel.trips', viagem)
+        .quando('FROM identity.user_preferences', [])
+        .quando('locale = $2', [MODELO])
+        .quando('INSERT INTO notification.notifications', [{ id: 'n1' }])
+        .quando('notification_deliveries', [])
+        .quando('notification_events', []);
+    }
+
+    it('KAN-174 AC-O1: inclui startDate, endDate e participantCount', async () => {
+      rotasConvite([{ start_date: '2027-01-15', end_date: '2027-01-18', participants: '3' }]);
+      await uc.publicarConviteViagem(convite);
+      const viagem = banco.executadas('FROM travel.trips')[0];
+      expect(viagem.parametros).toEqual(['t1']);
+      const parametros = banco.executadas('INSERT INTO notification.notifications')[0].parametros;
+      expect(JSON.parse(parametros[4] as string)).toEqual({
+        inviteId: 'i1',
+        tripId: 't1',
+        tripTitle: 'Rio',
+        username: '',
+        startDate: '2027-01-15',
+        endDate: '2027-01-18',
+        participantCount: '3',
+      });
+    });
+
+    it('KAN-174 AC-O2: viagem sem datas leva só participantCount', async () => {
+      rotasConvite([{ start_date: null, end_date: null, participants: 2 }]);
+      await uc.publicarConviteViagem(convite);
+      const parametros = banco.executadas('INSERT INTO notification.notifications')[0].parametros;
+      expect(JSON.parse(parametros[4] as string)).toEqual({ inviteId: 'i1', tripId: 't1', tripTitle: 'Rio', username: '', participantCount: '2' });
+    });
+
+    it('KAN-174 retrabalho: a consulta de participantes exige joined_at (exclui convite pendente)', async () => {
+      rotasConvite([{ start_date: '2027-05-03', end_date: '2027-05-07', participants: '3' }]);
+      await uc.publicarConviteViagem(convite);
+      expect(banco.executadas('FROM travel.trips')[0].sql).toMatch(/joined_at IS NOT NULL/i);
+      const parametros = banco.executadas('INSERT INTO notification.notifications')[0].parametros;
+      expect(JSON.parse(parametros[4] as string).participantCount).toBe('3');
+    });
+
+    it('KAN-174: sem tripId não consulta a viagem', async () => {
+      rotasConvite([]);
+      await uc.publicarConviteViagem({ ...convite, tripId: '' });
+      expect(banco.executadas('FROM travel.trips')).toHaveLength(0);
     });
   });
 

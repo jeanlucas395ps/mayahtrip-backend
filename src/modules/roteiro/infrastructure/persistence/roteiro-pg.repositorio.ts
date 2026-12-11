@@ -2,7 +2,6 @@ import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { visaoDe } from '../../../viagem/domain/visao';
 import { Papel } from '../../../viagem/domain/ports/viagem.port';
-import { validarCidadesDoDia } from '../../domain/cidades-do-dia';
 import { hospedagemNoItem } from '../../domain/estadia';
 import { apresentarTransporte, ehTransporte, validarTransporte } from '../../domain/transporte';
 import {
@@ -11,6 +10,8 @@ import {
   normalizarRitmo,
   planejarParadasDoCatalogo,
 } from '../../domain/distribuicao-roteiro';
+import { validarCidadesDoDia } from '../../domain/cidades-do-dia';
+import { eParadaTransicao } from '../../domain/geracao-dia';
 import {
   DeslocamentoLido,
   DeslocamentoNovo,
@@ -461,57 +462,102 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     const edicao = await this.podeEditar(viagemId, userId);
     if (edicao !== 'ok') return edicao;
     const temOpenAi = !!(process.env.OPENAI_API_KEY ?? '').trim();
-    try {
-      return await this.dados.transaction(async (tx) => {
+    // KAN-153 (retrabalho 10455): duas gerações simultâneas da mesma viagem não podem dar 500.
+    // O lock serializa por viagem; a 2ª transação já vê o job da 1ª e devolve o mesmo jobId.
+    // Se ainda assim houver violação de unicidade (23505) sem chave de idempotência, tenta de novo.
+    for (let tentativa = 1; ; tentativa += 1) {
+      try {
+        return await this.gerarNaTransacao(userId, viagemId, pedido, chave, temOpenAi);
+      } catch (erro) {
+        if (codigoDe(erro) !== '23505') throw erro;
         if (chave) {
-          const guardadas = await tx.query<{ response_body: GeracaoLida }[]>(
+          const linhas = await this.dados.query<{ response_body: GeracaoLida }[]>(
             `SELECT response_body FROM platform.idempotency_keys WHERE idempotency_key = $1 AND scope = 'itinerary.generate'`,
             [chave],
           );
-          if (guardadas[0]) return guardadas[0].response_body;
+          if (linhas[0]) return linhas[0].response_body;
         }
-        const viagens = await tx.query<{ dias: number; start_date: string | null; encerrada: boolean }[]>(
-          `SELECT CASE WHEN start_date IS NOT NULL THEN (end_date - start_date + 1) ELSE duration_days END AS dias,
-                  start_date::text AS start_date,
-                  (end_date IS NOT NULL AND end_date < CURRENT_DATE) AS encerrada
-           FROM travel.trips WHERE id = $1 AND deleted_at IS NULL`,
-          [viagemId],
-        );
-        if (viagens.length === 0) return 'ausente';
-        if (viagens[0].encerrada) return 'passado';
-        if (Number(viagens[0].dias) > 14) return 'longa';
-        const entrada = { interests: pedido.interests ?? [], pace: pedido.pace ?? null };
-        const roteiroId = await garantirDias(tx, viagemId, userId, Number(viagens[0].dias), viagens[0].start_date);
+        if (tentativa >= 3) throw erro;
+      }
+    }
+  }
 
-        // Um job activo por viagem: pending/processing → devolve o existente (KAN-153 retrabalho).
-        const activos = await tx.query<{ id: string; status: string }[]>(
-          `SELECT id, status::text AS status
-           FROM itinerary.itinerary_generation_jobs
-           WHERE trip_id = $1 AND status IN ('pending', 'processing')
-           ORDER BY created_at DESC
+  private async gerarNaTransacao(
+    userId: string,
+    viagemId: string,
+    pedido: PedidoDeGeracao,
+    chave: string | null | undefined,
+    temOpenAi: boolean,
+  ): Promise<GeracaoLida | FalhaRoteiro> {
+    return await this.dados.transaction(async (tx) => {
+      await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`itinerary.generate:${viagemId}`]);
+      const ePro = await utilizadorEPro(tx, userId);
+      if (chave) {
+        const guardadas = await tx.query<{ response_body: GeracaoLida }[]>(
+          `SELECT response_body FROM platform.idempotency_keys WHERE idempotency_key = $1 AND scope = 'itinerary.generate'`,
+          [chave],
+        );
+        if (guardadas[0]) return { ...guardadas[0].response_body, reaproveitado: true };
+      }
+      const viagens = await tx.query<{ dias: number; start_date: string | null; encerrada: boolean }[]>(
+        `SELECT CASE WHEN start_date IS NOT NULL THEN (end_date - start_date + 1) ELSE duration_days END AS dias,
+                start_date::text AS start_date,
+                (end_date IS NOT NULL AND end_date < CURRENT_DATE) AS encerrada
+         FROM travel.trips WHERE id = $1 AND deleted_at IS NULL`,
+        [viagemId],
+      );
+      if (viagens.length === 0) return 'ausente';
+      if (viagens[0].encerrada) return 'passado';
+      if (Number(viagens[0].dias) > 14) return 'longa';
+      const entrada = { interests: pedido.interests ?? [], pace: pedido.pace ?? null };
+      const roteiroId = await garantirDias(tx, viagemId, userId, Number(viagens[0].dias), viagens[0].start_date);
+      await alinharDiasCorridos(tx, roteiroId, Number(viagens[0].dias), viagens[0].start_date);
+
+      // Um job activo por viagem: pending/processing → devolve o existente (KAN-153 retrabalho).
+      const activos = await tx.query<{ id: string; status: string }[]>(
+        `SELECT id, status::text AS status
+         FROM itinerary.itinerary_generation_jobs
+         WHERE trip_id = $1 AND status IN ('pending', 'processing')
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [viagemId],
+      );
+      if (activos[0]) {
+        const respostaActiva: GeracaoLida = {
+          jobId: activos[0].id,
+          status: 'running',
+          itineraryId: roteiroId,
+        };
+        if (chave) {
+          await tx.query(
+            `INSERT INTO platform.idempotency_keys (idempotency_key, scope, response_status, response_body)
+             VALUES ($1, 'itinerary.generate', 202, $2::jsonb)
+             ON CONFLICT DO NOTHING`,
+            [chave, JSON.stringify(respostaActiva)],
+          );
+        }
+        return { ...respostaActiva, reaproveitado: true };
+      }
+
+      // Nova geração substitui paradas sugeridas anteriores (não acumula).
+      // PRO com chave: job assíncrono dia a dia (KAN-191). Free/sem chave: catálogo (KAN-153).
+      let preenchimento: { filledBy: 'catalog' | 'none' | 'openai'; stops: number };
+      const precisaOpenAi = ePro && temOpenAi;
+      if (precisaOpenAi) {
+        const agente = await tx.query(
+          `SELECT 1 FROM maya.maya_model_configs
+           WHERE is_active AND configuration->>'conversationType' = 'itinerary_day'
            LIMIT 1`,
-          [viagemId],
         );
-        if (activos[0]) {
-          const respostaActiva: GeracaoLida = {
-            jobId: activos[0].id,
-            status: 'running',
-            itineraryId: roteiroId,
-          };
-          if (chave) {
-            await tx.query(
-              `INSERT INTO platform.idempotency_keys (idempotency_key, scope, response_status, response_body)
-               VALUES ($1, 'itinerary.generate', 202, $2::jsonb)
-               ON CONFLICT DO NOTHING`,
-              [chave, JSON.stringify(respostaActiva)],
-            );
-          }
-          return respostaActiva;
-        }
-
-        // Nova geração substitui paradas sugeridas anteriores (não acumula).
-        let preenchimento: { filledBy: 'catalog' | 'none' | 'openai'; stops: number } =
-          await preencherParadasDoCatalogo(tx, viagemId, roteiroId, entrada.interests, entrada.pace);
+        if (agente.length === 0) return 'agenteAusente';
+        await limparParadasDoRoteiro(tx, roteiroId);
+        await tx.query(
+          `UPDATE itinerary.itinerary_days SET generation_error = NULL WHERE itinerary_id = $1`,
+          [roteiroId],
+        );
+        preenchimento = { filledBy: 'openai', stops: 0 };
+      } else {
+        preenchimento = await preencherParadasDoCatalogo(tx, viagemId, roteiroId, entrada.interests, entrada.pace);
         if (preenchimento.stops > 0) {
           await tx.query(
             `UPDATE itinerary.itinerary_stops s
@@ -521,50 +567,39 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
             [roteiroId],
           );
         }
-        const precisaOpenAi = temOpenAi && preenchimento.stops === 0;
-        if (precisaOpenAi) preenchimento = { filledBy: 'openai', stops: 0 };
-        const statusJob = precisaOpenAi ? 'processing' : 'completed';
-        const jobs = await tx.query<{ id: string }[]>(
-          `INSERT INTO itinerary.itinerary_generation_jobs (trip_id, requested_by_user_id, status, input_data, started_at, finished_at)
-           VALUES ($1, $2, $4::itinerary.generation_status, $3::jsonb, clock_timestamp(),
-                   CASE WHEN $4 = 'completed' THEN clock_timestamp() ELSE NULL END)
-           RETURNING id`,
-          [viagemId, userId, JSON.stringify(entrada), statusJob],
-        );
-        await tx.query(
-          `INSERT INTO itinerary.itinerary_generation_results (job_id, itinerary_id, result_data)
-           VALUES ($1, $2, $3::jsonb)`,
-          [jobs[0].id, roteiroId, JSON.stringify(preenchimento)],
-        );
-        await tx.query(
-          `INSERT INTO platform.outbox_events (aggregate_type, aggregate_id, event_type, payload)
-           VALUES ('itinerary_generation_job', $1, 'itinerary_generation_requested', $2::jsonb)`,
-          [jobs[0].id, JSON.stringify({ tripId: viagemId, itineraryId: roteiroId, ...preenchimento })],
-        );
-        const resposta: GeracaoLida = {
-          jobId: jobs[0].id,
-          status: precisaOpenAi ? 'running' : 'completed',
-          itineraryId: roteiroId,
-        };
-        if (chave) {
-          await tx.query(
-            `INSERT INTO platform.idempotency_keys (idempotency_key, scope, response_status, response_body)
-             VALUES ($1, 'itinerary.generate', 202, $2::jsonb)`,
-            [chave, JSON.stringify(resposta)],
-          );
-        }
-        return resposta;
-      });
-    } catch (erro) {
-      if (chave && codigoDe(erro) === '23505') {
-        const linhas = await this.dados.query<{ response_body: GeracaoLida }[]>(
-          `SELECT response_body FROM platform.idempotency_keys WHERE idempotency_key = $1 AND scope = 'itinerary.generate'`,
-          [chave],
-        );
-        if (linhas[0]) return linhas[0].response_body;
       }
-      throw erro;
-    }
+      const statusJob = precisaOpenAi ? 'processing' : 'completed';
+      const jobs = await tx.query<{ id: string }[]>(
+        `INSERT INTO itinerary.itinerary_generation_jobs (trip_id, requested_by_user_id, status, input_data, started_at, finished_at)
+         VALUES ($1, $2, $4::itinerary.generation_status, $3::jsonb, clock_timestamp(),
+                 CASE WHEN $4 = 'completed' THEN clock_timestamp() ELSE NULL END)
+         RETURNING id`,
+        [viagemId, userId, JSON.stringify(entrada), statusJob],
+      );
+      await tx.query(
+        `INSERT INTO itinerary.itinerary_generation_results (job_id, itinerary_id, result_data)
+         VALUES ($1, $2, $3::jsonb)`,
+        [jobs[0].id, roteiroId, JSON.stringify(preenchimento)],
+      );
+      await tx.query(
+        `INSERT INTO platform.outbox_events (aggregate_type, aggregate_id, event_type, payload)
+         VALUES ('itinerary_generation_job', $1, 'itinerary_generation_requested', $2::jsonb)`,
+        [jobs[0].id, JSON.stringify({ tripId: viagemId, itineraryId: roteiroId, ...preenchimento })],
+      );
+      const resposta: GeracaoLida = {
+        jobId: jobs[0].id,
+        status: precisaOpenAi ? 'running' : 'completed',
+        itineraryId: roteiroId,
+      };
+      if (chave) {
+        await tx.query(
+          `INSERT INTO platform.idempotency_keys (idempotency_key, scope, response_status, response_body)
+           VALUES ($1, 'itinerary.generate', 202, $2::jsonb)`,
+          [chave, JSON.stringify(resposta)],
+        );
+      }
+      return resposta;
+    });
   }
 
   async otimizar(userId: string, viagemId: string): Promise<RoteiroLido | FalhaRoteiro> {
@@ -692,7 +727,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     // KAN-301: os cartões de todos os dias precisam da contagem. O miolo
     // (paradas, fotos, cidades) continua só no dia pedido.
     const dias = await tx.query<DiaLinha[]>(
-      `SELECT d.id, d.day_number, d.date::text AS date, d.title, d.trip_destination_id,
+`SELECT d.id, d.day_number, d.date::text AS date, d.title, d.trip_destination_id, d.generation_error,
               COALESCE(c.name, td.custom_name) AS city_name,
               (SELECT COUNT(*)::int FROM itinerary.itinerary_stops contagem
                 WHERE contagem.itinerary_day_id = d.id AND contagem.deleted_at IS NULL) AS stop_count
@@ -705,8 +740,9 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     );
     const paradas = await tx.query<ParadaLinha[]>(
       `SELECT s.id, s.itinerary_day_id, s.place_id, s.title, s.sort_order, s.start_time::text AS start_time,
-              s.end_time::text AS end_time, s.duration_minutes, s.completed_at, s.enrichment_status,
-              s.kind, s.carrier, s.service_number, s.origin_label, s.destination_label, s.description,
+              s.end_time::text AS end_time, s.duration_minutes, s.completed_at, s.enrichment_status, s.description,
+              s.city, s.style, s.from_city, s.to_city,
+              s.kind, s.carrier, s.service_number, s.origin_label, s.destination_label,
               s.estimated_cost, s.ticket_url, s.planning_status, s.notes, s.is_alternative,
               s.departure_at, s.arrival_at, s.seat, s.attachment_doc_id, doc.name AS attachment_name,
               s.lodging_moment,
@@ -797,6 +833,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
       date: dia.date,
       title: dia.title,
       destinationId: dia.trip_destination_id,
+      generationError: dia.generation_error ?? null,
       cityName: dia.city_name,
       cities: cidadesPorDia.get(dia.id) ?? [],
       stopCount: Number(dia.stop_count ?? 0),
@@ -810,7 +847,42 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
         }),
       transfers: deslocamentos.filter((item) => item.itinerary_day_id === dia.id).map(deslocamentoDe),
     }));
-    return { id: roteiros[0].id, days };
+    // KAN-170 (retrabalho 10401): expõe o job activo para o app mostrar «Gerando…».
+    const activos = await tx.query<{ id: string }[]>(
+      `SELECT id FROM itinerary.itinerary_generation_jobs
+       WHERE trip_id = $1 AND status IN ('pending', 'processing')
+         AND COALESCE(started_at, created_at) > now() - interval '20 minutes'
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [viagemId],
+    );
+    if (activos?.[0]) {
+      return { id: roteiros[0].id, days, generation: { jobId: activos[0].id, status: 'running' as const } };
+    }
+    // KAN-194 (QA 10538): sem job em curso e sem nenhuma parada, se o último job falhou o app precisa
+    // do código para mostrar o erro com «Tentar de novo» (e não um roteiro vazio sem explicação).
+    const semParadas = paradas.length === 0;
+    let generation: RoteiroLido['generation'] = null;
+    if (semParadas) {
+      const ultimos = await tx.query<{ id: string; status: string; error_code: string | null; error_message: string | null }[]>(
+        `SELECT id, status::text AS status, error_code, error_message
+         FROM itinerary.itinerary_generation_jobs
+         WHERE trip_id = $1
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [viagemId],
+      );
+      const ultimo = ultimos?.[0];
+      if (ultimo && ultimo.status === 'failed') {
+        generation = {
+          jobId: ultimo.id,
+          status: 'failed',
+          code: ultimo.error_code ?? 'invalid_ai_response',
+          message: ultimo.error_message ?? 'Não foi possível gerar o roteiro.',
+        };
+      }
+    }
+    return { id: roteiros[0].id, days, generation };
   }
 }
 
@@ -946,6 +1018,66 @@ async function garantirDias(
   return roteiroId;
 }
 
+async function alinharDiasCorridos(
+  tx: { query: DataSource['query'] },
+  roteiroId: string,
+  dias: number,
+  inicio: string | null,
+): Promise<void> {
+  const existentes = await tx.query<{ id: string; day_number: number }[]>(
+    `SELECT id, day_number FROM itinerary.itinerary_days WHERE itinerary_id = $1 ORDER BY day_number, id`,
+    [roteiroId],
+  );
+  const porNumero = new Map(existentes.map((d) => [Number(d.day_number), d]));
+  for (let dia = 1; dia <= dias; dia += 1) {
+    const data = inicio ? somarData(inicio, dia - 1) : null;
+    const atual = porNumero.get(dia);
+    if (atual) {
+      await tx.query(`UPDATE itinerary.itinerary_days SET date = $2, title = COALESCE(title, $3) WHERE id = $1`, [
+        atual.id,
+        data,
+        `Dia ${dia}`,
+      ]);
+    } else {
+      await tx.query(
+        `INSERT INTO itinerary.itinerary_days (itinerary_id, day_number, date, title, sort_order) VALUES ($1, $2, $3, $4, $2)`,
+        [roteiroId, dia, data, `Dia ${dia}`],
+      );
+    }
+  }
+}
+
+async function limparParadasDoRoteiro(tx: { query: DataSource['query'] }, roteiroId: string): Promise<void> {
+  await tx.query(
+    `DELETE FROM itinerary.itinerary_transfers t
+     USING itinerary.itinerary_days d
+     WHERE t.itinerary_day_id = d.id AND d.itinerary_id = $1`,
+    [roteiroId],
+  );
+  await tx.query(
+    `DELETE FROM itinerary.itinerary_stops s
+     USING itinerary.itinerary_days d
+     WHERE s.itinerary_day_id = d.id AND d.itinerary_id = $1`,
+    [roteiroId],
+  );
+}
+
+async function utilizadorEPro(tx: { query: DataSource['query'] }, userId: string): Promise<boolean> {
+  const linhas = await tx.query(
+    `SELECT 1
+     WHERE EXISTS (
+       SELECT 1 FROM subscription.user_subscriptions
+       WHERE user_id = $1 AND status = 'active' AND (current_period_end IS NULL OR current_period_end > clock_timestamp())
+     )
+     OR EXISTS (
+       SELECT 1 FROM subscription.promo_grants
+       WHERE user_id = $1 AND revoked_at IS NULL AND ends_at > clock_timestamp()
+     )`,
+    [userId],
+  );
+  return linhas.length > 0;
+}
+
 /** KAN-207: cada dia nasce no bloco da cidade (datas do destino, senão fatia contígua). */
 async function carimbarCidadesDosDias(
   tx: { query: DataSource['query'] },
@@ -1013,12 +1145,20 @@ async function garantirRoteiro(tx: { query: DataSource['query'] }, viagemId: str
     [viagemId],
   );
   if (atuais.length > 0) return atuais[0].id;
+  // KAN-153: concorrência — se outra transação criou a versão 1 primeiro, usa a dela (sem 23505).
   const criados = await tx.query<{ id: string }[]>(
     `INSERT INTO itinerary.trip_itineraries (trip_id, version, is_active, created_by_user_id)
-     VALUES ($1, 1, true, $2) RETURNING id`,
+     VALUES ($1, 1, true, $2)
+     ON CONFLICT DO NOTHING
+     RETURNING id`,
     [viagemId, userId],
   );
-  return criados[0].id;
+  if (criados[0]) return criados[0].id;
+  const existente = await tx.query<{ id: string }[]>(
+    `SELECT id FROM itinerary.trip_itineraries WHERE trip_id = $1 ORDER BY is_active DESC, version DESC LIMIT 1`,
+    [viagemId],
+  );
+  return existente[0].id;
 }
 
 async function renumerarParadasVivas(dados: { query: DataSource['query'] }, diaId: string): Promise<void> {
@@ -1047,6 +1187,9 @@ async function ordenarParadasPorHorario(dados: { query: DataSource['query'] }, d
 }
 
 function paradaDe(linha: ParadaLinha): ParadaLida {
+  const style = linha.style ?? null;
+  const fromCity = linha.from_city ?? null;
+  const toCity = linha.to_city ?? null;
   const base: ParadaLida = {
     id: linha.id,
     placeId: linha.place_id,
@@ -1056,13 +1199,18 @@ function paradaDe(linha: ParadaLinha): ParadaLida {
     endTime: linha.end_time ? linha.end_time.slice(0, 5) : null,
     durationMinutes: linha.duration_minutes,
     done: linha.completed_at !== null,
-    enrichmentStatus: linha.enrichment_status === 'skeleton' ? 'skeleton' : 'ready',
+    enrichmentStatus: linha.enrichment_status === 'skeleton' || linha.enrichment_status === 'not_found' ? linha.enrichment_status : 'ready',
+    city: linha.city ?? null,
+    style,
+    description: linha.description ?? null,
+    transition: eParadaTransicao({ style, from_city: fromCity, to_city: toCity }),
+    fromCity,
+    toCity,
     kind: linha.kind ?? 'place',
     carrier: linha.carrier ?? null,
     serviceNumber: linha.service_number ?? null,
     originLabel: linha.origin_label ?? null,
     destinationLabel: linha.destination_label ?? null,
-    description: linha.description ?? null,
     estimatedCost: linha.estimated_cost == null ? null : Number(linha.estimated_cost),
     ticketUrl: linha.ticket_url ?? null,
     planningStatus: linha.planning_status ?? null,
@@ -1107,6 +1255,7 @@ interface DiaLinha {
   date: string | null;
   title: string | null;
   trip_destination_id: string | null;
+  generation_error?: string | null;
   city_name: string | null;
   stop_count?: number | string;
 }
@@ -1130,12 +1279,16 @@ interface ParadaLinha {
   duration_minutes: number | null;
   completed_at: Date | string | null;
   enrichment_status?: string | null;
+  description?: string | null;
+  city?: string | null;
+  style?: string | null;
+  from_city?: string | null;
+  to_city?: string | null;
   kind?: string | null;
   carrier?: string | null;
   service_number?: string | null;
   origin_label?: string | null;
   destination_label?: string | null;
-  description?: string | null;
   estimated_cost?: string | number | null;
   ticket_url?: string | null;
   planning_status?: string | null;

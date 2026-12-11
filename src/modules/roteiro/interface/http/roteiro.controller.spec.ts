@@ -12,7 +12,7 @@ const BASE = `/v1/trips/${VIAGEM}/itinerary`;
 const ROTEIRO = { days: [] };
 
 describe('RoteiroController (HTTP)', () => {
-  const roteiros = Object.fromEntries(['ler', 'criarDia', 'definirCidadeDoDia', 'definirCidadesDoDia', 'criarParada', 'criarDeslocamento', 'gerar', 'ouvirGeracao', 'otimizar', 'marcarFeito', 'removerParada', 'reordenarParadas'].map((n) => [n, vi.fn()])) as Record<string, ReturnType<typeof vi.fn>>;
+  const roteiros = Object.fromEntries(['ler', 'criarDia', 'definirCidadeDoDia', 'definirCidadesDoDia', 'criarParada', 'criarDeslocamento', 'gerar', 'ouvirGeracao', 'rehidratarGeracao', 'otimizar', 'marcarFeito', 'removerParada', 'reordenarParadas'].map((n) => [n, vi.fn()])) as Record<string, ReturnType<typeof vi.fn>>;
   const dados = { query: vi.fn() };
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
@@ -160,6 +160,15 @@ describe('RoteiroController (HTTP)', () => {
   });
 
   describe('geração', () => {
+    it('AC-O4: sem agente itinerary_day → 409 com code agent_missing', async () => {
+      roteiros.gerar.mockResolvedValue('agenteAusente');
+      const r = await http().post(`${BASE}/generate`).send({}).expect(409);
+      expect(r.body).toEqual({
+        code: 'agent_missing',
+        message: 'O agente de geração de roteiro não está configurado.',
+      });
+    });
+
     it('sem aceite da Maya devolve 403 e não gera', async () => {
       dados.query.mockResolvedValue([{ maya_ai_consent: { granted: false, version: '2026-12' } }]);
       const res = await http().post(`${BASE}/generate`).send({}).expect(403);
@@ -202,8 +211,8 @@ describe('RoteiroController (HTTP)', () => {
         const desligar = vi.fn();
         roteiros.ouvirGeracao.mockImplementation((_job: string, ouvinte: (e: unknown) => void) => {
           queueMicrotask(() => {
-            ouvinte({ type: 'titles', titles: ['A'] });
-            ouvinte({ type: 'done' });
+            ouvinte({ type: 'day_started', jobId: 'job-1', dayNumber: 1, date: '2026-06-01' });
+            ouvinte({ type: 'done', jobId: 'job-1', status: 'completed', stats: { days: 1, stops: 1, placesResolved: 1, placesNotFound: 0, tokens: 10 } });
           });
           return desligar;
         });
@@ -215,7 +224,11 @@ describe('RoteiroController (HTTP)', () => {
         expect(r.status).toBe(200);
         expect(r.headers['content-type']).toMatch(/text\/event-stream/);
         const eventos = String(r.body).split('\n').filter((linha) => linha.startsWith('data:')).map((linha) => JSON.parse(linha.slice(5)));
-        expect(eventos).toEqual([{ type: 'titles', titles: ['A'] }, { type: 'done' }]);
+        expect(eventos).toEqual([
+          { type: 'day_started', jobId: 'job-1', dayNumber: 1, date: '2026-06-01' },
+          { type: 'done', jobId: 'job-1', status: 'completed', stats: { days: 1, stops: 1, placesResolved: 1, placesNotFound: 0, tokens: 10 } },
+        ]);
+        expect(roteiros.rehidratarGeracao).toHaveBeenCalledWith('job-1');
         expect(roteiros.ouvirGeracao).toHaveBeenCalledWith('job-1', expect.any(Function));
         await vi.waitFor(() => expect(desligar).toHaveBeenCalled());
       });

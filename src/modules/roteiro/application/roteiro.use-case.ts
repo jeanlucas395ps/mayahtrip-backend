@@ -9,9 +9,9 @@ import {
   GeracaoLida,
   ParadaNova,
   PedidoDeGeracao,
-  ROTEIRO,
   ResultadoCidades,
   ResultadoParada,
+  ROTEIRO,
   RoteiroLido,
   RoteiroRepositorio,
 } from '../domain/roteiro.port';
@@ -120,16 +120,24 @@ export class RoteiroUseCase {
     }
     const resultado = await this.roteiros.gerar(userId, viagemId, pedido, chave);
     if (typeof resultado === 'string') return resultado;
-    if (resultado.status === 'running') {
-      void this.geracao.rodar(resultado.jobId, viagemId, resultado.itineraryId);
+    const { reaproveitado, ...resposta } = resultado;
+    // KAN-153 (retrabalho 10400): o app aberto também faz POST generate. Com o job
+    // já activo devolvemos o mesmo jobId, mas NÃO rodamos outro worker (paradas em dobro).
+    if (reaproveitado) return resposta;
+    if (resposta.status === 'running') {
+      void this.geracao.rodar(resposta.jobId, viagemId, resposta.itineraryId);
     } else {
-      void this.geracao.emitirCatalogoPronto(resultado.jobId, resultado.itineraryId);
+      void this.geracao.emitirCatalogoPronto(resposta.jobId, resposta.itineraryId);
     }
-    return resultado;
+    return resposta;
   }
 
   ouvirGeracao(jobId: string, listener: (evento: EventoGeracao) => void): () => void {
     return this.geracao.on(jobId, listener);
+  }
+
+  rehidratarGeracao(jobId: string): Promise<void> {
+    return this.geracao.rehidratar(jobId);
   }
 
   otimizar(userId: string, viagemId: string): Promise<RoteiroLido | FalhaRoteiro> {

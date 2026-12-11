@@ -289,7 +289,7 @@ export class CatalogoUseCase {
     const userId = opcoes?.userId ?? null;
     const lugar = await this.catalogo.lugar(id, idiomaOk);
     if (lugar) {
-      const ficha = await this.enriquecerFicha(lugar, userId);
+      const ficha = await this.enriquecerFicha(await this.comCidade(lugar, idiomaOk), userId);
       if (!opcoes?.refresh) return ficha;
       return this.completarSobDemanda(ficha, idiomaOk, userId);
     }
@@ -308,16 +308,38 @@ export class CatalogoUseCase {
         this.log.warn(`Upsert síncrono falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
       }
       const depois = await this.catalogo.lugar(id, idiomaOk);
-      if (depois) return this.enriquecerFicha(depois);
+      if (depois) return this.enriquecerFicha(depois, userId);
 
       if (payload.provider === 'google_places') {
         const detalhe = await this.google.detalhes(payload.externalId, idiomaOk);
-        if (detalhe) return this.enriquecerFicha(fichaGoogle(payload.placeId, detalhe, idiomaOk));
+        if (detalhe) return this.enriquecerFicha(fichaGoogle(payload.placeId, detalhe, idiomaOk), userId);
       }
-      return this.enriquecerFicha(fichaSkeleton(payload, idiomaOk));
+      return this.enriquecerFicha(fichaSkeleton(payload, idiomaOk), userId);
     }
 
     throw new LugarAusenteError();
+  }
+
+  /**
+   * KAN-179: lugar gravado sem `city_id` (seed/Google/OSM) vinha com cityName/cityId
+   * nulos no detalhe, enquanto a lista mostrava a cidade. Resolve pela coordenada
+   * (cidade mais próxima da geografia), sem gravar e sem inventar quando não há.
+   */
+  private async comCidade(lugar: LugarLido, idioma: IdiomaCatalogo): Promise<LugarLido> {
+    if (lugar.cityId || lugar.latitude == null || lugar.longitude == null || !this.catalogo.cidadeMaisProxima) return lugar;
+    let cidade: { id: string; name: string } | null = null;
+    try {
+      cidade = await this.catalogo.cidadeMaisProxima(lugar.latitude, lugar.longitude, idioma);
+    } catch (erro) {
+      this.log.warn(`cidadeMaisProxima falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
+    }
+    if (!cidade) return lugar;
+    return {
+      ...lugar,
+      cityId: cidade.id,
+      cityName: cidade.name,
+      addresses: (lugar.addresses ?? []).map((e) => (e.cityId ? e : { ...e, cityId: cidade.id })),
+    };
   }
 
   /**

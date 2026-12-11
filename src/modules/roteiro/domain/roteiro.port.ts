@@ -27,13 +27,18 @@ export interface ParadaLida {
   endTime?: string | null;
   durationMinutes: number | null;
   done: boolean;
-  enrichmentStatus?: 'skeleton' | 'ready';
+  enrichmentStatus?: 'skeleton' | 'ready' | 'not_found';
+  city?: string | null;
+  style?: string | null;
+  description?: string | null;
+  transition?: boolean;
+  fromCity?: string | null;
+  toCity?: string | null;
   kind?: string | null;
   carrier?: string | null;
   serviceNumber?: string | null;
   originLabel?: string | null;
   destinationLabel?: string | null;
-  description?: string | null;
   estimatedCost?: number | null;
   ticketUrl?: string | null;
   planningStatus?: string | null;
@@ -65,6 +70,7 @@ export interface DiaLido {
   date: string | null;
   title: string | null;
   destinationId: string | null;
+  generationError?: string | null;
   /** Nome da cidade-base do bloco (KAN-207). Paradas podem ser de outra cidade. */
   cityName?: string | null;
   /** KAN-243: 0, 1 ou várias cidades da viagem, na ordem escolhida. */
@@ -78,6 +84,16 @@ export interface DiaLido {
 export interface RoteiroLido {
   id: string | null;
   days: DiaLido[];
+  /**
+   * Job de geração em curso (pending/processing, iniciado há < 20 min), ou null.
+   * O app usa para mostrar «Gerando…» e seguir o SSE mesmo sem ter feito o POST
+   * (reload, outro dispositivo, POST externo) — KAN-170 retrabalho.
+   */
+  generation?:
+    | { jobId: string; status: 'running' }
+    // KAN-194 (QA 10538): o último job falhou e o roteiro não tem paradas → o app mostra o erro e «Tentar de novo».
+    | { jobId: string; status: 'failed'; code: string; message: string }
+    | null;
 }
 
 export interface DiaNovo {
@@ -124,7 +140,7 @@ export type FalhaCidadesLista =
   | { falha: 'cidadeFora'; id: string }
   | { falha: 'cidadesExcesso' };
 
-export type FalhaRoteiro = 'ausente' | 'semEdicao' | 'dia' | 'parada' | 'destino' | 'longa' | 'passado' | 'roteiro' | 'consentimento';
+export type FalhaRoteiro = 'ausente' | 'semEdicao' | 'dia' | 'parada' | 'destino' | 'longa' | 'passado' | 'roteiro' | 'agenteAusente' | 'consentimento';
 
 export type ResultadoCidades = RoteiroLido | FalhaRoteiro | FalhaCidadesLista;
 
@@ -147,6 +163,11 @@ export interface GeracaoLida {
   /** `running` = app deve abrir SSE; `completed` = já preenchido (fallback sync). */
   status: 'running' | 'completed';
   itineraryId: string;
+  /**
+   * Interno (não vai na resposta HTTP): o job já existia (job activo ou Idempotency-Key).
+   * O worker não volta a rodar — senão cada dia era gravado em dobro (KAN-153 retrabalho).
+   */
+  reaproveitado?: boolean;
 }
 
 export interface RoteiroRepositorio {

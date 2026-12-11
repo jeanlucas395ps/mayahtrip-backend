@@ -28,6 +28,7 @@ import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface
 import { RoteiroUseCase } from '../../application/roteiro.use-case';
 import { mensagemCidadesDoDia, MotivoCidadesDoDia } from '../../domain/cidades-do-dia';
 import { contextoDoDia, ContextoDiaLido } from '../../domain/contexto-dia';
+import { mensagemDeErroGeracao } from '../../domain/progresso-geracao';
 import { FalhaCidadesLista, FalhaRoteiro, FalhaTransporte, GeracaoLida, ResultadoCidades, ResultadoParada, RoteiroLido } from '../../domain/roteiro.port';
 import { calcularRotaGoogle } from '../../domain/rota-google';
 import { mensagemTransporte, MotivoTransporte } from '../../domain/transporte';
@@ -164,6 +165,7 @@ export class RoteiroController {
     if (jobs.length === 0) {
       throw new HttpException({ message: 'Job de geração não encontrado.' }, HttpStatus.NOT_FOUND);
     }
+    await this.roteiros.rehidratarGeracao(jobId);
     return new Observable<MessageEvent>((subscriber) => {
       const off = this.roteiros.ouvirGeracao(jobId, (evento) => {
         subscriber.next({ data: evento } as MessageEvent);
@@ -334,6 +336,12 @@ function httpDe(falha: FalhaRoteiro): HttpException {
   if (falha === 'parada') return new HttpException({ message: 'Parada não encontrada.' }, HttpStatus.NOT_FOUND);
   if (falha === 'destino') return new HttpException({ message: 'Destino não encontrado.' }, HttpStatus.NOT_FOUND);
   if (falha === 'roteiro') return new HttpException({ message: 'A viagem ainda não tem roteiro.' }, HttpStatus.NOT_FOUND);
+  if (falha === 'agenteAusente') {
+    return new HttpException(
+      { code: 'agent_missing', message: mensagemDeErroGeracao('agent_missing') },
+      HttpStatus.CONFLICT,
+    );
+  }
   if (falha === 'passado') return new HttpException({ message: 'Viagens que já terminaram não geram roteiro com a IA.' }, HttpStatus.CONFLICT);
   return new HttpException({ message: 'Viagens com mais de 14 dias não geram roteiro automático.' }, HttpStatus.CONFLICT);
 }

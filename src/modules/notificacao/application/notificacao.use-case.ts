@@ -38,8 +38,38 @@ export class NotificacaoUseCase {
       entrada.userId,
       'trip.invite',
       { nome: entrada.nome, viagem: entrada.viagem },
-      { inviteId: entrada.inviteId, tripId: entrada.tripId, tripTitle: entrada.viagem, username: entrada.username?.trim() || '' },
+      {
+        inviteId: entrada.inviteId,
+        tripId: entrada.tripId,
+        tripTitle: entrada.viagem,
+        username: entrada.username?.trim() || '',
+        ...(await this.resumoDaViagem(entrada.tripId)),
+      },
     );
+  }
+
+  /** KAN-174: datas (YYYY-MM-DD) e nº de participantes ativos para o cartão do convite. */
+  private async resumoDaViagem(tripId: string): Promise<Record<string, string>> {
+    if (!tripId) return {};
+    const linhas = await this.dados.query<{ start_date: string | null; end_date: string | null; participants: string | number }[]>(
+      `SELECT to_char(t.start_date, 'YYYY-MM-DD') AS start_date,
+              to_char(t.end_date, 'YYYY-MM-DD') AS end_date,
+              (SELECT count(*) FROM travel.trip_participants p
+                WHERE p.trip_id = t.id AND p.removed_at IS NULL AND p.joined_at IS NOT NULL) AS participants
+         FROM travel.trips t
+        WHERE t.id = $1`,
+      [tripId],
+    );
+    const linha = linhas[0];
+    if (!linha) return {};
+    const resumo: Record<string, string> = {};
+    if (linha.start_date && linha.end_date) {
+      resumo.startDate = String(linha.start_date);
+      resumo.endDate = String(linha.end_date);
+    }
+    const total = Number(linha.participants);
+    if (Number.isFinite(total) && total > 0) resumo.participantCount = String(total);
+    return resumo;
   }
 
   async publicar(userId: string, evento: EventoDeAviso, vars: Record<string, string>, payload: Record<string, string> = {}): Promise<void> {

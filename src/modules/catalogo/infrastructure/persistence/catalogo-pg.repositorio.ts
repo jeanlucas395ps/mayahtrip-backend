@@ -593,6 +593,22 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
       content: linha.content,
     }));
   }
+
+  /** KAN-179: cidade mais próxima (caixa de ±0,5°, distância equiretangular), no idioma pedido. */
+  async cidadeMaisProxima(lat: number, lng: number, idioma: IdiomaCatalogo): Promise<{ id: string; name: string } | null> {
+    const linhas = await this.dados.query<{ id: string; name: string }[]>(
+      `SELECT c.id, COALESCE(tc.translated_name, c.name) AS name
+       FROM geography.cities c
+       LEFT JOIN geography.geographic_translations tc
+         ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $3
+       WHERE c.latitude BETWEEN $1::float8 - 0.5 AND $1::float8 + 0.5
+         AND c.longitude BETWEEN $2::float8 - 0.5 AND $2::float8 + 0.5
+       ORDER BY power(c.latitude - $1::float8, 2) + power((c.longitude - $2::float8) * cos(radians($1::float8)), 2)
+       LIMIT 1`,
+      [lat, lng, idioma],
+    );
+    return linhas[0] ?? null;
+  }
 }
 
 const baseLugar = `

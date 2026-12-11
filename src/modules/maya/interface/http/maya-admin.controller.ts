@@ -3,7 +3,7 @@ import { ApiTags } from '@nestjs/swagger';
 import { IsIn, IsInt, IsNumber, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { SessaoAdminUseCase } from '../../../admin/application/sessao-admin.use-case';
 import { AdminGuard, RequestComAdmin } from '../../../admin/interface/http/guards/admin.guard';
-import { Agente, AgenteNovo, MayaUseCase } from '../../application/maya.use-case';
+import { Agente, AgenteNovo, MayaUseCase, eIndisponivel } from '../../application/maya.use-case';
 
 class AgenteDto {
   @IsString()
@@ -115,6 +115,9 @@ export class MayaAdminController {
   async sandbox(@Param('id') id: string, @Body(corpo(SandboxDto)) dto: SandboxDto): Promise<{ answer: string }> {
     const resposta = await this.maya.sandbox(id, dto.question.trim());
     if (resposta === 'ausente') throw new HttpException({ message: 'Agente não encontrado.' }, HttpStatus.NOT_FOUND);
+    if (eIndisponivel(resposta)) {
+      throw new HttpException({ code: resposta.erro, message: resposta.message }, HttpStatus.SERVICE_UNAVAILABLE);
+    }
     return resposta;
   }
 
