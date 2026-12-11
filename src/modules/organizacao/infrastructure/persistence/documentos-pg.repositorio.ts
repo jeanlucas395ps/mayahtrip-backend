@@ -99,9 +99,9 @@ export class DocumentosPgRepositorio implements DocumentosRepositorio {
     const acesso = await this.acesso(userId, viagemId);
     if (acesso !== 'ok') return acesso;
     await this.dados.query(
-      `INSERT INTO organization.trip_links (trip_id, created_by_user_id, title, url, description)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [viagemId, userId, link.title, link.url, link.description],
+      `INSERT INTO organization.trip_links (trip_id, created_by_user_id, title, url, description, is_shared)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [viagemId, userId, link.title, link.url, link.description, link.isShared],
     );
     return this.montar(viagemId, userId);
   }
@@ -111,10 +111,10 @@ export class DocumentosPgRepositorio implements DocumentosRepositorio {
     if (acesso !== 'ok') return acesso;
     const linhas = await this.dados.query<{ id: string }[]>(
       `UPDATE organization.trip_links
-       SET title = $3, url = $4, description = $5
+       SET title = $3, url = $4, description = $5, is_shared = $6
        WHERE id = $1 AND trip_id = $2
        RETURNING id`,
-      [linkId, viagemId, link.title, link.url, link.description],
+      [linkId, viagemId, link.title, link.url, link.description, link.isShared],
     );
     if (linhasRetornadas(linhas).length === 0) return 'sumido';
     return this.montar(viagemId, userId);
@@ -192,13 +192,22 @@ export class DocumentosPgRepositorio implements DocumentosRepositorio {
     }
     const donoOuSupremo = role === 'owner' || role === 'supreme_traveler';
 
-    const links = await this.dados.query<{ id: string; title: string; url: string; description: string | null }[]>(
-      `SELECT id, title, url, description
-       FROM organization.trip_links
-       WHERE trip_id = $1
-       ORDER BY created_at, id`,
-      [viagemId],
-    );
+    const links =
+      viewerId === null
+        ? await this.dados.query<{ id: string; title: string; url: string; description: string | null; is_shared: boolean }[]>(
+            `SELECT id, title, url, description, is_shared
+             FROM organization.trip_links
+             WHERE trip_id = $1
+             ORDER BY created_at, id`,
+            [viagemId],
+          )
+        : await this.dados.query<{ id: string; title: string; url: string; description: string | null; is_shared: boolean }[]>(
+            `SELECT id, title, url, description, is_shared
+             FROM organization.trip_links
+             WHERE trip_id = $1 AND (is_shared OR created_by_user_id = $2)
+             ORDER BY created_at, id`,
+            [viagemId, viewerId],
+          );
     return {
       documents: documentos.map((linha) => {
         const autor = viewerId !== null && linha.uploaded_by_user_id === viewerId;
@@ -219,7 +228,7 @@ export class DocumentosPgRepositorio implements DocumentosRepositorio {
           canDelete,
         };
       }),
-      links: links.map((linha) => ({ id: linha.id, title: linha.title, url: linha.url, description: linha.description })),
+      links: links.map((linha) => ({ id: linha.id, title: linha.title, url: linha.url, description: linha.description, isShared: linha.is_shared })),
     };
   }
 }

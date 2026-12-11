@@ -16,6 +16,7 @@ export interface LinkLido {
   title: string;
   url: string;
   description: string | null;
+  isShared: boolean;
 }
 
 export interface DocumentosLidos {
@@ -36,9 +37,10 @@ export interface LinkNovo {
   title: string;
   url: string;
   description: string | null;
+  isShared: boolean;
 }
 
-export type FalhaDocumento = 'ausente' | 'proibido' | 'sumido' | 'arquivo' | 'limite';
+export type FalhaDocumento = 'ausente' | 'proibido' | 'sumido' | 'arquivo' | 'limite' | 'url';
 
 export interface DocumentosRepositorio {
   listar(userId: string, viagemId: string): Promise<DocumentosLidos | FalhaDocumento>;

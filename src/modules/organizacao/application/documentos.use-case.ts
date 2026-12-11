@@ -68,14 +68,25 @@ export class DocumentosUseCase {
   }
 
   criarLink(userId: string, viagemId: string, link: LinkNovo): Promise<DocumentosLidos | FalhaDocumento> {
+    if (!urlHttp(link.url)) return Promise.resolve('url');
     return this.documentos.criarLink(userId, viagemId, link);
   }
 
   editarLink(userId: string, viagemId: string, linkId: string, link: LinkNovo): Promise<DocumentosLidos | FalhaDocumento> {
+    if (!urlHttp(link.url)) return Promise.resolve('url');
     return this.documentos.editarLink(userId, viagemId, linkId, link);
   }
 
   excluirLink(userId: string, viagemId: string, linkId: string): Promise<DocumentosLidos | FalhaDocumento> {
     return this.documentos.excluirLink(userId, viagemId, linkId);
+  }
+}
+
+function urlHttp(valor: string): boolean {
+  try {
+    const url = new URL(valor);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
   }
 }

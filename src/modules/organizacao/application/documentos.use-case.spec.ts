@@ -106,6 +106,7 @@ describe('DocumentosUseCase', () => {
     expect(await uc.criarLink('u', 'v', link)).toBe(lidos);
     expect(await uc.editarLink('u', 'v', 'l', link)).toBe(lidos);
     expect(await uc.excluirLink('u', 'v', 'l')).toBe(lidos);
+    expect(await uc.criarLink('u', 'v', { title: 'x', url: 'javascript:alert(1)', description: null, isShared: true })).toBe('url');
     expect(repo.editarLink).toHaveBeenCalledWith('u', 'v', 'l', link);
     expect(repo.excluirLink).toHaveBeenCalledWith('u', 'v', 'l');
   });
