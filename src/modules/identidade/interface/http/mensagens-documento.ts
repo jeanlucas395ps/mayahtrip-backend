@@ -3,9 +3,9 @@ import { MotivoDocumento } from '../../domain/documento';
 
 const MENSAGENS = {
   tipo: {
-    'pt-BR': 'Escolha CPF, CNH, passagem de ônibus ou de avião.',
-    en: 'Choose CPF, CNH, a bus ticket or a flight ticket.',
-    es: 'Elige CPF, CNH, un billete de autobús o de avión.',
+    'pt-BR': 'Escolha um tipo de documento da lista.',
+    en: 'Choose a document type from the list.',
+    es: 'Elige un tipo de documento de la lista.',
   },
   arquivo: {
     'pt-BR': 'Envie uma imagem JPG, PNG, WebP ou um PDF.',

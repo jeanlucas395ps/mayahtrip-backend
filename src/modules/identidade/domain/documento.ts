@@ -2,7 +2,19 @@ export const LIMITE_DOCUMENTO_BYTES = 10 * 1024 * 1024;
 const LIMITE_CODIGO = 4096;
 const LIMITE_NOME = 255;
 
-export type TipoDocumento = 'cpf' | 'cnh' | 'bus_ticket' | 'flight_ticket';
+export type TipoDocumento =
+  | 'cpf'
+  | 'cnh'
+  | 'bus_ticket'
+  | 'flight_ticket'
+  | 'passport'
+  | 'identity_card'
+  | 'visa'
+  | 'travel_insurance'
+  | 'train_ticket'
+  | 'lodging'
+  | 'ticket'
+  | 'other';
 export type CarteiraDocumento = 'google_wallet' | 'apple_wallet';
 export type MotivoDocumento = 'tipo' | 'arquivo' | 'tamanho' | 'carteira' | 'codigo';
 
@@ -26,6 +38,14 @@ const TIPOS: Record<string, TipoDocumento> = {
   cnh: 'cnh',
   onibus: 'bus_ticket',
   aviao: 'flight_ticket',
+  passaporte: 'passport',
+  identidade: 'identity_card',
+  visto: 'visa',
+  seguro: 'travel_insurance',
+  trem: 'train_ticket',
+  hospedagem: 'lodging',
+  ingresso: 'ticket',
+  outro: 'other',
 };
 
 const CARTEIRAS: Record<string, CarteiraDocumento> = {

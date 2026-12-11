@@ -20,7 +20,8 @@ describe('documento pessoal', () => {
 
   it('recusa carteira sem código, tipo fora da lista, arquivo que não é imagem nem PDF e arquivo acima de 10 MB', () => {
     expect(() => prepararDocumento({ ...pdf, tipo: 'aviao', codigo: '  ', carteira: 'apple' })).toThrow(DocumentoInvalidoError);
-    expect(() => prepararDocumento({ ...pdf, tipo: 'passaporte', codigo: '', carteira: '' })).toThrow(DocumentoInvalidoError);
+    expect(prepararDocumento({ ...pdf, tipo: 'passaporte', codigo: '', carteira: '' }).tipo).toBe('passport');
+    expect(() => prepararDocumento({ ...pdf, tipo: 'rg-inventado', codigo: '', carteira: '' })).toThrow(DocumentoInvalidoError);
     expect(() => prepararDocumento({ ...pdf, mime: 'text/plain', tipo: 'cpf', codigo: '', carteira: '' })).toThrow(DocumentoInvalidoError);
     expect(() => prepararDocumento({ ...pdf, bytes: LIMITE_DOCUMENTO_BYTES + 1, tipo: 'cpf', codigo: '', carteira: '' })).toThrow(
       DocumentoInvalidoError,
