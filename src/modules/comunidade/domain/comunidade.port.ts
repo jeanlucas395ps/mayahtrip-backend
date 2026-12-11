@@ -3,7 +3,7 @@ import { PessoaRestrita } from './pessoa-restrita';
 export const COMUNIDADE = Symbol('COMUNIDADE');
 export type { PessoaRestrita };
 
-export type AbaDoFeed = 'para-voce' | 'seguindo' | 'salvos' | 'em-alta';
+export type AbaDoFeed = 'para-voce' | 'seguindo' | 'proximas-viagens' | 'salvos' | 'em-alta';
 export type Visibilidade = 'public' | 'private';
 
 /** Resposta pública/autenticada do feed (array paginado via page/pageSize). Sem e-mail/telefone. */

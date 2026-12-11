@@ -118,7 +118,22 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
         ? `AND (p.user_id = $1 OR EXISTS (SELECT 1 FROM community.user_follows segue WHERE segue.follower_user_id = $1 AND segue.followed_user_id = p.user_id))`
         : aba === 'salvos'
           ? `AND EXISTS (SELECT 1 FROM community.saved_posts salvo WHERE salvo.user_id = $1 AND salvo.post_id = p.id)`
-          : '';
+          : aba === 'proximas-viagens'
+            ? `AND EXISTS (
+                SELECT 1
+                FROM community.post_places marca
+                JOIN catalog.places lugar ON lugar.id = marca.place_id
+                JOIN travel.trip_destinations dest ON dest.city_id = lugar.city_id
+                JOIN travel.trips viagem ON viagem.id = dest.trip_id AND viagem.deleted_at IS NULL AND viagem.is_active
+                JOIN travel.trip_participants pessoa
+                  ON pessoa.trip_id = viagem.id AND pessoa.user_id = $1 AND pessoa.removed_at IS NULL
+                WHERE marca.post_id = p.id
+                  AND (
+                    viagem.end_date IS NULL AND (viagem.start_date IS NULL OR viagem.start_date >= CURRENT_DATE)
+                    OR viagem.end_date >= CURRENT_DATE
+                  )
+              )`
+            : '';
     return this.listar(`WHERE ${VISIVEL} ${extra} ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`, [userId, pageSize, offset]);
   }
 
