@@ -44,7 +44,7 @@ import { LIMITE_MIDIA_AVULSA_BYTES, MSG_MIDIA_REVIEW, opcoesMulterReview } from 
 
 const LIMITE_MULTER = 50 * 1024 * 1024;
 /** Abas públicas sem token: para-voce e em-alta (KAN-119). */
-const ABAS = new Set<AbaDoFeed>(['para-voce', 'seguindo', 'salvos', 'em-alta']);
+const ABAS = new Set<AbaDoFeed>(['para-voce', 'seguindo', 'proximas-viagens', 'salvos', 'em-alta']);
 const ABAS_PUBLICAS = new Set<AbaDoFeed>(['para-voce', 'em-alta']);
 
 @ApiTags('community')
@@ -65,7 +65,10 @@ export class ComunidadeController {
     @Query('pageSize') pageSize?: string,
   ): Promise<FeedResposta> {
     if (!ABAS.has(aba as AbaDoFeed)) {
-      throw new HttpException({ message: 'Escolha Para você, Seguindo, Salvos ou Em alta.' }, HttpStatus.BAD_REQUEST);
+      throw new HttpException(
+        { message: 'Escolha Para você, Seguindo, Próximas viagens, Salvos ou Em alta.' },
+        HttpStatus.BAD_REQUEST,
+      );
     }
     const abaOk = aba as AbaDoFeed;
     if (!ABAS_PUBLICAS.has(abaOk) && !request.contaId) {
