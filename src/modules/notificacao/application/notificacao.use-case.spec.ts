@@ -74,6 +74,19 @@ describe('NotificacaoUseCase', () => {
       expect(banco.executadas('INSERT INTO notification.notifications')[0].parametros[2]).toBe('Convite de Ana');
     });
 
+    it('KAN-329: curtidas desligadas não geram push', async () => {
+      banco
+        .quando('FROM identity.user_preferences', [{ locale: 'pt-BR', notification_channels: { push: { curtidas: false }, email: {} } }])
+        .quando("locale = 'pt-BR'", [MODELO])
+        .quando('locale = $2', [MODELO])
+        .quando('INSERT INTO notification.notifications', [{ id: 'n1' }])
+        .quando('notification_deliveries', [])
+        .quando('notification_events', []);
+      await uc.publicar('u1', 'post.liked', { nome: 'Ana' });
+      expect(banco.executadas("'push', 'skipped'")).toHaveLength(1);
+      expect(banco.executadas("'push', 'pending'")).toHaveLength(0);
+    });
+
     it('sem modelo algum, não grava nada', async () => {
       rotasDePublicacao({ modeloPadrao: [], modeloNoLocale: [] });
       await uc.publicar('u1', 'welcome', {});

@@ -1,5 +1,7 @@
 import { Body, Controller, Get, HttpException, HttpStatus, Inject, Patch, Query, Req, UseGuards, ValidationPipe } from '@nestjs/common';
 import { PreferenciaUseCase, PreferenciaVisivel } from '../../../application/use-cases/preferencia.use-case';
+import { PreferenciaNotificacaoInvalidaError } from '../../../domain/preferencia-notificacao';
+import { PreferenciaViagemInvalidaError } from '../../../domain/preferencia-viagem';
 import { PreferenciaInvalidaError } from '../../../domain/preferencia';
 import { LocaleOficial } from '../../../domain/value-objects/idioma.vo';
 import { EditarPreferenciaDto } from '../dto/preferencia.dto';
@@ -14,6 +16,26 @@ export class PreferenciaController {
   @Get()
   async ver(@Req() request: RequestComConta, @Query('idioma') idioma?: string): Promise<PreferenciaVisivel> {
     return executar(() => this.preferencias.ver(request.contaId, ipDe(request), idiomaPedido(idioma)), localeDe(idioma));
+  }
+
+  @Get('travel')
+  verViagem(@Req() request: RequestComConta) {
+    return this.preferencias.verViagem(request.contaId);
+  }
+
+  @Patch('travel')
+  editarViagem(@Req() request: RequestComConta, @Body() corpo: { ritmo?: string; orcamento?: string; interesses?: string[]; dietas?: string[] }) {
+    return executar(() => this.preferencias.editarViagem(request.contaId, corpo ?? {}), 'pt-BR');
+  }
+
+  @Get('notifications')
+  verNotificacoes(@Req() request: RequestComConta) {
+    return this.preferencias.verCanais(request.contaId);
+  }
+
+  @Patch('notifications')
+  editarNotificacoes(@Req() request: RequestComConta, @Body() corpo: { push?: Record<string, boolean>; email?: Record<string, boolean> }) {
+    return executar(() => this.preferencias.editarCanais(request.contaId, corpo ?? {}), 'pt-BR');
   }
 
   @Patch()
@@ -41,6 +63,9 @@ async function executar<T>(acao: () => Promise<T>, locale: LocaleOficial): Promi
   } catch (erro) {
     if (erro instanceof PreferenciaInvalidaError) {
       throw new HttpException({ message: mensagemPreferencia(erro.motivo, locale) }, HttpStatus.BAD_REQUEST);
+    }
+    if (erro instanceof PreferenciaViagemInvalidaError || erro instanceof PreferenciaNotificacaoInvalidaError) {
+      throw new HttpException({ message: 'Essa preferência não existe.' }, HttpStatus.BAD_REQUEST);
     }
     throw erro;
   }
