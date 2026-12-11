@@ -48,7 +48,9 @@ export interface MalaRepositorio {
   /** Leitura sem checar participação/visibilidade — só para o painel admin (acesso via `AdminGuard`). */
   listarComoAdmin(viagemId: string): Promise<MalasLidas | 'ausente'>;
   adicionar(userId: string, viagemId: string, participanteId: string, item: ItemMalaNovo): Promise<MalasLidas | FalhaMala>;
+  adicionarLote(userId: string, viagemId: string, participanteId: string, itens: ItemMalaNovo[]): Promise<MalasLidas | FalhaMala>;
   editar(userId: string, viagemId: string, itemId: string, item: ItemMalaEditado): Promise<MalasLidas | FalhaMala>;
+  marcar(userId: string, viagemId: string, itemId: string, packed: boolean): Promise<MalasLidas | FalhaMala>;
   remover(userId: string, viagemId: string, itemId: string): Promise<MalasLidas | FalhaMala>;
   esvaziar(userId: string, viagemId: string, participanteId: string): Promise<MalasLidas | FalhaMala>;
   definirVistantes(userId: string, viagemId: string, participanteId: string, vistantes: string[]): Promise<MalasLidas | FalhaMala>;

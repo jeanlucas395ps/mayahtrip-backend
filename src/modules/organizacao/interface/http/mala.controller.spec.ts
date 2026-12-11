@@ -10,7 +10,7 @@ const P1 = '0b8f0f2e-6d1c-4b1a-9a43-6a1a3a5d6c01';
 const P2 = '0b8f0f2e-6d1c-4b1a-9a43-6a1a3a5d6c02';
 
 describe('MalaController (HTTP)', () => {
-  const malas = { listar: vi.fn(), adicionar: vi.fn(), editar: vi.fn(), remover: vi.fn(), esvaziar: vi.fn(), definirVistantes: vi.fn() };
+  const malas = { listar: vi.fn(), adicionar: vi.fn(), adicionarLote: vi.fn(), editar: vi.fn(), marcar: vi.fn(), remover: vi.fn(), esvaziar: vi.fn(), definirVistantes: vi.fn() };
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
 
@@ -35,6 +35,14 @@ describe('MalaController (HTTP)', () => {
     expect((await http().patch('/v1/trips/t1/packing/items/i1').send({ name: 'Casaco', isPacked: true })).status).toBe(200);
     expect(malas.editar).toHaveBeenCalledWith(CONTA_DE_TESTE, 't1', 'i1', expect.objectContaining({ isPacked: true }));
     expect((await http().patch('/v1/trips/t1/packing/items/i1').send({ name: 'Casaco' })).status).toBe(400);
+    expect((await http().patch('/v1/trips/t1/packing/items/i1').send({ packed: true })).status).toBe(200);
+    expect(malas.marcar).toHaveBeenCalledWith(CONTA_DE_TESTE, 't1', 'i1', true);
+  });
+
+  it('KAN-345: grava as sugestões aceitas em lote', async () => {
+    const res = await http().post('/v1/trips/t1/packing/p1/items/lote').send({ items: [{ name: 'Guarda-chuva', notes: 'janeiro' }] });
+    expect(res.status).toBe(201);
+    expect(malas.adicionarLote).toHaveBeenCalledWith(CONTA_DE_TESTE, 't1', 'p1', [expect.objectContaining({ name: 'Guarda-chuva' })]);
   });
 
   it.each([

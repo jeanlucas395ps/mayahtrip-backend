@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { FalhaMala, ItemMalaEditado, MALA, MalaRepositorio, MalasLidas } from '../domain/mala.port';
+import { FalhaMala, ItemMalaEditado, ItemMalaNovo, MALA, MalaRepositorio, MalasLidas } from '../domain/mala.port';
 
 export interface EntradaDeItem {
   name: string;
@@ -21,13 +21,19 @@ export class MalaUseCase {
   }
 
   adicionar(userId: string, viagemId: string, participanteId: string, entrada: EntradaDeItem): Promise<MalasLidas | FalhaMala> {
-    const nome = entrada.name.trim();
-    if (!nome) return Promise.resolve('sumido');
-    return this.malas.adicionar(userId, viagemId, participanteId, {
-      name: nome,
-      quantity: entrada.quantity ?? 1,
-      notes: entrada.notes?.trim() || null,
-    });
+    const item = itemNovo(entrada);
+    if (!item) return Promise.resolve('sumido');
+    return this.malas.adicionar(userId, viagemId, participanteId, item);
+  }
+
+  adicionarLote(userId: string, viagemId: string, participanteId: string, entradas: EntradaDeItem[]): Promise<MalasLidas | FalhaMala> {
+    const itens = entradas.map(itemNovo).filter((item): item is ItemMalaNovo => item !== null);
+    if (itens.length === 0) return Promise.resolve('sumido');
+    return this.malas.adicionarLote(userId, viagemId, participanteId, itens);
+  }
+
+  marcar(userId: string, viagemId: string, itemId: string, packed: boolean): Promise<MalasLidas | FalhaMala> {
+    return this.malas.marcar(userId, viagemId, itemId, packed);
   }
 
   editar(userId: string, viagemId: string, itemId: string, entrada: EntradaDeItem): Promise<MalasLidas | FalhaMala> {
@@ -47,6 +53,12 @@ export class MalaUseCase {
   definirVistantes(userId: string, viagemId: string, participanteId: string, vistantes: string[]): Promise<MalasLidas | FalhaMala> {
     return this.malas.definirVistantes(userId, viagemId, participanteId, vistantes);
   }
+}
+
+function itemNovo(entrada: EntradaDeItem): ItemMalaNovo | null {
+  const nome = entrada.name.trim();
+  if (!nome) return null;
+  return { name: nome, quantity: entrada.quantity ?? 1, notes: entrada.notes?.trim() || null };
 }
 
 function fechar(entrada: EntradaDeItem): ItemMalaEditado | null {
