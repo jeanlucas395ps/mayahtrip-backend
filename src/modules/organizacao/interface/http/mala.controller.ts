@@ -32,6 +32,11 @@ export class MalaController {
     return responder(this.malas.listar(request.contaId, id));
   }
 
+  @Get('suggestions')
+  sugerir(@Req() request: RequestComConta, @Param('id') id: string): Promise<{ items: { name: string; notes: string | null }[] }> {
+    return responderSugestoes(this.malas.sugerir(request.contaId, id));
+  }
+
   @Post(':participantId/items')
   @HttpCode(HttpStatus.CREATED)
   adicionar(
@@ -91,6 +96,14 @@ export class MalaController {
   ): Promise<MalasLidas> {
     return responder(this.malas.definirVistantes(request.contaId, id, participantId, dto.viewerParticipantIds));
   }
+}
+
+async function responderSugestoes(
+  pedido: Promise<{ items: { name: string; notes: string | null }[] } | 'ausente'>,
+): Promise<{ items: { name: string; notes: string | null }[] }> {
+  const resultado = await pedido;
+  if (resultado === 'ausente') throw new HttpException({ message: 'Viagem não encontrada.' }, HttpStatus.NOT_FOUND);
+  return resultado;
 }
 
 async function responder(pedido: Promise<MalasLidas | FalhaMala | 'ausente'>): Promise<MalasLidas> {

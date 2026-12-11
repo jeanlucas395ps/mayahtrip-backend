@@ -1,13 +1,16 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import {
+  ContextoMalaLido,
   FalhaMala,
   ItemMalaEditado,
   ItemMalaNovo,
   MalaDaPessoa,
   MalaRepositorio,
   MalasLidas,
+  SugestoesEmCache,
 } from '../../domain/mala.port';
+import { nomeDocumentoPadrao } from '../../domain/sugerir-mala';
 import { acessoDaViagem } from '../acesso';
 
 interface LinhaMala {
@@ -32,7 +35,93 @@ export class MalaPgRepositorio implements MalaRepositorio {
 
   async listar(userId: string, viagemId: string): Promise<MalasLidas | 'ausente'> {
     if ((await acessoDaViagem(this.dados, viagemId, userId)) === 'ausente') return 'ausente';
+    await this.ajustarDocumento(viagemId);
     return this.montar(userId, viagemId);
+  }
+
+  async contexto(userId: string, viagemId: string): Promise<ContextoMalaLido | 'ausente'> {
+    if ((await acessoDaViagem(this.dados, viagemId, userId)) === 'ausente') return 'ausente';
+    const viagens = await this.dados.query<{ start_date: string | null; end_date: string | null; duration_days: number | null }[]>(
+      `SELECT start_date::text AS start_date, end_date::text AS end_date, duration_days
+       FROM travel.trips WHERE id = $1 AND deleted_at IS NULL AND is_active`,
+      [viagemId],
+    );
+    if (viagens.length === 0) return 'ausente';
+    const destinos = await this.dados.query<{ cidade: string | null }[]>(
+      `SELECT COALESCE(cidade.name, dest.custom_name) AS cidade
+       FROM travel.trip_destinations dest
+       LEFT JOIN geography.cities cidade ON cidade.id = dest.city_id
+       WHERE dest.trip_id = $1
+       ORDER BY dest.sort_order, dest.id`,
+      [viagemId],
+    );
+    const paradas = await this.dados.query<{ title: string | null }[]>(
+      `SELECT s.title
+       FROM itinerary.itinerary_stops s
+       JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
+       JOIN itinerary.trip_itineraries r ON r.id = d.itinerary_id
+       WHERE r.trip_id = $1 AND r.is_active AND s.deleted_at IS NULL
+       ORDER BY d.day_number, s.sort_order
+       LIMIT 12`,
+      [viagemId],
+    );
+    const viagem = viagens[0];
+    const mes = viagem.start_date ? Number(viagem.start_date.slice(5, 7)) : null;
+    let dias = viagem.duration_days ?? 1;
+    if (viagem.start_date && viagem.end_date) {
+      const diff = Math.round((Date.parse(viagem.end_date) - Date.parse(viagem.start_date)) / 86400000) + 1;
+      if (diff > 0) dias = diff;
+    }
+    return {
+      cidades: destinos.map((destino) => destino.cidade ?? '').filter((nome) => nome.length > 0),
+      mes: Number.isFinite(mes) ? mes : null,
+      dias,
+      paradas: paradas.map((parada) => parada.title ?? '').filter((titulo) => titulo.length > 0),
+    };
+  }
+
+  async lerCacheSugestoes(viagemId: string): Promise<SugestoesEmCache | null> {
+    const linhas = await this.dados.query<{ fingerprint: string; items: SugestoesEmCache['items'] }[]>(
+      `SELECT fingerprint, items FROM organization.packing_suggestion_cache WHERE trip_id = $1`,
+      [viagemId],
+    );
+    return linhas[0] ?? null;
+  }
+
+  async gravarCacheSugestoes(viagemId: string, fingerprint: string, items: SugestoesEmCache['items']): Promise<void> {
+    await this.dados.query(
+      `INSERT INTO organization.packing_suggestion_cache (trip_id, fingerprint, items, updated_at)
+       VALUES ($1, $2, $3::jsonb, clock_timestamp())
+       ON CONFLICT (trip_id) DO UPDATE SET fingerprint = EXCLUDED.fingerprint, items = EXCLUDED.items, updated_at = clock_timestamp()`,
+      [viagemId, fingerprint, JSON.stringify(items)],
+    );
+  }
+
+  private async ajustarDocumento(viagemId: string): Promise<void> {
+    const residencia = await this.dados.query<{ iso2: string | null }[]>(
+      `SELECT pais.iso2
+       FROM travel.trips viagem
+       JOIN identity.user_profiles perfil ON perfil.user_id = viagem.owner_user_id
+       LEFT JOIN geography.countries pais ON pais.id = perfil.country_id
+       WHERE viagem.id = $1`,
+      [viagemId],
+    );
+    const destinos = await this.dados.query<{ iso2: string | null }[]>(
+      `SELECT pais.iso2
+       FROM travel.trip_destinations dest
+       JOIN geography.cities cidade ON cidade.id = dest.city_id
+       JOIN geography.countries pais ON pais.id = cidade.country_id
+       WHERE dest.trip_id = $1`,
+      [viagemId],
+    );
+    const nome = nomeDocumentoPadrao(residencia[0]?.iso2 ?? null, destinos.map((destino) => destino.iso2 ?? ''));
+    if (!nome) return;
+    await this.dados.query(
+      `UPDATE organization.trip_packing_items
+       SET name = $2, updated_at = clock_timestamp()
+       WHERE trip_id = $1 AND name = 'RG ou CNH' AND deleted_at IS NULL`,
+      [viagemId, nome],
+    );
   }
 
   async listarComoAdmin(viagemId: string): Promise<MalasLidas | 'ausente'> {
