@@ -749,6 +749,8 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
               s.estimated_cost, s.ticket_url, s.planning_status, s.notes, s.is_alternative,
               s.departure_at, s.arrival_at, s.seat, s.attachment_doc_id, doc.name AS attachment_name,
               s.lodging_moment,
+              COALESCE(s.location_lat, p.latitude)  AS location_lat,
+              COALESCE(s.location_lng, p.longitude) AS location_lng,
               COALESCE((
                 SELECT c.timezone
                 FROM itinerary.itinerary_day_cities dc
@@ -761,6 +763,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
        FROM itinerary.itinerary_stops s
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
        LEFT JOIN organization.trip_documents doc ON doc.id = s.attachment_doc_id AND doc.deleted_at IS NULL
+       LEFT JOIN catalog.places p ON p.id = s.place_id
        WHERE d.itinerary_id = $1 AND s.deleted_at IS NULL${filtroDia}
        ORDER BY s.sort_order, s.id`,
       paramsDia,
@@ -1220,6 +1223,8 @@ function paradaDe(linha: ParadaLinha): ParadaLida {
     notes: linha.notes ?? null,
     isAlternative: linha.is_alternative === true,
     lodgingMoment: linha.lodging_moment ?? null,
+    locationLat: linha.location_lat == null ? null : Number(linha.location_lat),
+    locationLng: linha.location_lng == null ? null : Number(linha.location_lng),
   };
   if (!linha.departure_at && !linha.arrival_at) return base;
   const fuso = linha.fuso || 'UTC';
@@ -1304,6 +1309,8 @@ interface ParadaLinha {
   attachment_name?: string | null;
   fuso?: string | null;
   lodging_moment?: string | null;
+  location_lat?: string | number | null;
+  location_lng?: string | number | null;
 }
 
 function codigoDe(erro: unknown): string | undefined {

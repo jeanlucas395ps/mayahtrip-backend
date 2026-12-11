@@ -54,6 +54,9 @@ export interface ParadaLida {
   lodging?: HospedagemNoItem;
   /** KAN-256: café, pausa, check-in, check-out, pernoite ou outro. */
   lodgingMoment?: string | null;
+  /** KAN-337: coordenadas do lugar, quando disponíveis (do catálogo ou do Google Places). */
+  locationLat?: number | null;
+  locationLng?: number | null;
 }
 
 export interface DeslocamentoLido {
