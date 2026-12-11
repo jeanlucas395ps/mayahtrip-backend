@@ -448,7 +448,7 @@ function transicaoSintetica(de: string, para: string, existentes: AtividadeValid
     city: de,
     style: 'transporte',
     durationMinutes: duracao,
-    estimatedCost: 0,
+    estimatedCost: null,
     tips: [],
     locationName: null,
     locationAddress: null,

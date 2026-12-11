@@ -8,7 +8,7 @@ export type AtividadeValida = {
   city: string;
   style: string;
   durationMinutes: number;
-  estimatedCost: number;
+  estimatedCost: number | null;
   tips: string[];
   locationName: string | null;
   locationAddress: string | null;
@@ -88,8 +88,15 @@ export function validarAtividade(bruta: unknown, cityDoDia: string | null): Ativ
   const time = normalizarHorario(item.time);
   const title = texto(item.title);
   if (!time || !title) return null;
-  const cost = numeroOuZero(item.estimated_cost ?? item.estimatedCost);
-  if (cost === null || cost < 0) return null;
+  const rawCost = item.estimated_cost ?? item.estimatedCost;
+  let cost: number | null;
+  if (rawCost == null || rawCost === '') {
+    cost = null;
+  } else {
+    const n = typeof rawCost === 'number' ? rawCost : Number(rawCost);
+    cost = Number.isFinite(n) ? (n > 0 ? n : n === 0 ? null : n) : null;
+  }
+  if (cost !== null && cost < 0) return null;
   const coords = coordenadasDe(item.location);
   if (coords === 'invalido') return null;
   const location = item.location && typeof item.location === 'object' ? (item.location as Record<string, unknown>) : {};
@@ -247,7 +254,7 @@ export function fallbackDiaLivre(city: string, destino: string): AtividadeValida
       city: cidade,
       style: 'outros',
       durationMinutes: 180,
-      estimatedCost: 0,
+      estimatedCost: null,
       tips: [],
       locationName: null,
       locationAddress: null,
@@ -322,11 +329,6 @@ function coordenadasDe(
   return { lat: nLat, lng: nLng };
 }
 
-function numeroOuZero(valor: unknown): number | null {
-  if (valor == null || valor === '') return 0;
-  const n = typeof valor === 'number' ? valor : Number(valor);
-  return Number.isFinite(n) ? n : null;
-}
 
 function dicasDe(valor: unknown): string[] {
   if (!Array.isArray(valor)) return [];

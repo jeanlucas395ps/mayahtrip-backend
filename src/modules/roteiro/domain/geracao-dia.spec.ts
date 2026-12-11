@@ -56,6 +56,9 @@ describe('geracao-dia', () => {
     expect(validarAtividade({ time: '09:00', title: '  ', city }, city)).toBeNull();
     expect(validarAtividade({ time: '09:00', title: 'A', city, estimated_cost: -1 }, city)).toBeNull();
     expect(validarAtividade({ time: '09:00', title: 'A', city, location: { coordinates: { lat: 'x', lng: 1 } } }, city)).toBeNull();
+    // KAN-335: estimated_cost = 0 → null (nunca "Grátis" por default)
+    expect(validarAtividade({ time: '09:00', title: 'Museu Nacional', city }, city)).toMatchObject({ estimatedCost: null });
+    expect(validarAtividade({ time: '09:00', title: 'Museu Nacional', city, estimated_cost: 0 }, city)).toMatchObject({ estimatedCost: null });
     const ok = validarAtividade(
       {
         time: '14:30',

@@ -521,5 +521,13 @@ describe('ResolucaoLugarService (KAN-192)', () => {
     it('a chave do cache usa o prefixo v3', async () => {
       expect(chaveDe()).toContain('roteiro:place:v3:');
     });
+
+    it('KAN-335: SQL de candidatos exclui nomes com prefixo [', async () => {
+      sql(['FROM catalog.places', []], ['UPDATE itinerary.itinerary_stops', []]);
+      await servico().resolverParada(parada, [cidade]);
+      const chamada = query.mock.calls.find((c) => String(c[0]).includes('FROM catalog.places') && String(c[0]).includes("NOT LIKE"));
+      expect(chamada).toBeDefined();
+      expect(String(chamada?.[0])).toContain("NOT LIKE '[%'");
+    });
   });
 });
