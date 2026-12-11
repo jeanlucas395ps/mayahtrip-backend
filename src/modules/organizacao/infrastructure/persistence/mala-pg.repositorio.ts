@@ -56,6 +56,39 @@ export class MalaPgRepositorio implements MalaRepositorio {
     return this.montar(userId, viagemId);
   }
 
+  async adicionarLote(userId: string, viagemId: string, participanteId: string, itens: ItemMalaNovo[]): Promise<MalasLidas | FalhaMala> {
+    const dono = await this.podeEditar(userId, viagemId, participanteId);
+    if (dono !== 'ok') return dono;
+    const grupos = await this.dados.query<{ id: string }[]>(
+      `SELECT id FROM organization.packing_categories WHERE is_active ORDER BY sort_order DESC, name DESC LIMIT 1`,
+    );
+    if (grupos.length === 0) return 'categoria';
+    await this.dados.transaction(async (tx) => {
+      for (const item of itens) {
+        await tx.query(
+          `INSERT INTO organization.trip_packing_items (trip_id, participant_id, category_id, name, quantity, notes)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [viagemId, participanteId, grupos[0].id, item.name, item.quantity, item.notes],
+        );
+      }
+    });
+    return this.montar(userId, viagemId);
+  }
+
+  async marcar(userId: string, viagemId: string, itemId: string, packed: boolean): Promise<MalasLidas | FalhaMala> {
+    const dono = await this.donoDoItem(userId, viagemId, itemId);
+    if (dono !== 'ok') return dono;
+    const linhas = await this.dados.query<{ id: string }[]>(
+      `UPDATE organization.trip_packing_items
+       SET is_packed = $3, updated_at = clock_timestamp()
+       WHERE id = $1 AND trip_id = $2 AND deleted_at IS NULL
+       RETURNING id`,
+      [itemId, viagemId, packed],
+    );
+    if (linhas.length === 0) return 'sumido';
+    return this.montar(userId, viagemId);
+  }
+
   async editar(userId: string, viagemId: string, itemId: string, item: ItemMalaEditado): Promise<MalasLidas | FalhaMala> {
     const dono = await this.donoDoItem(userId, viagemId, itemId);
     if (dono !== 'ok') return dono;
