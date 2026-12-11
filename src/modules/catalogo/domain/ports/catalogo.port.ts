@@ -67,8 +67,6 @@ export interface LugarBuscado {
   googlePhotoReference?: string | null;
 }
 
-/** São Paulo — fallback quando o usuário recusa localização. */
-export const GEO_FALLBACK_SAO_PAULO = { lat: -23.5505, lng: -46.6333 } as const;
 
 export interface BuscaLugaresOpcoes {
   texto: string;

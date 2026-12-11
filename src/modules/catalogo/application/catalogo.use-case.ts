@@ -20,7 +20,6 @@ import {
   CatalogoRepositorio,
   DicaLida,
   DistribuicaoNota,
-  GEO_FALLBACK_SAO_PAULO,
   IdiomaCatalogo,
   LugarBuscado,
   LugarLido,
@@ -125,8 +124,17 @@ export class CatalogoUseCase {
     const idiomaOk = idiomaDe(idioma);
     const pagina = paginaDe(page);
     const tamanho = tamanhoDe(pageSize);
+
+    // KAN-356: sem coordenadas válidas e sem texto, não há como fazer busca por proximidade.
+    if (!coordenadas && busca.length === 0) {
+      return { items: [], total: 0, page: pagina, pageSize: tamanho };
+    }
+
+    // Para buscas de texto sem localização, usamos 0,0 (sem viés geográfico).
+    const geo = coordenadas ?? { lat: 0, lng: 0 };
+
     if (userId && busca.length >= 2 && pagina === 1) {
-      void this.registrarBusca(userId, busca, coordenadas.lat, coordenadas.lng);
+      void this.registrarBusca(userId, busca, geo.lat, geo.lng);
     }
 
     const nomePedido = (ancora?.nome ?? cidadeTxt).trim();
@@ -144,8 +152,8 @@ export class CatalogoUseCase {
       idioma: idiomaOk,
       page: pagina,
       pageSize: tamanho,
-      lat: coordenadas.lat,
-      lng: coordenadas.lng,
+      lat: geo.lat,
+      lng: geo.lng,
     });
     const cached = await this.cache.ler(chaveCache);
     if (cached) return soDaCidade(apresentarPagina(cached));
@@ -153,16 +161,16 @@ export class CatalogoUseCase {
     const googlePage =
       busca.length === 0
         ? await this.google.nearby({
-            lat: coordenadas.lat,
-            lng: coordenadas.lng,
+            lat: geo.lat,
+            lng: geo.lng,
             idioma: idiomaOk,
             page: pagina,
             pageSize: tamanho,
           })
         : await this.google.textSearch({
             query: busca,
-            lat: coordenadas.lat,
-            lng: coordenadas.lng,
+            lat: geo.lat,
+            lng: geo.lng,
             idioma: idiomaOk,
             page: pagina,
             pageSize: tamanho,
@@ -172,15 +180,15 @@ export class CatalogoUseCase {
     if (googlePage.items.length === 0) {
       // Google sem billing/key/erro → OSM (digitação) ou base local (nearby vazio).
       if (busca.length > 0) {
-        return soDaCidade(await this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, coordenadas));
+        return soDaCidade(await this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, geo));
       }
       const local = await this.catalogo.buscar({
         texto: '',
         idioma: idiomaOk,
         page: pagina,
         pageSize: tamanho,
-        lat: coordenadas.lat,
-        lng: coordenadas.lng,
+        lat: geo.lat,
+        lng: geo.lng,
       });
       const apresentado = soDaCidade(apresentarPagina(local));
       await this.cache.gravar(chaveCache, apresentado);
@@ -189,7 +197,7 @@ export class CatalogoUseCase {
 
     const items: LugarBuscado[] = [];
     for (const hit of googlePage.items) {
-      items.push(await this.deGoogleHit(hit, idiomaOk, coordenadas));
+      items.push(await this.deGoogleHit(hit, idiomaOk, geo));
     }
 
     const paginaOut = soDaCidade(apresentarPagina({
@@ -1174,11 +1182,11 @@ function itensDaCidade(items: LugarBuscado[], nome: string): LugarBuscado[] {
 function coordenadasDe(
   lat: string | number | undefined,
   lng: string | number | undefined,
-): { lat: number; lng: number } {
+): { lat: number; lng: number } | null {
   const la = Number(lat);
   const lo = Number(lng);
   if (!Number.isFinite(la) || !Number.isFinite(lo) || Math.abs(la) > 90 || Math.abs(lo) > 180) {
-    return { lat: GEO_FALLBACK_SAO_PAULO.lat, lng: GEO_FALLBACK_SAO_PAULO.lng };
+    return null;
   }
   return { lat: la, lng: lo };
 }

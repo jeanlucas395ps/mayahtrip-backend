@@ -116,7 +116,14 @@ describe('CatalogoUseCase', () => {
       expect(google.nearby).not.toHaveBeenCalled();
     });
 
-    it('nearby devolve hits Google mesmo sem cidade (city opcional)', async () => {
+    it('KAN-356: nearby sem coordenadas válidas retorna lista vazia (sem fallback para SP)', async () => {
+      // coords 'zz'/'yy' são inválidas → sem fallback de SP → página vazia
+      const r = await uc.buscar(undefined, 'xx', 'abc', '999', 'zz', 'yy');
+      expect(google.nearby).not.toHaveBeenCalled();
+      expect(r).toEqual({ items: [], total: 0, page: 1, pageSize: 50 });
+    });
+
+    it('nearby devolve hits Google com coordenadas válidas', async () => {
       google.nearby.mockResolvedValue({
         items: [hit(), hit({ placeId: 'g2', photoReference: null, rating: null, userRatingsTotal: null, address: null })],
         total: 2,
@@ -124,8 +131,8 @@ describe('CatalogoUseCase', () => {
       });
       catalogo.cidadeMaisProxima.mockResolvedValue(null);
       catalogo.enfileirarUpsertOsm.mockRejectedValueOnce(new Error('outbox'));
-      const r = await uc.buscar(undefined, 'xx', 'abc', '999', 'zz', 'yy');
-      expect(google.nearby).toHaveBeenCalledWith(expect.objectContaining({ lat: -23.5505, idioma: 'pt-BR', page: 1, pageSize: 50 }));
+      const r = await uc.buscar(undefined, 'xx', 'abc', '999', -23.5, -46.6);
+      expect(google.nearby).toHaveBeenCalledWith(expect.objectContaining({ lat: -23.5, idioma: 'pt-BR', page: 1, pageSize: 50 }));
       expect(r.items).toHaveLength(1);
       expect(r.items[0]).toMatchObject({ source: 'google_places', cityName: null, name: 'Praça' });
       expect(catalogo.buscar).not.toHaveBeenCalled();
@@ -241,7 +248,7 @@ describe('CatalogoUseCase', () => {
     it('sem resultado do Google e sem texto cai na base local e cacheia', async () => {
       google.nearby.mockResolvedValue({ items: [], total: 0, temMais: false });
       catalogo.buscar.mockResolvedValue(pagina([{ id: 'l', cityName: 'Rio' }]));
-      expect(await uc.buscar('', 'pt-BR', 1, 10)).toEqual(pagina([{ id: 'l', cityName: 'Rio' }]));
+      expect(await uc.buscar('', 'pt-BR', 1, 10, -22.9, -43.2)).toEqual(pagina([{ id: 'l', cityName: 'Rio' }]));
       expect(cache.gravar).toHaveBeenCalledOnce();
     });
 
