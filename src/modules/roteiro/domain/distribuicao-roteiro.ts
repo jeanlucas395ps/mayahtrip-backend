@@ -406,6 +406,23 @@ export function redistribuirParadasSugeridas(entrada: {
 
   if (ritmo === 'tranquilo') encurtarDiaComParadaLonga(filas);
 
+  // KAN-334: deduplica placeId e título normalizado entre dias antes de emitir o plano
+  const usadosPlaceId = new Set<string>();
+  const usadosTitulo = new Set<string>();
+  for (const [dayNumber, lista] of filas) {
+    filas.set(
+      dayNumber,
+      lista.filter((item) => {
+        if (item.placeId && usadosPlaceId.has(item.placeId)) return false;
+        const chave = normalizarChaveLugar(item.title);
+        if (usadosTitulo.has(chave)) return false;
+        if (item.placeId) usadosPlaceId.add(item.placeId);
+        usadosTitulo.add(chave);
+        return true;
+      }),
+    );
+  }
+
   const plano: ParadaPlanejada[] = [];
   for (let dayNumber = 1; dayNumber <= dias; dayNumber += 1) {
     const lista = filas.get(dayNumber) ?? [];
