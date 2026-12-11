@@ -321,7 +321,8 @@ export class ResolucaoLugarService {
       FROM catalog.places p
       LEFT JOIN catalog.place_external_references r
         ON r.place_id = p.id AND r.provider = 'google_places'
-      WHERE p.status = 'active'`;
+      WHERE p.status = 'active'
+        AND p.name NOT LIKE '[%'`;
     const filtroCidade = cityId ? ' AND p.city_id = $1' : '';
     const base = cityId ? [cityId] : [];
     const n = base.length;
