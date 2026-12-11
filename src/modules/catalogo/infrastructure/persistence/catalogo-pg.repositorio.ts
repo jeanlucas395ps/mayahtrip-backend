@@ -82,7 +82,7 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
        LEFT JOIN geography.cities c ON c.id = p.city_id
        LEFT JOIN geography.geographic_translations tc
          ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $1
-       WHERE p.status = 'active' ${filtroTexto('$2')}`,
+       WHERE p.status = 'active' AND p.is_listed = true ${filtroTexto('$2')}`,
       temBusca ? [idioma, comoBusca(texto)] : [idioma],
     );
 
@@ -111,7 +111,7 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
          LEFT JOIN geography.geographic_translations tc
            ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $1
          LEFT JOIN catalog.place_ratings_summary rs ON rs.place_id = p.id
-         WHERE p.status = 'active'
+         WHERE p.status = 'active' AND p.is_listed = true
            ${filtroTexto(qList ?? "''")}
        )
        SELECT id, slug, name, description, latitude, longitude, website_url, phone, city_id, city_name,
@@ -211,10 +211,15 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
       })),
     };
 
+    // KAN-357: is_listed = true apenas se o lugar tem fotos ou categoria válida.
+    const temFotos = (payload.fotosValidadas ?? []).length > 0;
+    const temCategoria = !!payload.categorySlug && payload.categorySlug !== 'custom';
+    const isListed = temFotos || temCategoria;
+
     await this.dados.query(
       `INSERT INTO catalog.places
-         (id, city_id, slug, name, description, latitude, longitude, website_url, phone, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active')
+         (id, city_id, slug, name, description, latitude, longitude, website_url, phone, status, is_listed)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active', $10)
        ON CONFLICT (id) DO UPDATE
          SET name = EXCLUDED.name,
              description = COALESCE(EXCLUDED.description, catalog.places.description),
@@ -223,6 +228,7 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
              website_url = COALESCE(EXCLUDED.website_url, catalog.places.website_url),
              phone = COALESCE(EXCLUDED.phone, catalog.places.phone),
              city_id = COALESCE(EXCLUDED.city_id, catalog.places.city_id),
+             is_listed = EXCLUDED.is_listed OR catalog.places.is_listed,
              updated_at = clock_timestamp()`,
       [
         placeId,
@@ -234,6 +240,7 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
         payload.lng,
         payload.website ?? null,
         payload.phone ?? null,
+        isListed,
       ],
     );
 
@@ -349,17 +356,23 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
         [placeId],
       );
       let ordem = 0;
+      const refsSeen = new Set<string>();
       for (const foto of payload.fotosValidadas) {
+        const ref = foto.reference ?? null;
+        // KAN-357: deduplicar por referência Google para evitar a mesma foto repetida.
+        if (ref && refsSeen.has(ref)) continue;
+        if (ref) refsSeen.add(ref);
         const midiaId = idEstavelGoogle(`media:${externalId}:${foto.url}`);
         await this.dados.query(
           `INSERT INTO catalog.place_media
-             (id, place_id, media_type, external_url, attribution, sort_order)
-           VALUES ($1, $2, 'photo', $3, 'Google Places', $4)
+             (id, place_id, media_type, external_url, attribution, sort_order, google_photo_reference)
+           VALUES ($1, $2, 'photo', $3, 'Google Places', $4, $5)
            ON CONFLICT (id) DO UPDATE
              SET external_url = EXCLUDED.external_url,
                  attribution = EXCLUDED.attribution,
-                 sort_order = EXCLUDED.sort_order`,
-          [midiaId, placeId, foto.url, ordem++],
+                 sort_order = EXCLUDED.sort_order,
+                 google_photo_reference = EXCLUDED.google_photo_reference`,
+          [midiaId, placeId, foto.url, ordem++, ref],
         );
       }
     }
