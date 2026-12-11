@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { CarteiraDocumento, TipoDocumento } from '../../../domain/documento';
-import { DocumentoGravado, DocumentoNovo, DocumentoRepositorio } from '../../../domain/ports/documento-repositorio.port';
+import { AnexoDeViagem, DocumentoGravado, DocumentoNovo, DocumentoRepositorio } from '../../../domain/ports/documento-repositorio.port';
 
 interface LinhaDocumento {
   id: string;
@@ -58,6 +58,50 @@ export class DocumentoTypeOrmRepositorio implements DocumentoRepositorio {
       [userId, id],
     );
     return linhas[0] ? paraDocumento(linhas[0]) : null;
+  }
+
+  async renomear(userId: string, id: string, nome: string): Promise<DocumentoGravado | null> {
+    const resultado = await this.dados.query<LinhaDocumento[]>(
+      `UPDATE identity.user_documents
+       SET file_name = $3
+       WHERE user_id = $1 AND id = $2 AND deleted_at IS NULL
+       RETURNING ${COLUNAS}`,
+      [userId, id, nome],
+    );
+    const linhas = Array.isArray(resultado[0]) ? (resultado[0] as LinhaDocumento[]) : resultado;
+    return linhas[0] ? paraDocumento(linhas[0]) : null;
+  }
+
+  async anexarNaViagem(anexo: AnexoDeViagem): Promise<boolean> {
+    const acesso = await this.dados.query<{ id: string }[]>(
+      `SELECT t.id
+       FROM travel.trips t
+       WHERE t.id = $1 AND t.deleted_at IS NULL AND t.is_active
+         AND (
+           t.owner_user_id = $2
+           OR EXISTS (
+             SELECT 1 FROM travel.trip_participants p
+             WHERE p.trip_id = t.id AND p.user_id = $2 AND p.removed_at IS NULL
+           )
+         )
+       LIMIT 1`,
+      [anexo.viagemId, anexo.userId],
+    );
+    if (!acesso[0]) return false;
+    const contagem = await this.dados.query<{ total: string }[]>(
+      `SELECT count(*)::text AS total
+       FROM organization.trip_documents
+       WHERE trip_id = $1 AND uploaded_by_user_id = $2 AND deleted_at IS NULL`,
+      [anexo.viagemId, anexo.userId],
+    );
+    if (Number(contagem[0]?.total ?? 0) >= 10) return false;
+    await this.dados.query(
+      `INSERT INTO organization.trip_documents
+         (trip_id, uploaded_by_user_id, name, document_type, storage_key, mime_type, file_size, is_shared)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, false)`,
+      [anexo.viagemId, anexo.userId, anexo.nome, anexo.tipo, anexo.storageKey, anexo.mime, anexo.bytes],
+    );
+    return true;
   }
 
   async excluir(userId: string, id: string): Promise<string | null> {
