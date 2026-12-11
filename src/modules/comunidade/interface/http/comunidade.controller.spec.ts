@@ -39,6 +39,8 @@ describe('ComunidadeController (HTTP)', () => {
       expect(uc.feed).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'para-voce', undefined, undefined);
       await http().get('/v1/feed?aba=seguindo');
       expect(uc.feed).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'seguindo', undefined, undefined);
+      await http().get('/v1/feed?aba=proximas-viagens');
+      expect(uc.feed).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'proximas-viagens', undefined, undefined);
       await http().get('/v1/feed?aba=salvos');
       expect(uc.feed).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'salvos', undefined, undefined);
       await http().get('/v1/feed?aba=em-alta&page=1&pageSize=4');
@@ -67,6 +69,7 @@ describe('ComunidadeController (HTTP)', () => {
       expect(uc.feed).toHaveBeenLastCalledWith(null, 'em-alta', '1', '4');
 
       expect((await http().get('/v1/feed?aba=seguindo')).status).toBe(401);
+      expect((await http().get('/v1/feed?aba=proximas-viagens')).status).toBe(401);
       expect((await http().get('/v1/feed?aba=salvos')).status).toBe(401);
       // Escritas (likes/salvar/seguir/comentar) ficam sob AccessTokenGuard no método — ver e2e.
     });
@@ -74,7 +77,7 @@ describe('ComunidadeController (HTTP)', () => {
     it('aba desconhecida é 400', async () => {
       const res = await http().get('/v1/feed?aba=populares');
       expect(res.status).toBe(400);
-      expect(res.body.message).toBe('Escolha Para você, Seguindo, Salvos ou Em alta.');
+      expect(res.body.message).toBe('Escolha Para você, Seguindo, Próximas viagens, Salvos ou Em alta.');
       expect(uc.feed).not.toHaveBeenCalled();
     });
   });
