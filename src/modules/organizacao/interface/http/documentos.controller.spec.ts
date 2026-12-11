@@ -107,12 +107,12 @@ describe('DocumentosController (HTTP)', () => {
     it('cria (201) aparando título/URL e anulando descrição vazia', async () => {
       const res = await http().post('/v1/trips/t1/links').send({ title: ' Seguro ', url: ' https://s.com ', description: '  ' });
       expect(res.status).toBe(201);
-      expect(docs.criarLink).toHaveBeenCalledWith(CONTA_DE_TESTE, 't1', { title: 'Seguro', url: 'https://s.com', description: null });
+      expect(docs.criarLink).toHaveBeenCalledWith(CONTA_DE_TESTE, 't1', { title: 'Seguro', url: 'https://s.com', description: null, isShared: true });
     });
 
     it('edita e exclui', async () => {
       await http().patch('/v1/trips/t1/links/l1').send({ title: 'T', url: 'https://u', description: ' d ' });
-      expect(docs.editarLink).toHaveBeenCalledWith(CONTA_DE_TESTE, 't1', 'l1', { title: 'T', url: 'https://u', description: 'd' });
+      expect(docs.editarLink).toHaveBeenCalledWith(CONTA_DE_TESTE, 't1', 'l1', { title: 'T', url: 'https://u', description: 'd', isShared: true });
       await http().delete('/v1/trips/t1/links/l1');
       expect(docs.excluirLink).toHaveBeenCalledWith(CONTA_DE_TESTE, 't1', 'l1');
     });
