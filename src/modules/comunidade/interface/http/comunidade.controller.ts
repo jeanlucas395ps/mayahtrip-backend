@@ -34,7 +34,9 @@ import { ComunidadeUseCase, ReferenciaMidia } from '../../application/comunidade
 import {
   AbaDoFeed,
   ComentarioLido,
+  CurtidaLida,
   FalhaComunidade,
+  PessoaBusca,
   FeedResposta,
   PublicacaoLida,
   ViewRegistrada,
@@ -225,6 +227,49 @@ export class ComunidadeController {
   @HttpCode(HttpStatus.CREATED)
   comentar(@Req() request: RequestComConta, @Param('id') id: string, @Body(corpo(ComentarioDto)) dto: ComentarioDto): Promise<ComentarioLido[]> {
     return responder(this.comunidade.comentar(request.contaId, id, dto.content, dto.parentId ?? null));
+  }
+
+  @Patch('comments/:id')
+  @UseGuards(AccessTokenGuard)
+  editarComentario(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Body(corpo(ComentarioDto)) dto: ComentarioDto,
+  ): Promise<ComentarioLido[]> {
+    return responder(this.comunidade.editarComentario(request.contaId, id, dto.content));
+  }
+
+  @Get('posts/:id/likes')
+  @UseGuards(AccessTokenGuard)
+  curtidas(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ): Promise<CurtidaLida[]> {
+    return responder(this.comunidade.curtidas(request.contaId, id, page, pageSize));
+  }
+
+  @Get('people/search')
+  @UseGuards(AccessTokenOpcionalGuard)
+  buscarPessoas(
+    @Req() request: RequestComContaOpcional,
+    @Query('q') q = '',
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ): Promise<PessoaBusca[]> {
+    return this.comunidade.buscarPessoas(request.contaId, q, page, pageSize);
+  }
+
+  @Get('people/:id/posts')
+  @UseGuards(AccessTokenOpcionalGuard)
+  postsDaPessoa(
+    @Req() request: RequestComContaOpcional,
+    @Param('id') id: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ): Promise<PublicacaoLida[]> {
+    return responder(this.comunidade.postsDe(request.contaId, id, page, pageSize));
   }
 
   @Delete('comments/:id')

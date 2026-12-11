@@ -183,6 +183,25 @@ export class ComunidadeUseCase {
     return this.comunidade.apagarComentario(userId, commentId);
   }
 
+  async editarComentario(userId: string, commentId: string, content: string): Promise<ComentarioLido[] | FalhaComunidade> {
+    const texto = content.trim();
+    if (!texto) return 'vazio';
+    if (this.moderacao.recusado(texto)) return 'conteudo';
+    return this.comunidade.editarComentario(userId, commentId, texto);
+  }
+
+  curtidas(userId: string, postId: string, page?: string, pageSize?: string) {
+    return this.comunidade.curtidas(userId, postId, paginacaoDe(page, pageSize));
+  }
+
+  postsDe(userId: string | null, authorId: string, page?: string, pageSize?: string) {
+    return this.comunidade.postsDe(userId, authorId, paginacaoDe(page, pageSize));
+  }
+
+  buscarPessoas(userId: string | null, q: string, page?: string, pageSize?: string) {
+    return this.comunidade.buscarPessoas(userId, q, paginacaoDe(page, pageSize));
+  }
+
   curtirComentario(userId: string, commentId: string, ativo: boolean): Promise<'ok' | FalhaComunidade> {
     return this.comunidade.curtirComentario(userId, commentId, ativo);
   }

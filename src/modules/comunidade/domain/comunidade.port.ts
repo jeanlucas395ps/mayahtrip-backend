@@ -76,11 +76,30 @@ export interface ComentarioLido {
   id: string;
   authorId: string;
   username: string;
+  displayName: string;
   content: string;
   parentId: string | null;
   likeCount: number;
   liked: boolean;
+  edited: boolean;
+  removed: boolean;
   replies: ComentarioLido[];
+}
+
+export interface CurtidaLida {
+  userId: string;
+  username: string;
+  displayName: string;
+  following: boolean;
+  requested: boolean;
+}
+
+export interface PessoaBusca {
+  userId: string;
+  username: string;
+  displayName: string;
+  city: string | null;
+  isPrivate: boolean;
 }
 
 export interface PublicacaoNova {
@@ -159,6 +178,10 @@ export interface ComunidadeRepositorio {
   comentarios(userId: string, postId: string): Promise<ComentarioLido[] | FalhaComunidade>;
   comentar(userId: string, postId: string, content: string, parentId: string | null): Promise<ComentarioLido[] | FalhaComunidade>;
   apagarComentario(userId: string, commentId: string): Promise<'ok' | FalhaComunidade>;
+  editarComentario(userId: string, commentId: string, content: string): Promise<ComentarioLido[] | FalhaComunidade>;
+  curtidas(userId: string, postId: string, paginacao?: FeedPaginacao): Promise<CurtidaLida[] | FalhaComunidade>;
+  postsDe(userId: string | null, authorId: string, paginacao?: FeedPaginacao): Promise<PublicacaoLida[] | FalhaComunidade>;
+  buscarPessoas(userId: string | null, q: string, paginacao?: FeedPaginacao): Promise<PessoaBusca[]>;
   curtirComentario(userId: string, commentId: string, ativo: boolean): Promise<'ok' | FalhaComunidade>;
   seguir(userId: string, alvoId: string): Promise<'segue' | 'pedido' | FalhaComunidade>;
   deixarDeSeguir(userId: string, alvoId: string): Promise<'ok' | FalhaComunidade>;

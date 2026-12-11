@@ -10,6 +10,8 @@ import {
   AvaliacaoNova,
   ComentarioLido,
   ComunidadeRepositorio,
+  CurtidaLida,
+  PessoaBusca,
   DenunciaNova,
   EdicaoPublicacao,
   FalhaComunidade,
@@ -498,21 +500,147 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
   }
 
   async apagarComentario(userId: string, commentId: string): Promise<'ok' | FalhaComunidade> {
-    const linhas = await this.dados.query<{ user_id: string; author_id: string; post_id: string }[]>(
-      `SELECT comentario.user_id, publicacao.user_id AS author_id, comentario.post_id
+    const linhas = await this.dados.query<{ user_id: string; author_id: string; respostas: string }[]>(
+      `SELECT comentario.user_id, publicacao.user_id AS author_id,
+              (SELECT count(*) FROM community.comments resposta
+                WHERE resposta.parent_comment_id = comentario.id AND resposta.deleted_at IS NULL)::text AS respostas
        FROM community.comments comentario
        JOIN community.posts publicacao ON publicacao.id = comentario.post_id
-       WHERE comentario.id = $1 AND comentario.deleted_at IS NULL`,
+       WHERE comentario.id = $1 AND comentario.deleted_at IS NULL AND comentario.removed_at IS NULL`,
       [commentId],
     );
     if (linhas.length === 0) return 'ausente';
     if (linhas[0].user_id !== userId && linhas[0].author_id !== userId) return 'proibido';
+    if (Number(linhas[0].respostas) > 0) {
+      await this.dados.query(
+        `UPDATE community.comments
+         SET removed_at = clock_timestamp(), content = '', updated_at = clock_timestamp()
+         WHERE id = $1`,
+        [commentId],
+      );
+      return 'ok';
+    }
     await this.dados.query(
-      `UPDATE community.comments SET deleted_at = clock_timestamp(), updated_at = clock_timestamp()
-       WHERE id = $1 OR parent_comment_id = $1`,
+      `UPDATE community.comments SET deleted_at = clock_timestamp(), updated_at = clock_timestamp() WHERE id = $1`,
       [commentId],
     );
     return 'ok';
+  }
+
+  async editarComentario(userId: string, commentId: string, content: string): Promise<ComentarioLido[] | FalhaComunidade> {
+    const linhas = await this.dados.query<{ post_id: string; user_id: string }[]>(
+      `UPDATE community.comments
+       SET content = $3, edited_at = clock_timestamp(), updated_at = clock_timestamp()
+       WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL AND removed_at IS NULL
+       RETURNING post_id, user_id`,
+      [commentId, userId, content],
+    );
+    if (linhas.length === 0) {
+      const existe = await this.dados.query<{ user_id: string }[]>(
+        `SELECT user_id FROM community.comments WHERE id = $1 AND deleted_at IS NULL AND removed_at IS NULL`,
+        [commentId],
+      );
+      if (existe.length === 0) return 'ausente';
+      return 'proibido';
+    }
+    return this.lerComentarios(userId, linhas[0].post_id);
+  }
+
+  async curtidas(userId: string, postId: string, paginacao: FeedPaginacao = { page: 1, pageSize: 30 }): Promise<CurtidaLida[] | FalhaComunidade> {
+    if (!(await this.ve(userId, postId))) return 'ausente';
+    const offset = (paginacao.page - 1) * paginacao.pageSize;
+    const linhas = await this.dados.query<{
+      user_id: string;
+      username: string;
+      display_name: string;
+      following: boolean;
+      requested: boolean;
+    }[]>(
+      `SELECT conta.id AS user_id, perfil.username, COALESCE(perfil.display_name, '') AS display_name,
+              EXISTS (
+                SELECT 1 FROM community.user_follows segue
+                WHERE segue.follower_user_id = $1 AND segue.followed_user_id = conta.id
+              ) AS following,
+              EXISTS (
+                SELECT 1 FROM community.user_follow_requests pedido
+                WHERE pedido.requester_user_id = $1 AND pedido.target_user_id = conta.id AND pedido.status = 'pending'
+              ) AS requested
+       FROM community.post_likes curtida
+       JOIN identity.users conta ON conta.id = curtida.user_id AND conta.deleted_at IS NULL
+       JOIN identity.user_profiles perfil ON perfil.user_id = conta.id
+       WHERE curtida.post_id = $2
+         AND NOT EXISTS (
+           SELECT 1 FROM community.user_blocks bloqueio
+           WHERE (bloqueio.blocker_user_id = $1 AND bloqueio.blocked_user_id = conta.id)
+              OR (bloqueio.blocker_user_id = conta.id AND bloqueio.blocked_user_id = $1)
+         )
+       ORDER BY (conta.id = $1) DESC, perfil.display_name, conta.id
+       LIMIT $3 OFFSET $4`,
+      [userId, postId, paginacao.pageSize, offset],
+    );
+    return linhas.map((linha) => ({
+      userId: linha.user_id,
+      username: linha.username,
+      displayName: linha.display_name,
+      following: linha.following,
+      requested: linha.requested,
+    }));
+  }
+
+  async postsDe(userId: string | null, authorId: string, paginacao: FeedPaginacao = { page: 1, pageSize: 30 }): Promise<PublicacaoLida[] | FalhaComunidade> {
+    const existe = await this.existe(authorId);
+    if (!existe) return 'ausente';
+    const offset = (paginacao.page - 1) * paginacao.pageSize;
+    if (userId === null) {
+      return this.listarPublico(
+        `WHERE p.user_id = $3 AND ${VISIVEL_PUBLICO} ORDER BY p.created_at DESC LIMIT $1 OFFSET $2`,
+        [paginacao.pageSize, offset, authorId],
+      );
+    }
+    if (await this.bloqueio(userId, authorId)) return [];
+    return this.listar(
+      `WHERE p.user_id = $4 AND ${VISIVEL} ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`,
+      [userId, paginacao.pageSize, offset, authorId],
+    );
+  }
+
+  async buscarPessoas(userId: string | null, q: string, paginacao: FeedPaginacao = { page: 1, pageSize: 20 }): Promise<PessoaBusca[]> {
+    const termo = q.trim();
+    if (termo.length < 2) return [];
+    const offset = (paginacao.page - 1) * paginacao.pageSize;
+    const linhas = await this.dados.query<{
+      user_id: string;
+      username: string;
+      display_name: string;
+      cidade: string | null;
+      privado: boolean;
+    }[]>(
+      `SELECT conta.id AS user_id, perfil.username, COALESCE(perfil.display_name, '') AS display_name,
+              perfil.home_city_label AS cidade, (perfil.visibility = 'private') AS privado
+       FROM identity.user_profiles perfil
+       JOIN identity.users conta ON conta.id = perfil.user_id AND conta.deleted_at IS NULL AND conta.status = 'active'
+       WHERE (
+         translate(lower(perfil.username), 'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc')
+           LIKE translate(lower($1), 'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc')
+         OR translate(lower(perfil.display_name), 'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc')
+           LIKE translate(lower($1), 'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc')
+       )
+         AND ($2::uuid IS NULL OR NOT EXISTS (
+           SELECT 1 FROM community.user_blocks bloqueio
+           WHERE (bloqueio.blocker_user_id = $2 AND bloqueio.blocked_user_id = conta.id)
+              OR (bloqueio.blocker_user_id = conta.id AND bloqueio.blocked_user_id = $2)
+         ))
+       ORDER BY perfil.display_name, perfil.username
+       LIMIT $3 OFFSET $4`,
+      [`%${termo}%`, userId, paginacao.pageSize, offset],
+    );
+    return linhas.map((linha) => ({
+      userId: linha.user_id,
+      username: linha.username,
+      displayName: linha.display_name,
+      city: linha.cidade,
+      isPrivate: linha.privado,
+    }));
   }
 
   async curtirComentario(userId: string, commentId: string, ativo: boolean): Promise<'ok' | FalhaComunidade> {
@@ -804,7 +932,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
               EXISTS (SELECT 1 FROM community.post_likes curtida WHERE curtida.post_id = p.id AND curtida.user_id = $1) AS liked,
               EXISTS (SELECT 1 FROM community.saved_posts salvo WHERE salvo.post_id = p.id AND salvo.user_id = $1) AS saved,
               (SELECT count(*) FROM community.post_likes curtida WHERE curtida.post_id = p.id)::text AS likes,
-              (SELECT count(*) FROM community.comments comentario WHERE comentario.post_id = p.id AND comentario.parent_comment_id IS NULL AND comentario.deleted_at IS NULL)::text AS comments,
+              (SELECT count(*) FROM community.comments comentario WHERE comentario.post_id = p.id AND comentario.deleted_at IS NULL)::text AS comments,
               (SELECT count(*) FROM community.post_views visualizacao WHERE visualizacao.post_id = p.id)::text AS views
        FROM community.posts p
        LEFT JOIN identity.user_profiles perfil ON perfil.user_id = p.user_id
@@ -837,7 +965,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
               false AS liked,
               false AS saved,
               (SELECT count(*) FROM community.post_likes curtida WHERE curtida.post_id = p.id)::text AS likes,
-              (SELECT count(*) FROM community.comments comentario WHERE comentario.post_id = p.id AND comentario.parent_comment_id IS NULL AND comentario.deleted_at IS NULL)::text AS comments,
+              (SELECT count(*) FROM community.comments comentario WHERE comentario.post_id = p.id AND comentario.deleted_at IS NULL)::text AS comments,
               (SELECT count(*) FROM community.post_views visualizacao WHERE visualizacao.post_id = p.id)::text AS views
        FROM community.posts p
        LEFT JOIN identity.user_profiles perfil ON perfil.user_id = p.user_id
@@ -985,12 +1113,18 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
       id: string;
       user_id: string;
       username: string;
+      display_name: string;
       content: string;
       parent_comment_id: string | null;
+      edited: boolean;
+      removed: boolean;
       likes: string;
       liked: boolean;
     }[]>(
-      `SELECT comentario.id, comentario.user_id, perfil.username, comentario.content, comentario.parent_comment_id,
+      `SELECT comentario.id, comentario.user_id, perfil.username, COALESCE(perfil.display_name, '') AS display_name,
+              comentario.content, comentario.parent_comment_id,
+              (comentario.edited_at IS NOT NULL) AS edited,
+              (comentario.removed_at IS NOT NULL) AS removed,
               (SELECT count(*) FROM community.comment_likes curtida WHERE curtida.comment_id = comentario.id)::text AS likes,
               EXISTS (SELECT 1 FROM community.comment_likes curtida WHERE curtida.comment_id = comentario.id AND curtida.user_id = $2) AS liked
        FROM community.comments comentario
@@ -1093,15 +1227,29 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
   }
 }
 
-function comentarioDe(linha: { id: string; user_id: string; username: string; content: string; parent_comment_id: string | null; likes: string; liked: boolean }): ComentarioLido {
+function comentarioDe(linha: {
+  id: string;
+  user_id: string;
+  username: string;
+  display_name: string;
+  content: string;
+  parent_comment_id: string | null;
+  edited: boolean;
+  removed: boolean;
+  likes: string;
+  liked: boolean;
+}): ComentarioLido {
   return {
     id: linha.id,
     authorId: linha.user_id,
     username: linha.username,
-    content: linha.content,
+    displayName: linha.display_name,
+    content: linha.removed ? '' : linha.content,
     parentId: linha.parent_comment_id,
     likeCount: Number(linha.likes),
     liked: linha.liked,
+    edited: linha.edited,
+    removed: linha.removed,
     replies: [],
   };
 }
