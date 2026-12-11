@@ -97,7 +97,7 @@ export class DocumentosController {
 }
 
 function linkDe(dto: LinkDto): LinkNovo {
-  return { title: dto.title, url: dto.url, description: dto.description?.trim() || null };
+  return { title: dto.title, url: dto.url, description: dto.description?.trim() || null, isShared: dto.isShared ?? true };
 }
 
 async function responder(pedido: Promise<DocumentosLidos | FalhaDocumento>): Promise<DocumentosLidos> {
@@ -113,6 +113,7 @@ function httpDe(falha: FalhaDocumento): HttpException {
   if (falha === 'limite') {
     return new HttpException({ message: 'Limite de 10 documentos por pessoa nesta viagem.' }, HttpStatus.CONFLICT);
   }
+  if (falha === 'url') return new HttpException({ message: 'Use um link http ou https.' }, HttpStatus.BAD_REQUEST);
   return new HttpException({ message: 'Documento não encontrado.' }, HttpStatus.NOT_FOUND);
 }
 
