@@ -219,21 +219,34 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
         );
       }
 
-      if (entrada.destinations) {
-        // KAN-176: a tabela real é itinerary.trip_itineraries (typo itineraries → 500).
-        await tx.query(
-          `UPDATE itinerary.itinerary_days d
-           SET trip_destination_id = NULL
-           FROM itinerary.trip_itineraries i
-           WHERE d.itinerary_id = i.id AND i.trip_id = $1`,
+      if (entrada.destinations && entrada.destinations.length > 0) {
+        // KAN-340 AC-O4: se os cityIds forem idênticos (mesma ordem), preserva os IDs
+        // existentes para que itinerary_day_cities não seja desfeito pelo trigger.
+        const existentes = await tx.query<{ city_id: string | null }[]>(
+          `SELECT city_id FROM travel.trip_destinations WHERE trip_id = $1 ORDER BY sort_order, id`,
           [viagemId],
         );
-        await tx.query(`DELETE FROM travel.trip_destinations WHERE trip_id = $1`, [viagemId]);
-        for (const [ordem, destino] of entrada.destinations.entries()) {
+        const cidadesNovas = entrada.destinations.map((d) => d.cityId ?? null);
+        const cidadesAtuais = existentes.map((r) => r.city_id ?? null);
+        const listaIgual =
+          cidadesAtuais.length === cidadesNovas.length &&
+          cidadesNovas.every((id, i) => id === cidadesAtuais[i]);
+        if (!listaIgual) {
+          // KAN-176: a tabela real é itinerary.trip_itineraries (typo itineraries → 500).
           await tx.query(
-            `INSERT INTO travel.trip_destinations (trip_id, city_id, custom_name, sort_order) VALUES ($1, $2, $3, $4)`,
-            [viagemId, destino.cityId, destino.customName, ordem],
+            `UPDATE itinerary.itinerary_days d
+             SET trip_destination_id = NULL
+             FROM itinerary.trip_itineraries i
+             WHERE d.itinerary_id = i.id AND i.trip_id = $1`,
+            [viagemId],
           );
+          await tx.query(`DELETE FROM travel.trip_destinations WHERE trip_id = $1`, [viagemId]);
+          for (const [ordem, destino] of entrada.destinations.entries()) {
+            await tx.query(
+              `INSERT INTO travel.trip_destinations (trip_id, city_id, custom_name, sort_order) VALUES ($1, $2, $3, $4)`,
+              [viagemId, destino.cityId, destino.customName, ordem],
+            );
+          }
         }
       }
       return 'ok';

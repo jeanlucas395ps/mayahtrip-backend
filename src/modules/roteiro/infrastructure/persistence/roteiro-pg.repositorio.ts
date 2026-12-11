@@ -733,7 +733,8 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
 `SELECT d.id, d.day_number, d.date::text AS date, d.title, d.trip_destination_id, d.generation_error,
               COALESCE(c.name, td.custom_name) AS city_name,
               (SELECT COUNT(*)::int FROM itinerary.itinerary_stops contagem
-                WHERE contagem.itinerary_day_id = d.id AND contagem.deleted_at IS NULL) AS stop_count
+                WHERE contagem.itinerary_day_id = d.id AND contagem.deleted_at IS NULL
+                  AND contagem.is_alternative IS NOT TRUE) AS stop_count
        FROM itinerary.itinerary_days d
        LEFT JOIN travel.trip_destinations td ON td.id = d.trip_destination_id
        LEFT JOIN geography.cities c ON c.id = td.city_id
