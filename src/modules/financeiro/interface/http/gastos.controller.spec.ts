@@ -13,7 +13,7 @@ const gasto = { amount: '50.5', currency: 'BRL', categoryId: U1, context: 'on_tr
 const painel = { expenses: [] };
 
 describe('GastosController (HTTP)', () => {
-  const gastos = Object.fromEntries(['painel', 'criar', 'editar', 'excluir', 'guardarRecibo', 'recibo', 'acertar', 'desfazerAcerto'].map((n) => [n, vi.fn()])) as Record<string, ReturnType<typeof vi.fn>>;
+  const gastos = Object.fromEntries(['painel', 'criar', 'editar', 'excluir', 'guardarRecibo', 'recibo', 'acertar', 'desfazerAcerto', 'exportarCsv'].map((n) => [n, vi.fn()])) as Record<string, ReturnType<typeof vi.fn>>;
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
 
@@ -82,6 +82,22 @@ describe('GastosController (HTTP)', () => {
       expect(res.status).toBe(status);
       expect(res.body.message).toBe(mensagem);
     });
+  });
+
+  it('KAN-344: exporta CSV de gastos', async () => {
+    gastos.exportarCsv.mockResolvedValue({ csv: 'Data,Título\r\n2026-01-01,Jantar' });
+    const res = await http().get('/v1/trips/t1/expenses/export');
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toMatch(/text\/csv/);
+    expect(res.headers['content-disposition']).toMatch(/attachment/);
+    expect(res.text).toContain('Jantar');
+    expect(gastos.exportarCsv).toHaveBeenCalledWith(CONTA_DE_TESTE, 't1');
+  });
+
+  it('KAN-344: exportarCsv com falha retorna HTTP adequado', async () => {
+    gastos.exportarCsv.mockResolvedValue('ausente');
+    const res = await http().get('/v1/trips/t1/expenses/export');
+    expect(res.status).toBe(404);
   });
 
   describe('acertos', () => {

@@ -234,6 +234,7 @@ function httpDe(falha: FalhaViagem): HttpException {
   if (falha === 'posse') return new HttpException({ message: 'Só o dono passa a posse.' }, HttpStatus.FORBIDDEN);
   if (falha === 'saida') return new HttpException({ message: 'O dono não sai da viagem. Passe a posse antes.' }, HttpStatus.CONFLICT);
   if (falha === 'remover') return new HttpException({ message: 'Você não pode remover esta pessoa.' }, HttpStatus.FORBIDDEN);
+  if (falha === 'saldo') return new HttpException({ message: 'Acerte as contas antes de remover este participante.' }, HttpStatus.CONFLICT);
   if (falha === 'sumido') return new HttpException({ message: 'Participante não encontrado.' }, HttpStatus.NOT_FOUND);
   if (falha === 'entrada') return new HttpException({ message: 'Escolha alguém que já entrou na viagem.' }, HttpStatus.CONFLICT);
   if (falha === 'privada') return new HttpException({ message: 'Esta viagem é privada.' }, HttpStatus.NOT_FOUND);

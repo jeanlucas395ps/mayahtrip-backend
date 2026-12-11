@@ -123,6 +123,17 @@ export class GastosUseCase {
     return this.gastos.desfazerAcerto(userId, viagemId, acertoId);
   }
 
+  async exportarCsv(userId: string, viagemId: string): Promise<{ csv: string } | FalhaGasto> {
+    const painel = await this.gastos.painel(userId, viagemId);
+    if (typeof painel === 'string') return painel;
+    const header = 'Data,Título,Categoria,Valor,Moeda,Pagador,Divisão';
+    const linhas = painel.expenses.map((e) => {
+      const divisao = e.splits.map((s) => `${s.displayName} (${s.shareAmount.toFixed(2)})`).join('; ');
+      return [e.expenseDate ?? '', cel(e.title), cel(e.categoryName), e.amountOriginal.toFixed(2), e.currencyOriginal, cel(e.paidByName), cel(divisao)].join(',');
+    });
+    return { csv: [header, ...linhas].join('\r\n') };
+  }
+
   /** Notifica demais membros da viagem (não o autor). */
   private async avisarGastoRelevante(userId: string, viagemId: string, entrada: EntradaDeGasto): Promise<void> {
     if (!this.avisos) return;
@@ -155,6 +166,10 @@ export class GastosUseCase {
       );
     }
   }
+}
+
+function cel(v: string): string {
+  return v.includes(',') || v.includes('"') || v.includes('\r') || v.includes('\n') ? `"${v.replace(/"/g, '""')}"` : v;
 }
 
 function preparar(entrada: EntradaDeGasto): Parameters<GastosRepositorio['criar']>[2] | 'divisao' {
