@@ -119,6 +119,13 @@ export class GeracaoProgressivaService {
     this.emCurso.add(jobId);
     try {
       await this.rodarJob(jobId, viagemId, itineraryId);
+    } catch (erro) {
+      // KAN-336: exceção inesperada que escapou de rodarJob → persiste estado failed.
+      const code = codigoDeErroGeracao(erro);
+      const msg = mensagemDeErroGeracao(code);
+      this.log.error(`Geração ${jobId} falhou inesperadamente: ${erro instanceof Error ? (erro.stack ?? erro.message) : String(erro)}`);
+      try { await this.finalizarJob(jobId, 'failed', undefined, code, msg); } catch { /* best-effort */ }
+      this.emitir(jobId, { type: 'error', jobId, code, message: msg });
     } finally {
       this.emCurso.delete(jobId);
     }

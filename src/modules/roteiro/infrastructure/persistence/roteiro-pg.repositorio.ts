@@ -568,7 +568,10 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
           );
         }
       }
-      const statusJob = precisaOpenAi ? 'processing' : 'completed';
+      // KAN-336: catálogo sem paradas (cityId null, sem POIs) → AI fallback em background,
+      // nunca roteiro vazio silencioso.
+      const catalogoVazio = !precisaOpenAi && preenchimento.stops === 0;
+      const statusJob = precisaOpenAi || catalogoVazio ? 'processing' : 'completed';
       const jobs = await tx.query<{ id: string }[]>(
         `INSERT INTO itinerary.itinerary_generation_jobs (trip_id, requested_by_user_id, status, input_data, started_at, finished_at)
          VALUES ($1, $2, $4::itinerary.generation_status, $3::jsonb, clock_timestamp(),
@@ -588,7 +591,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
       );
       const resposta: GeracaoLida = {
         jobId: jobs[0].id,
-        status: precisaOpenAi ? 'running' : 'completed',
+        status: precisaOpenAi || catalogoVazio ? 'running' : 'completed',
         itineraryId: roteiroId,
       };
       if (chave) {
