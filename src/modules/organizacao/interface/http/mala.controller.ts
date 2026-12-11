@@ -19,7 +19,7 @@ import { ApiTags } from '@nestjs/swagger';
 import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface/http/guards/access-token.guard';
 import { MalaUseCase } from '../../application/mala.use-case';
 import { FalhaMala, MalasLidas } from '../../domain/mala.port';
-import { ItemMalaDto, NovoItemMalaDto, VistantesDto } from './dto/mala.dto';
+import { LoteMalaDto, NovoItemMalaDto, PatchItemMalaDto, VistantesDto } from './dto/mala.dto';
 
 @ApiTags('trips')
 @Controller('trips/:id/packing')
@@ -43,14 +43,33 @@ export class MalaController {
     return responder(this.malas.adicionar(request.contaId, id, participantId, dto));
   }
 
+  @Post(':participantId/items/lote')
+  @HttpCode(HttpStatus.CREATED)
+  adicionarLote(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Param('participantId') participantId: string,
+    @Body(corpo(LoteMalaDto)) dto: LoteMalaDto,
+  ): Promise<MalasLidas> {
+    return responder(this.malas.adicionarLote(request.contaId, id, participantId, dto.items));
+  }
+
   @Patch('items/:itemId')
   editar(
     @Req() request: RequestComConta,
     @Param('id') id: string,
     @Param('itemId') itemId: string,
-    @Body(corpo(ItemMalaDto)) dto: ItemMalaDto,
+    @Body(corpo(PatchItemMalaDto)) dto: PatchItemMalaDto,
   ): Promise<MalasLidas> {
-    return responder(this.malas.editar(request.contaId, id, itemId, dto));
+    const packed = dto.packed ?? dto.isPacked;
+    const nome = dto.name?.trim() ?? '';
+    if (!nome && typeof packed === 'boolean') {
+      return responder(this.malas.marcar(request.contaId, id, itemId, packed));
+    }
+    if (!nome || typeof packed !== 'boolean') {
+      throw new HttpException({ message: 'Diga o nome e se o item já está na mala.' }, HttpStatus.BAD_REQUEST);
+    }
+    return responder(this.malas.editar(request.contaId, id, itemId, { name: nome, quantity: dto.quantity, notes: dto.notes, isPacked: packed }));
   }
 
   @Delete('items/:itemId')

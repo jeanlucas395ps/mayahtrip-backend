@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MalaUseCase } from './mala.use-case';
 
 describe('MalaUseCase', () => {
-  const repo = { listar: vi.fn(), listarComoAdmin: vi.fn(), adicionar: vi.fn(), editar: vi.fn(), remover: vi.fn(), esvaziar: vi.fn(), definirVistantes: vi.fn() };
+  const repo = { listar: vi.fn(), listarComoAdmin: vi.fn(), adicionar: vi.fn(), adicionarLote: vi.fn(), editar: vi.fn(), marcar: vi.fn(), remover: vi.fn(), esvaziar: vi.fn(), definirVistantes: vi.fn() };
   let uc: MalaUseCase;
 
   beforeEach(() => {
@@ -34,9 +34,24 @@ describe('MalaUseCase', () => {
       expect(repo.adicionar).toHaveBeenCalledWith('u', 'v', 'p', { name: 'Meia', quantity: 4, notes: null });
     });
 
+    it('KAN-345: lote apara nomes e descarta item vazio', async () => {
+      await uc.adicionarLote('u', 'v', 'p', [{ name: '  Guarda-chuva ' }, { name: '   ' }, { name: 'Garrafa', notes: '  ' }]);
+      expect(repo.adicionarLote).toHaveBeenCalledWith('u', 'v', 'p', [
+        { name: 'Guarda-chuva', quantity: 1, notes: null },
+        { name: 'Garrafa', quantity: 1, notes: null },
+      ]);
+    });
+
     it('nome em branco é "sumido" e não chega ao banco', async () => {
       expect(await uc.adicionar('u', 'v', 'p', { name: '   ' })).toBe('sumido');
       expect(repo.adicionar).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('marcar', () => {
+    it('KAN-345: só grava se o item está na mala', async () => {
+      await uc.marcar('u', 'v', 'i', true);
+      expect(repo.marcar).toHaveBeenCalledWith('u', 'v', 'i', true);
     });
   });
 
