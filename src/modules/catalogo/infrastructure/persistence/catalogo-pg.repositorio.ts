@@ -17,6 +17,7 @@ import {
   PrecoLido,
   ReferenciaLida,
   ResumoLido,
+  ReviewLida,
   VisitaLida,
 } from '../../domain/ports/catalogo.port';
 
@@ -621,6 +622,70 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
       [lat, lng, idioma],
     );
     return linhas[0] ?? null;
+  }
+
+  /** KAN-358: salva ou remove o lugar dos favoritos do usuário. */
+  async salvarLugar(userId: string, placeId: string, salvar: boolean): Promise<void> {
+    if (salvar) {
+      await this.dados.query(
+        `INSERT INTO catalog.place_saved (user_id, place_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+        [userId, placeId],
+      );
+    } else {
+      await this.dados.query(
+        `DELETE FROM catalog.place_saved WHERE user_id = $1 AND place_id = $2`,
+        [userId, placeId],
+      );
+    }
+  }
+
+  /** KAN-358: retorna true se o usuário já salvou este lugar. */
+  async isSalvo(userId: string, placeId: string): Promise<boolean> {
+    const linhas = await this.dados.query<{ existe: boolean }[]>(
+      `SELECT EXISTS (
+         SELECT 1 FROM catalog.place_saved WHERE user_id = $1 AND place_id = $2
+       ) AS existe`,
+      [userId, placeId],
+    );
+    return linhas[0]?.existe === true;
+  }
+
+  /** KAN-358: lista reviews da comunidade para o chip de reviews. */
+  async reviewsDeLugar(placeId: string, page: number, pageSize: number): Promise<{ items: ReviewLida[]; total: number }> {
+    const offset = (page - 1) * pageSize;
+    const [contagem] = await this.dados.query<{ total: string }[]>(
+      `SELECT count(*)::int AS total FROM community.place_reviews WHERE place_id = $1 AND status = 'published'`,
+      [placeId],
+    );
+    const linhas = await this.dados.query<{
+      id: string;
+      user_id: string;
+      username: string | null;
+      display_name: string | null;
+      rating: number | null;
+      review_text: string | null;
+      created_at: string | null;
+    }[]>(
+      `SELECT r.id, r.user_id, p.username, p.display_name, r.rating, r.review_text, r.created_at
+       FROM community.place_reviews r
+       LEFT JOIN identity.user_profiles p ON p.user_id = r.user_id
+       WHERE r.place_id = $1 AND r.status = 'published'
+       ORDER BY r.created_at DESC, r.id
+       LIMIT $2 OFFSET $3`,
+      [placeId, pageSize, offset],
+    );
+    return {
+      items: linhas.map((r) => ({
+        id: r.id,
+        userId: r.user_id,
+        username: r.username ?? null,
+        displayName: r.display_name ?? null,
+        rating: r.rating != null ? Number(r.rating) : null,
+        text: r.review_text ?? null,
+        createdAt: r.created_at ?? null,
+      })),
+      total: Number(contagem?.total ?? 0),
+    };
   }
 }
 

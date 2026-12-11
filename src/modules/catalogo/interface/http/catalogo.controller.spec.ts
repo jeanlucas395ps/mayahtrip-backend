@@ -3,19 +3,26 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CONTA_DE_TESTE, montarApp } from '../../../../testing/app-http';
 import { AccessTokenOpcionalGuard } from '../../../identidade/interface/http/guards/access-token.guard';
-import { CatalogoUseCase, DicaAusenteError, LugarAusenteError, MidiaAusenteError } from '../../application/catalogo.use-case';
+import { CatalogoUseCase, DicaAusenteError, LugarAusenteError, MidiaAusenteError, NaoAutenticadoError } from '../../application/catalogo.use-case';
 import { CatalogoController } from './catalogo.controller';
 
 const BYTES = Buffer.from('imagem');
 
 describe('CatalogoController (HTTP)', () => {
-  const catalogo = { buscar: vi.fn(), capa: vi.fn(), lugar: vi.fn(), midia: vi.fn(), marcarUtil: vi.fn() };
+  const catalogo = {
+    buscar: vi.fn(), capa: vi.fn(), lugar: vi.fn(), midia: vi.fn(),
+    marcarUtil: vi.fn(), salvarLugar: vi.fn(), reviewsDoLugar: vi.fn(),
+  };
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
 
   beforeEach(async () => {
     for (const mock of Object.values(catalogo)) mock.mockReset();
-    app = await montarApp({ controllers: [CatalogoController], providers: [{ provide: CatalogoUseCase, useValue: catalogo }], guards: [AccessTokenOpcionalGuard] });
+    app = await montarApp({
+      controllers: [CatalogoController],
+      providers: [{ provide: CatalogoUseCase, useValue: catalogo }],
+      guards: [AccessTokenOpcionalGuard],
+    });
   });
   afterEach(() => app.close());
 
@@ -127,5 +134,28 @@ describe('CatalogoController (HTTP)', () => {
     expect(res.status).toBe(401);
     expect(catalogo.marcarUtil).not.toHaveBeenCalled();
     await anon.close();
+  });
+
+  it('KAN-358: salva e dessalva lugar, convidado vira 401', async () => {
+    catalogo.salvarLugar.mockResolvedValue(undefined);
+    const salvo = await http().post('/v1/catalog/places/l1/save');
+    expect(salvo.status).toBe(204);
+    expect(catalogo.salvarLugar).toHaveBeenCalledWith(CONTA_DE_TESTE, 'l1', true);
+
+    const dessalvo = await http().delete('/v1/catalog/places/l1/save');
+    expect(dessalvo.status).toBe(204);
+    expect(catalogo.salvarLugar).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'l1', false);
+
+    catalogo.salvarLugar.mockRejectedValue(new NaoAutenticadoError());
+    const anonSave = await http().post('/v1/catalog/places/l1/save');
+    expect(anonSave.status).toBe(401);
+  });
+
+  it('KAN-358: lista reviews do lugar', async () => {
+    catalogo.reviewsDoLugar.mockResolvedValue({ items: [{ id: 'r1', userId: 'u1', username: 'alice', displayName: 'Alice', rating: 5, text: 'Ótimo!', createdAt: null }], total: 1, page: 1, pageSize: 20 });
+    const res = await http().get('/v1/catalog/places/l1/reviews?page=1&pageSize=20');
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ total: 1, items: [{ id: 'r1' }] });
+    expect(catalogo.reviewsDoLugar).toHaveBeenCalledWith('l1', '1', '20');
   });
 });

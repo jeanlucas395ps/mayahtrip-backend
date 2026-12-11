@@ -133,7 +133,19 @@ export interface ReferenciaLida {
   lastSyncedAt: string | null;
 }
 
+export interface ReviewLida {
+  id: string;
+  userId: string;
+  username: string | null;
+  displayName: string | null;
+  rating: number | null;
+  text: string | null;
+  createdAt: string | null;
+}
+
 export interface LugarLido extends LugarBuscado {
+  /** KAN-358: true quando o usuário autenticado salvou este lugar. */
+  isSaved?: boolean;
   description: string | null;
   latitude: number | null;
   longitude: number | null;
@@ -226,4 +238,10 @@ export interface CatalogoRepositorio {
    * no idioma pedido; `null` se não houver. Usada quando o lugar não tem `city_id`.
    */
   cidadeMaisProxima?(lat: number, lng: number, idioma: IdiomaCatalogo): Promise<{ id: string; name: string } | null>;
+  /** KAN-358: salva ou remove o lugar dos favoritos do usuário. */
+  salvarLugar(userId: string, placeId: string, salvar: boolean): Promise<void>;
+  /** KAN-358: retorna true se o usuário já salvou este lugar. */
+  isSalvo(userId: string, placeId: string): Promise<boolean>;
+  /** KAN-358: lista reviews da comunidade para o chip de reviews. */
+  reviewsDeLugar(placeId: string, page: number, pageSize: number): Promise<{ items: ReviewLida[]; total: number }>;
 }
