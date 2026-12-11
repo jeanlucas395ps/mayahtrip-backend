@@ -1,4 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
+import { aplicarCanais, CanaisDeAviso } from '../../domain/preferencia-notificacao';
+import { normalizarViagem, PreferenciaDeViagem } from '../../domain/preferencia-viagem';
 import {
   aplicarEscolha,
   EscolhaDePreferencia,
@@ -37,6 +39,36 @@ export class PreferenciaUseCase {
   async ver(userId: string, ip: string, idioma?: LocaleOficial): Promise<PreferenciaVisivel> {
     const atual = await this.preferencias.buscar(userId);
     return this.resolver(atual, ip, idioma);
+  }
+
+  async verViagem(userId: string): Promise<PreferenciaDeViagem> {
+    return this.preferencias.lerViagem(userId);
+  }
+
+  async editarViagem(
+    userId: string,
+    entrada: { ritmo?: string; orcamento?: string; interesses?: string[]; dietas?: string[] },
+  ): Promise<PreferenciaDeViagem> {
+    const atual = await this.preferencias.lerViagem(userId);
+    const gravada = normalizarViagem({
+      ritmo: entrada.ritmo ?? atual.ritmo,
+      orcamento: entrada.orcamento ?? atual.orcamento,
+      interesses: entrada.interesses ?? atual.interesses,
+      dietas: entrada.dietas ?? atual.dietas,
+    });
+    await this.preferencias.salvarViagem(userId, gravada);
+    return gravada;
+  }
+
+  async verCanais(userId: string): Promise<CanaisDeAviso> {
+    return this.preferencias.lerCanais(userId);
+  }
+
+  async editarCanais(userId: string, entrada: { push?: Record<string, boolean>; email?: Record<string, boolean> }): Promise<CanaisDeAviso> {
+    const atual = await this.preferencias.lerCanais(userId);
+    const gravada = aplicarCanais(atual, entrada);
+    await this.preferencias.salvarCanais(userId, gravada);
+    return gravada;
   }
 
   async editar(userId: string, escolha: EscolhaDePreferencia, ip: string, idioma?: LocaleOficial): Promise<PreferenciaVisivel> {
