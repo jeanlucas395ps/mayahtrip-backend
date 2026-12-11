@@ -14,7 +14,7 @@ const GUARDS = [AccessTokenGuard, AccessTokenOpcionalGuard];
 describe('ComunidadeController (HTTP)', () => {
   const uc = {
     feed: vi.fn(), criar: vi.fn(), anexar: vi.fn(), salvar: vi.fn(), curtir: vi.fn(), registrarView: vi.fn(),
-    comentarios: vi.fn(), comentar: vi.fn(),
+    comentarios: vi.fn(), comentar: vi.fn(), editarComentario: vi.fn(), curtidas: vi.fn(), postsDe: vi.fn(), buscarPessoas: vi.fn(),
     apagarComentario: vi.fn(), curtirComentario: vi.fn(), seguir: vi.fn(), deixarDeSeguir: vi.fn(), responderPedido: vi.fn(),
     bloquear: vi.fn(), silenciar: vi.fn(), listarBloqueados: vi.fn(), listarSilenciados: vi.fn(), avaliar: vi.fn(), guardarMidiaAvulsa: vi.fn(), avaliarPorTokens: vi.fn(), categorias: vi.fn(), denunciar: vi.fn(),
     lerMidiaPublicacao: vi.fn(), meusPosts: vi.fn(), mencoes: vi.fn(), editar: vi.fn(), apagar: vi.fn(),
@@ -533,6 +533,35 @@ describe('ComunidadeController (HTTP)', () => {
       const negado = await http().delete(`/v1/posts/${U2}`);
       expect(negado.status).toBe(403);
       expect(negado.body.message).toBe('Só o autor pode alterar esta publicação.');
+    });
+  });
+
+  describe('KAN-315 a KAN-318 comentários, curtidas e pessoas', () => {
+    it('edita comentário e recusa texto vazio', async () => {
+      uc.editarComentario.mockResolvedValue([{ id: 'c1', content: 'novo', edited: true }]);
+      const res = await http().patch(`/v1/comments/${U1}`).send({ content: '  novo  ' });
+      expect(res.status).toBe(200);
+      expect(uc.editarComentario).toHaveBeenCalledWith(CONTA_DE_TESTE, U1, '  novo  ');
+      uc.editarComentario.mockResolvedValueOnce('vazio');
+      expect((await http().patch(`/v1/comments/${U1}`).send({ content: '   ' })).status).toBe(400);
+    });
+
+    it('lista curtidas e posts da pessoa', async () => {
+      uc.curtidas.mockResolvedValue([{ userId: U2, username: 'ana', displayName: 'Ana' }]);
+      expect((await http().get(`/v1/posts/${U1}/likes?page=1&pageSize=10`)).body).toEqual([
+        expect.objectContaining({ username: 'ana' }),
+      ]);
+      expect(uc.curtidas).toHaveBeenCalledWith(CONTA_DE_TESTE, U1, '1', '10');
+      uc.postsDe.mockResolvedValue([{ id: 'p1' }]);
+      expect((await http().get(`/v1/people/${U2}/posts`)).body).toEqual([{ id: 'p1' }]);
+    });
+
+    it('busca pessoas pelo q e não pede e-mail', async () => {
+      uc.buscarPessoas.mockResolvedValue([{ userId: U2, username: 'ana', displayName: 'Ana' }]);
+      const res = await http().get('/v1/people/search?q=ana');
+      expect(res.status).toBe(200);
+      expect(uc.buscarPessoas).toHaveBeenCalledWith(CONTA_DE_TESTE, 'ana', undefined, undefined);
+      expect(JSON.stringify(res.body)).not.toMatch(/email/i);
     });
   });
 });
