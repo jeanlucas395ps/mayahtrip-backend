@@ -30,7 +30,7 @@ import { mensagemCidadesDoDia, MotivoCidadesDoDia } from '../../domain/cidades-d
 import { contextoDoDia, ContextoDiaLido } from '../../domain/contexto-dia';
 import { mensagemDeErroGeracao } from '../../domain/progresso-geracao';
 import { FalhaCidadesLista, FalhaRoteiro, FalhaTransporte, GeracaoLida, ResultadoCidades, ResultadoParada, RoteiroLido } from '../../domain/roteiro.port';
-import { calcularRotaGoogle } from '../../domain/rota-google';
+import { calcularRotaGoogle, estimativaRotaFallback } from '../../domain/rota-google';
 import { mensagemTransporte, MotivoTransporte } from '../../domain/transporte';
 import {
   CidadeDoDiaDto,
@@ -221,10 +221,9 @@ export class RoteiroController {
       throw new HttpException({ message: 'A rota precisa de pelo menos dois pontos.' }, HttpStatus.BAD_REQUEST);
     }
     const rota = await calcularRotaGoogle(dto.points);
-    if (!rota) {
-      throw new HttpException({ message: 'Não foi possível traçar a rota.' }, HttpStatus.BAD_GATEWAY);
-    }
-    return rota;
+    // KAN-337: Google indisponível → estimativa haversine (a pé 5 km/h) com fallback=true.
+    // O app mostra os pinos e um aviso em vez de tela vazia.
+    return rota ?? estimativaRotaFallback(dto.points);
   }
 
   @Post('stops/:stopId/done')
