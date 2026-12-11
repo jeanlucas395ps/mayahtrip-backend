@@ -4,6 +4,8 @@ export type RotaGoogle = {
   pontos: PontoRota[];
   distanciaMetros: number;
   duracaoSegundos: number;
+  /** KAN-337: true quando o Google falhou e o valor é uma estimativa haversine (a pé 5 km/h). */
+  fallback?: boolean;
 };
 
 const ROTAS = 'https://routes.googleapis.com/directions/v2:computeRoutes';
@@ -53,6 +55,36 @@ export async function calcularRotaGoogle(
   } catch {
     return null;
   }
+}
+
+/**
+ * KAN-337: estimativa haversine quando o Google não está disponível.
+ * Usa velocidade a pé de 5 km/h (1,39 m/s) e linha reta com fator de tortuosidade 1.3.
+ */
+export function estimativaRotaFallback(pontos: PontoRota[]): RotaGoogle {
+  const validos = pontos.filter((p) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude));
+  let distancia = 0;
+  for (let i = 1; i < validos.length; i++) {
+    distancia += haversineMetros(validos[i - 1], validos[i]);
+  }
+  const distanciaReal = distancia * 1.3;
+  const duracaoSegundos = Math.round(distanciaReal / (5000 / 3600));
+  return {
+    pontos: validos.length >= 2 ? [validos[0], validos[validos.length - 1]] : validos,
+    distanciaMetros: Math.round(distanciaReal),
+    duracaoSegundos,
+    fallback: true,
+  };
+}
+
+function haversineMetros(a: PontoRota, b: PontoRota): number {
+  const R = 6_371_000;
+  const dLat = ((b.latitude - a.latitude) * Math.PI) / 180;
+  const dLng = ((b.longitude - a.longitude) * Math.PI) / 180;
+  const sinDLat = Math.sin(dLat / 2);
+  const sinDLng = Math.sin(dLng / 2);
+  const h = sinDLat ** 2 + Math.cos((a.latitude * Math.PI) / 180) * Math.cos((b.latitude * Math.PI) / 180) * sinDLng ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
 function latLng(ponto: PontoRota) {

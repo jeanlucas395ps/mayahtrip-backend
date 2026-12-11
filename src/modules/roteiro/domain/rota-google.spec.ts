@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { calcularRotaGoogle, decodificarPolyline } from './rota-google';
+import { calcularRotaGoogle, decodificarPolyline, estimativaRotaFallback } from './rota-google';
 
 describe('decodificarPolyline', () => {
   it('lê o exemplo clássico do Google', () => {
@@ -42,6 +42,20 @@ describe('calcularRotaGoogle', () => {
         headers: expect.objectContaining({ 'X-Goog-Api-Key': 'chave' }),
       }),
     );
+  });
+
+  it('KAN-337: fallback haversine usa 5 km/h (a pé) com tortuosidade 1.3', () => {
+    // Porto centro → Torre dos Clérigos ≈ 1.1 km em linha reta
+    const r = estimativaRotaFallback([
+      { latitude: 41.14961, longitude: -8.61099 },
+      { latitude: 41.14574, longitude: -8.61422 },
+    ]);
+    expect(r.fallback).toBe(true);
+    expect(r.distanciaMetros).toBeGreaterThan(500);
+    expect(r.distanciaMetros).toBeLessThan(2000);
+    // duração = distância real / 1.389 m/s; para ~700 m real → ~500 s
+    expect(r.duracaoSegundos).toBeGreaterThan(200);
+    expect(r.duracaoSegundos).toBeLessThan(2000);
   });
 
   it('não chama o Google sem dois pontos ou sem chave', async () => {
