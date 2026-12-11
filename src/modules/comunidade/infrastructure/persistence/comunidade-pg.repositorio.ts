@@ -606,7 +606,10 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
 
   async buscarPessoas(userId: string | null, q: string, paginacao: FeedPaginacao = { page: 1, pageSize: 20 }): Promise<PessoaBusca[]> {
     const termo = q.trim();
-    if (termo.length < 2) return [];
+    if (termo.length < 2) {
+      if (termo.length === 0 && userId) return this.companheiros(userId, paginacao);
+      return [];
+    }
     const offset = (paginacao.page - 1) * paginacao.pageSize;
     const linhas = await this.dados.query<{
       user_id: string;
@@ -633,6 +636,53 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
        ORDER BY perfil.display_name, perfil.username
        LIMIT $3 OFFSET $4`,
       [`%${termo}%`, userId, paginacao.pageSize, offset],
+    );
+    return linhas.map((linha) => ({
+      userId: linha.user_id,
+      username: linha.username,
+      displayName: linha.display_name,
+      city: linha.cidade,
+      isPrivate: linha.privado,
+    }));
+  }
+
+  /** KAN-318: com a busca vazia, sugere quem viaja com o leitor. */
+  private async companheiros(userId: string, paginacao: FeedPaginacao): Promise<PessoaBusca[]> {
+    const offset = (paginacao.page - 1) * paginacao.pageSize;
+    const linhas = await this.dados.query<{
+      user_id: string;
+      username: string;
+      display_name: string;
+      cidade: string | null;
+      privado: boolean;
+    }[]>(
+      `SELECT conta.id AS user_id, perfil.username, COALESCE(perfil.display_name, '') AS display_name,
+              perfil.home_city_label AS cidade, (perfil.visibility = 'private') AS privado
+       FROM travel.trip_participants eu
+       JOIN travel.trips viagem
+         ON viagem.id = eu.trip_id AND viagem.deleted_at IS NULL AND viagem.is_active
+       JOIN travel.trip_participants outro
+         ON outro.trip_id = eu.trip_id
+        AND outro.user_id IS NOT NULL
+        AND outro.user_id <> eu.user_id
+        AND outro.removed_at IS NULL
+       JOIN identity.users conta
+         ON conta.id = outro.user_id AND conta.deleted_at IS NULL AND conta.status = 'active'
+       JOIN identity.user_profiles perfil ON perfil.user_id = conta.id
+       WHERE eu.user_id = $1 AND eu.removed_at IS NULL
+         AND (
+           viagem.end_date IS NULL AND (viagem.start_date IS NULL OR viagem.start_date >= CURRENT_DATE)
+           OR viagem.end_date >= CURRENT_DATE
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM community.user_blocks bloqueio
+           WHERE (bloqueio.blocker_user_id = $1 AND bloqueio.blocked_user_id = conta.id)
+              OR (bloqueio.blocker_user_id = conta.id AND bloqueio.blocked_user_id = $1)
+         )
+       GROUP BY conta.id, perfil.username, perfil.display_name, perfil.home_city_label, perfil.visibility
+       ORDER BY perfil.display_name, perfil.username
+       LIMIT $2 OFFSET $3`,
+      [userId, paginacao.pageSize, offset],
     );
     return linhas.map((linha) => ({
       userId: linha.user_id,
