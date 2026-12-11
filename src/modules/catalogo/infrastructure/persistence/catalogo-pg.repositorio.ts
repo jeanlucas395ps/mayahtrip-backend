@@ -245,6 +245,21 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
       ],
     );
 
+    // KAN-359: se city_id ainda é nulo após o upsert, geocodifica pelas coordenadas.
+    if (!payload.cityId) {
+      try {
+        const cidade = await this.cidadeMaisProxima(payload.lat, payload.lng, 'pt-BR');
+        if (cidade) {
+          await this.dados.query(
+            `UPDATE catalog.places SET city_id = $1 WHERE id = $2 AND city_id IS NULL`,
+            [cidade.id, placeId],
+          );
+        }
+      } catch {
+        // geocode opcional, falha silenciosa
+      }
+    }
+
     await this.dados.query(
       `INSERT INTO catalog.place_external_references
          (place_id, provider, external_id, external_url, provider_metadata, last_synced_at)
@@ -794,6 +809,13 @@ const ALIAS_SLUG: Record<string, string> = {
   attraction: 'monumento-e-historia',
 };
 
+/** KAN-359: remove sigla de província/estado no final do nome (ex.: "ROMA RM" → "Roma"). */
+function normalizarCidade(nome: string | null): string | null {
+  if (!nome) return nome;
+  const limpo = nome.replace(/ [A-Z]{2}$/, '').trim();
+  return limpo || nome;
+}
+
 function categorySlugDe(categories: CategoriaLida[]): string | null {
   const oficial = categories.find((c) => SLUGS_OFICIAIS.has(c.slug));
   if (oficial) return oficial.slug;
@@ -816,7 +838,7 @@ function paraBusca(
     slug: linha.slug,
     name: linha.name,
     cityId: linha.city_id,
-    cityName: linha.city_name,
+    cityName: normalizarCidade(linha.city_name),
     categories,
     categorySlug: categorySlugDe(categories),
     averageRating: resumo?.averageRating ?? null,
