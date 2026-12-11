@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  agendarHorarios,
   alvoParadasPorDia,
   mesmaCidade,
   atribuirDestinosAosDias,
@@ -360,6 +361,59 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
       expect(ordenados.map((c) => c.title)).toEqual(['A', 'C', 'B']);
       expect(horariosDoDia(3)).toEqual(['09:00', '10:30', '12:00']);
       expect(horariosDoDia(0)).toEqual([]);
+    });
+  });
+
+  describe('KAN-333: agendarHorarios (sequencial)', () => {
+    it('AC-O1: nenhuma parada começa antes do fim da anterior', () => {
+      const paradas = [
+        { durationMinutes: 120 },
+        { durationMinutes: 90 },
+        { durationMinutes: 180 },
+        { durationMinutes: 90 },
+      ];
+      const horarios = agendarHorarios(paradas);
+      expect(horarios).toHaveLength(4);
+      for (let i = 1; i < paradas.length; i++) {
+        const prevMin = parseInt(horarios[i - 1].split(':')[0]) * 60 + parseInt(horarios[i - 1].split(':')[1]);
+        const currMin = parseInt(horarios[i].split(':')[0]) * 60 + parseInt(horarios[i].split(':')[1]);
+        expect(currMin).toBeGreaterThanOrEqual(prevMin + (paradas[i - 1].durationMinutes ?? 90));
+      }
+    });
+
+    it('AC-O4: horários variam conforme a duração (não usa template fixo)', () => {
+      // 3 paradas de 90 min: 09:00, 10:45, 12:30 (não 09:00/10:30/12:00 do template)
+      const paradas90 = [{ durationMinutes: 90 }, { durationMinutes: 90 }, { durationMinutes: 90 }];
+      const horarios90 = agendarHorarios(paradas90);
+      expect(horarios90).toEqual(['09:00', '10:45', '12:30']);
+      expect(horarios90).not.toEqual(['09:00', '10:30', '12:00']);
+
+      // parada de 180 min: próxima começa em 09:00+180+15 = 12:15
+      const paradasMistas = [{ durationMinutes: 180 }, { durationMinutes: 90 }];
+      const horariosMistos = agendarHorarios(paradasMistas);
+      expect(horariosMistos[0]).toBe('09:00');
+      expect(horariosMistos[1]).toBe('12:15');
+    });
+
+    it('redistribuirParadasSugeridas respeita durationMinutes fornecido pela IA', () => {
+      const destino: DestinoViagem = { id: 'd1', cityId: 'c1', cityName: 'Milão' };
+      const plano = redistribuirParadasSugeridas({
+        dias: 1,
+        ritmo: 'equilibrado',
+        destinos: [destino],
+        stops: [
+          { dayNumber: 1, title: 'Duomo', cityName: 'Milão', durationMinutes: 120 },
+          { dayNumber: 1, title: 'Santa Maria', cityName: 'Milão', durationMinutes: 180 },
+          { dayNumber: 1, title: 'Eataly', cityName: 'Milão', durationMinutes: 60 },
+        ],
+      });
+      expect(plano).toHaveLength(3);
+      // Duomo 09:00 (120 min) → Santa Maria não pode começar antes de 11:00
+      const santaMaria = plano.find((p) => p.title === 'Santa Maria')!;
+      const eataly = plano.find((p) => p.title === 'Eataly')!;
+      expect(santaMaria.startTime).toBe('11:15'); // 09:00+120+15
+      // Santa Maria 11:15 (180 min) → Eataly não pode começar antes de 14:15
+      expect(eataly.startTime).toBe('14:30'); // 11:15+180+15
     });
   });
 

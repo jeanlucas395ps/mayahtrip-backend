@@ -189,6 +189,38 @@ export function horariosDoDia(quantidade: number): string[] {
   return Array.from({ length: n }, (_, i) => HORARIOS[Math.min(i, HORARIOS.length - 1)]);
 }
 
+function hmToMinutos(hm: string): number {
+  const [h = 0, m = 0] = hm.split(':').map(Number);
+  return h * 60 + m;
+}
+
+function minutosParaHm(total: number): string {
+  const t = Math.min(total, 23 * 60 + 59);
+  const h = Math.floor(t / 60);
+  const m = t % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+/**
+ * KAN-333: agenda sequencialmente, somando duração real + deslocamento estimado.
+ * Substitui o template fixo que ignorava durationMinutes e causava sobreposições.
+ */
+export function agendarHorarios(
+  paradas: { durationMinutes?: number | null }[],
+  primeiroHorario = '09:00',
+  deslocamentoMin = 15,
+): string[] {
+  if (paradas.length === 0) return [];
+  const result: string[] = [];
+  let cursor = hmToMinutos(primeiroHorario);
+  for (const p of paradas) {
+    result.push(minutosParaHm(cursor));
+    const dur = Number(p.durationMinutes);
+    cursor += (Number.isFinite(dur) && dur > 0 ? dur : DURACAO_PADRAO_MIN) + deslocamentoMin;
+  }
+  return result;
+}
+
 /** Ordena candidatos agrupando por bairro (quando existir) e depois pelo nome. */
 export function ordenarPorBairro(candidatos: CandidatoParada[]): CandidatoParada[] {
   return [...candidatos].sort((a, b) => {
@@ -284,7 +316,7 @@ export function planejarParadasDoCatalogo(entrada: {
     const destino = porDia[i];
     const escolhidas = slots[i];
     const dayNumber = i + 1;
-    const horarios = horariosDoDia(escolhidas.length);
+    const horarios = agendarHorarios(escolhidas.map(() => ({ durationMinutes: DURACAO_PADRAO_MIN })));
     escolhidas.forEach((c, ordem) => {
       plano.push({
         dayNumber,
@@ -378,7 +410,7 @@ export function redistribuirParadasSugeridas(entrada: {
   for (let dayNumber = 1; dayNumber <= dias; dayNumber += 1) {
     const lista = filas.get(dayNumber) ?? [];
     const destino = porDia[dayNumber - 1];
-    const horarios = horariosDoDia(lista.length);
+    const horarios = agendarHorarios(lista);
     lista.forEach((item, ordem) => {
       plano.push({
         dayNumber,
