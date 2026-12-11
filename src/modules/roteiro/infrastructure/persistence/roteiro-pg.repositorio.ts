@@ -751,6 +751,22 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
               s.lodging_moment,
               COALESCE(s.location_lat, p.latitude)  AS location_lat,
               COALESCE(s.location_lng, p.longitude) AS location_lng,
+              COALESCE(
+                (SELECT ppi.currency FROM catalog.place_price_information ppi
+                 WHERE ppi.place_id = s.place_id LIMIT 1),
+                CASE pco.iso2
+                  WHEN 'CH' THEN 'CHF' WHEN 'JP' THEN 'JPY' WHEN 'GB' THEN 'GBP'
+                  WHEN 'US' THEN 'USD' WHEN 'CA' THEN 'CAD' WHEN 'AU' THEN 'AUD'
+                  WHEN 'NZ' THEN 'NZD' WHEN 'NO' THEN 'NOK' WHEN 'SE' THEN 'SEK'
+                  WHEN 'DK' THEN 'DKK' WHEN 'CZ' THEN 'CZK' WHEN 'HU' THEN 'HUF'
+                  WHEN 'PL' THEN 'PLN' WHEN 'TR' THEN 'TRY' WHEN 'MX' THEN 'MXN'
+                  WHEN 'BR' THEN 'BRL' WHEN 'AR' THEN 'ARS' WHEN 'CN' THEN 'CNY'
+                  WHEN 'SG' THEN 'SGD' WHEN 'TH' THEN 'THB' WHEN 'IN' THEN 'INR'
+                  WHEN 'AE' THEN 'AED' WHEN 'IL' THEN 'ILS' WHEN 'RU' THEN 'RUB'
+                  WHEN 'ZA' THEN 'ZAR' WHEN 'HK' THEN 'HKD'
+                  ELSE NULL
+                END
+              ) AS cost_currency,
               COALESCE((
                 SELECT c.timezone
                 FROM itinerary.itinerary_day_cities dc
@@ -764,6 +780,8 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
        JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id
        LEFT JOIN organization.trip_documents doc ON doc.id = s.attachment_doc_id AND doc.deleted_at IS NULL
        LEFT JOIN catalog.places p ON p.id = s.place_id
+       LEFT JOIN geography.cities pc ON pc.id = p.city_id
+       LEFT JOIN geography.countries pco ON pco.id = pc.country_id
        WHERE d.itinerary_id = $1 AND s.deleted_at IS NULL${filtroDia}
        ORDER BY s.sort_order, s.id`,
       paramsDia,
@@ -1225,6 +1243,7 @@ function paradaDe(linha: ParadaLinha): ParadaLida {
     lodgingMoment: linha.lodging_moment ?? null,
     locationLat: linha.location_lat == null ? null : Number(linha.location_lat),
     locationLng: linha.location_lng == null ? null : Number(linha.location_lng),
+    costCurrency: linha.cost_currency ?? null,
   };
   if (!linha.departure_at && !linha.arrival_at) return base;
   const fuso = linha.fuso || 'UTC';
@@ -1311,6 +1330,7 @@ interface ParadaLinha {
   lodging_moment?: string | null;
   location_lat?: string | number | null;
   location_lng?: string | number | null;
+  cost_currency?: string | null;
 }
 
 function codigoDe(erro: unknown): string | undefined {
