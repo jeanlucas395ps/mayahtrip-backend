@@ -21,4 +21,6 @@ export const dataSource = new DataSource({
   // KAN-190: lista sem *.spec.ts / *.test.ts (o glob do TypeORM não aceita negação).
   migrations: arquivosDeMigration(),
   synchronize: false,
+  // Permite `transaction = false` em migrations (ex.: ALTER TYPE … ADD VALUE).
+  migrationsTransactionMode: 'each',
 });

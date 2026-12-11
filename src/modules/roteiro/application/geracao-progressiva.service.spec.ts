@@ -148,13 +148,88 @@ describe('GeracaoProgressivaService', () => {
       const inserts = query.mock.calls
         .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
         .map((c) => c[1] as unknown[]);
-      // Redistribui dayNumber inválidos pelos 2 dias; grava place_id quando casa catálogo + sortOrder/horário/duração (KAN-153).
-      expect(inserts).toHaveLength(3);
+      // KAN-332: 3 paradas normais + 1 "Volta para casa" no último dia (1 cidade → sem transfer de transição)
+      expect(inserts).toHaveLength(4);
       expect(inserts).toContainEqual(['d2', 'uuid-torre', 'Torre', 0, '09:00', 90]);
       const noDia1 = inserts.filter((p) => p[0] === 'd1');
       expect(noDia1).toHaveLength(2);
       expect(noDia1.map((p) => p[2]).sort()).toEqual(['Inválido', 'Sem dia']);
       expect(noDia1.every((p) => p[1] == null && typeof p[3] === 'number' && /^\d{2}:\d{2}$/.test(String(p[4])) && p[5] === 90)).toBe(true);
+      // KAN-332: "Volta para casa" no último dia (day 2)
+      expect(inserts).toContainEqual(['d2', 'Volta para casa', 1]);
+    });
+
+    it('KAN-332: 2 cidades geram cartão de transfer no dia de troca + "Volta" no último dia', async () => {
+      process.env.OPENAI_API_KEY = 'k';
+      let paradasLidas = 0;
+      sql(
+        [PARADAS, () => (paradasLidas++ === 0 ? [] : [base()])],
+        ['FROM travel.trips t', [{ title: 'Milão + Zürich', destinos: 'Milão, Zürich', dias: '4', pace: 'equilibrado' }]],
+        ['FROM itinerary.itinerary_days WHERE', [
+          { id: 'd1', day_number: 1 }, { id: 'd2', day_number: 2 },
+          { id: 'd3', day_number: 3 }, { id: 'd4', day_number: 4 },
+        ]],
+        ['FROM itinerary.trip_itineraries', [{ trip_id: 'v', pace: 'equilibrado' }]],
+        ['FROM travel.trip_destinations', [
+          { id: 'dest-milao', city_id: 'c1', city_name: 'Milão', country_code: 'IT' },
+          { id: 'dest-zurique', city_id: 'c2', city_name: 'Zürich', country_code: 'CH' },
+        ]],
+        ['FROM catalog.places', []],
+      );
+      fetchMock.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: '{"stops":[{"dayNumber":1,"title":"Duomo","cityName":"Milão"},{"dayNumber":2,"title":"Brera","cityName":"Milão"},{"dayNumber":3,"title":"Bahnhofstrasse","cityName":"Zürich"},{"dayNumber":4,"title":"Lake Zurich","cityName":"Zürich"}]}' } }],
+        }),
+      });
+      const s = servico();
+      await s.rodar('j', 'v', 'it');
+      const inserts = query.mock.calls
+        .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
+        .map((c) => c[1] as unknown[]);
+      // 4 paradas regulares + 1 transfer de transição (dia 3) + 1 "Volta" (dia 4)
+      expect(inserts).toHaveLength(6);
+      // Paradas do dia de transição (dia 3) têm horário da tarde (KAN-332 AC-O1)
+      const noDia3 = inserts.filter((p) => p[0] === 'd3' && Array.isArray(p) && p.length === 6);
+      expect(noDia3.every((p) => String(p[4]) >= '13:00')).toBe(true);
+      // Cartão de transfer no dia 3: sort_order -1, kind train (mesma zona → same-day heuristic pelo country CH≠IT → flight)
+      const transferCard = inserts.find((p) => p[0] === 'd3' && Array.isArray(p) && p.length === 8);
+      expect(transferCard).toBeDefined();
+      expect(transferCard![2]).toBe(-1);
+      // "Volta para casa" no último dia
+      const volta = inserts.find((p) => p[0] === 'd4' && Array.isArray(p) && p[1] === 'Volta para casa');
+      expect(volta).toBeDefined();
+    });
+
+    it('KAN-332: 1 cidade não gera transfer de transição (AC-O4)', async () => {
+      process.env.OPENAI_API_KEY = 'k';
+      let paradasLidas = 0;
+      sql(
+        [PARADAS, () => (paradasLidas++ === 0 ? [] : [base()])],
+        ['FROM travel.trips t', [{ title: 'Porto', destinos: 'Porto', dias: '3', pace: 'equilibrado' }]],
+        ['FROM itinerary.itinerary_days WHERE', [
+          { id: 'd1', day_number: 1 }, { id: 'd2', day_number: 2 }, { id: 'd3', day_number: 3 },
+        ]],
+        ['FROM itinerary.trip_itineraries', [{ trip_id: 'v', pace: 'equilibrado' }]],
+        ['FROM travel.trip_destinations', [{ id: 'dest-porto', city_id: 'c1', city_name: 'Porto', country_code: 'PT' }]],
+        ['FROM catalog.places', []],
+      );
+      fetchMock.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: '{"stops":[{"dayNumber":1,"title":"Livraria Lello"},{"dayNumber":2,"title":"Ribeira"},{"dayNumber":3,"title":"Clérigos"}]}' } }],
+        }),
+      });
+      const s = servico();
+      await s.rodar('j', 'v', 'it');
+      const inserts = query.mock.calls
+        .filter((c) => String(c[0]).includes('INSERT INTO itinerary.itinerary_stops'))
+        .map((c) => c[1] as unknown[]);
+      // 3 paradas regulares + 1 "Volta" (nenhum transfer de transição)
+      expect(inserts).toHaveLength(4);
+      const transferCards = inserts.filter((p) => Array.isArray(p) && p.length === 8);
+      expect(transferCards).toHaveLength(0);
+      expect(inserts).toContainEqual(['d3', 'Volta para casa', 1]);
     });
 
     it('ignora respostas ruins da OpenAI', async () => {

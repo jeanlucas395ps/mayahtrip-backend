@@ -9,6 +9,7 @@ import { comOrigem, origemChamada } from '../../../common/logging/log-chamadas-e
 import {
   CandidatoParada,
   DestinoViagem,
+  atribuirDestinosAosDias,
   casarPlaceIdDoCatalogo,
   normalizarChaveLugar,
   normalizarRitmo,
@@ -436,16 +437,19 @@ export class GeracaoProgressivaService {
     const ritmo = normalizarRitmo(meta[0]?.pace);
     let destinos: DestinoViagem[] = [];
     let candidatosCatalogo: CandidatoParada[] = [];
+    const countryCodePorDestinoId = new Map<string, string | null>();
     if (tripId) {
-      const linhas = await this.dados.query<{ id: string; city_id: string | null; city_name: string | null }[]>(
-        `SELECT d.id, d.city_id, c.name AS city_name
+      const linhas = await this.dados.query<{ id: string; city_id: string | null; city_name: string | null; country_code: string | null }[]>(
+        `SELECT d.id, d.city_id, c.name AS city_name, co.iso2 AS country_code
          FROM travel.trip_destinations d
          LEFT JOIN geography.cities c ON c.id = d.city_id
+         LEFT JOIN geography.countries co ON co.id = c.country_id
          WHERE d.trip_id = $1
          ORDER BY d.sort_order, d.id`,
         [tripId],
       );
       destinos = linhas.map((d) => ({ id: d.id, cityId: d.city_id, cityName: d.city_name }));
+      linhas.forEach((d) => countryCodePorDestinoId.set(d.id, d.country_code ?? null));
       const cityIds = [...new Set(destinos.map((d) => d.cityId).filter((id): id is string => !!id))];
       if (cityIds.length > 0) {
         const lugares = await this.dados.query<{ id: string; name: string; city_id: string; city_name: string | null }[]>(
@@ -473,6 +477,33 @@ export class GeracaoProgressivaService {
       stops,
       candidatosCatalogo,
     });
+
+    // KAN-332: detectar dias de troca de cidade
+    const ultimoDia = dias.length;
+    const destinosPorDia = atribuirDestinosAosDias(ultimoDia, destinos);
+    const diasTransicao = new Set<number>();
+    for (let i = 1; i < destinosPorDia.length; i++) {
+      const prev = destinosPorDia[i - 1];
+      const curr = destinosPorDia[i];
+      if (prev && curr && prev.id !== curr.id) diasTransicao.add(i + 1);
+    }
+
+    // Nos dias de transição: shift horários para a tarde (chegada após transfer ~12:00)
+    const HORARIOS_TARDE = ['13:00', '14:30', '16:00', '17:30', '18:30', '19:30'];
+    for (const dayNumber of diasTransicao) {
+      const paradasDoDia = plano.filter((s) => s.dayNumber === dayNumber);
+      paradasDoDia.forEach((p, i) => {
+        p.startTime = HORARIOS_TARDE[Math.min(i, HORARIOS_TARDE.length - 1)];
+        p.sortOrder = i;
+      });
+    }
+
+    // Último dia: manter só paradas que começam até 13:00 (90 min → termina 14:30, antes do "Volta" às 15:00)
+    for (let i = plano.length - 1; i >= 0; i--) {
+      if (plano[i].dayNumber === ultimoDia && plano[i].startTime > '13:00') plano.splice(i, 1);
+    }
+    plano.filter((s) => s.dayNumber === ultimoDia).forEach((p, i) => { p.sortOrder = i; });
+
     const porDia = new Map(dias.map((d) => [Number(d.day_number), d.id]));
 
     for (const stop of plano) {
@@ -496,6 +527,41 @@ export class GeracaoProgressivaService {
            (itinerary_day_id, place_id, title, sort_order, start_time, duration_minutes, enrichment_status)
          VALUES ($1, $2, $3, $4, $5::time, $6, 'skeleton')`,
         [dayId, stop.placeId, stop.title, stop.sortOrder, stop.startTime, stop.durationMinutes],
+      );
+    }
+
+    // KAN-332: inserir cartões de transporte nas transições entre cidades
+    for (const dayNumber of diasTransicao) {
+      const diaIdx = dayNumber - 1;
+      const prevDestino = destinosPorDia[diaIdx - 1];
+      const currDestino = destinosPorDia[diaIdx];
+      if (!prevDestino || !currDestino) continue;
+      const dayId = porDia.get(dayNumber);
+      if (!dayId) continue;
+      const origemNome = prevDestino.cityName ?? 'origem';
+      const destinoNome = currDestino.cityName ?? 'destino';
+      const origemPais = countryCodePorDestinoId.get(prevDestino.id) ?? null;
+      const destinoPais = countryCodePorDestinoId.get(currDestino.id) ?? null;
+      const kind = origemPais && destinoPais && origemPais !== destinoPais ? 'flight' : 'train';
+      const duracaoMin = kind === 'flight' ? 180 : 240;
+      const fimTransfer = kind === 'flight' ? '11:00' : '12:00';
+      await this.dados.query(
+        `INSERT INTO itinerary.itinerary_stops
+           (itinerary_day_id, title, sort_order, start_time, end_time, duration_minutes, kind, origin_label, destination_label, enrichment_status)
+         VALUES ($1, $2, $3, '08:00'::time, $4::time, $5, $6, $7, $8, 'ready')`,
+        [dayId, `${origemNome} → ${destinoNome}`, -1, fimTransfer, duracaoMin, kind, origemNome, destinoNome],
+      );
+    }
+
+    // KAN-332: cartão "Volta para casa" no último dia
+    const lastDayId = porDia.get(ultimoDia);
+    if (lastDayId) {
+      const sortOrderVolta = plano.filter((s) => s.dayNumber === ultimoDia).length;
+      await this.dados.query(
+        `INSERT INTO itinerary.itinerary_stops
+           (itinerary_day_id, title, sort_order, start_time, duration_minutes, kind, enrichment_status)
+         VALUES ($1, $2, $3, '15:00'::time, 60, 'train', 'ready')`,
+        [lastDayId, 'Volta para casa', sortOrderVolta],
       );
     }
   }
