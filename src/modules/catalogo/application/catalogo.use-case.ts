@@ -25,6 +25,7 @@ import {
   LugarLido,
   PaginaDeLugares,
   PayloadUpsertOsm,
+  ReviewLida,
 } from '../domain/ports/catalogo.port';
 import { GOOGLE_PLACES, GooglePlacesCliente, ResultadoGooglePlace } from '../domain/ports/google-places.port';
 import { OSM_BUSCA, OsmBuscaCliente, ResultadoOsm } from '../domain/ports/osm.port';
@@ -464,6 +465,26 @@ export class CatalogoUseCase {
     return this.contagemUtil(tipId, userId);
   }
 
+  /** KAN-358: salva ou remove o lugar dos favoritos do usuário. */
+  async salvarLugar(userId: string | null, placeId: string, salvar: boolean): Promise<void> {
+    if (!userId) throw new NaoAutenticadoError();
+    if (!UUID.test(placeId)) throw new LugarAusenteError();
+    await this.catalogo.salvarLugar(userId, placeId, salvar);
+  }
+
+  /** KAN-358: lista reviews da comunidade para o chip de reviews. */
+  async reviewsDoLugar(
+    placeId: string,
+    page: string | number | undefined,
+    pageSize: string | number | undefined,
+  ): Promise<{ items: ReviewLida[]; total: number; page: number; pageSize: number }> {
+    if (!UUID.test(placeId)) throw new LugarAusenteError();
+    const p = Math.max(1, Math.min(100, Number(page) || 1));
+    const ps = Math.max(1, Math.min(50, Number(pageSize) || 20));
+    const result = await this.catalogo.reviewsDeLugar(placeId, p, ps);
+    return { ...result, page: p, pageSize: ps };
+  }
+
   /** Completa ficha com reviews/horários Google em metadata + galeria conforme reviews locais. */
   private async enriquecerFicha(lugar: LugarLido, userId: string | null = null): Promise<LugarLido> {
     const refs = lugar.externalReferences ?? [];
@@ -564,8 +585,18 @@ export class CatalogoUseCase {
           ? [...outrasMedia, ...googleMedia].slice(0, 12)
           : googleMedia.slice(0, 12);
 
+    let isSaved = false;
+    if (userId) {
+      try {
+        isSaved = await this.catalogo.isSalvo(userId, lugar.id);
+      } catch {
+        // isSaved permanece false se a consulta falhar
+      }
+    }
+
     return {
       ...lugar,
+      isSaved,
       externalReferences: refs,
       media: midias,
       source: googleRef ? 'google_places' : lugar.source,
