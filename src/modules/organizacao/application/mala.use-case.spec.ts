@@ -1,8 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { impressaoDaMala, sugerirMala } from '../domain/sugerir-mala';
 import { MalaUseCase } from './mala.use-case';
 
 describe('MalaUseCase', () => {
-  const repo = { listar: vi.fn(), listarComoAdmin: vi.fn(), adicionar: vi.fn(), adicionarLote: vi.fn(), editar: vi.fn(), marcar: vi.fn(), remover: vi.fn(), esvaziar: vi.fn(), definirVistantes: vi.fn() };
+  const repo = {
+    listar: vi.fn(), listarComoAdmin: vi.fn(), adicionar: vi.fn(), adicionarLote: vi.fn(), editar: vi.fn(), marcar: vi.fn(),
+    remover: vi.fn(), esvaziar: vi.fn(), definirVistantes: vi.fn(), contexto: vi.fn(), lerCacheSugestoes: vi.fn(), gravarCacheSugestoes: vi.fn(),
+  };
   let uc: MalaUseCase;
 
   beforeEach(() => {
@@ -45,6 +49,27 @@ describe('MalaUseCase', () => {
     it('nome em branco é "sumido" e não chega ao banco', async () => {
       expect(await uc.adicionar('u', 'v', 'p', { name: '   ' })).toBe('sumido');
       expect(repo.adicionar).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('sugerir', () => {
+    const porto = { cidades: ['Porto'], mes: 1, dias: 3, paradas: ['Ribeira'] };
+
+    it('KAN-346: devolve o cache quando a viagem não mudou', async () => {
+      const items = sugerirMala(porto);
+      repo.contexto.mockResolvedValue(porto);
+      repo.lerCacheSugestoes.mockResolvedValue({ fingerprint: impressaoDaMala(porto), items });
+      await expect(uc.sugerir('u', 'v')).resolves.toEqual({ items });
+      expect(repo.gravarCacheSugestoes).not.toHaveBeenCalled();
+    });
+
+    it('regenera quando o destino muda a impressão', async () => {
+      repo.contexto.mockResolvedValue(porto);
+      repo.lerCacheSugestoes.mockResolvedValue({ fingerprint: 'outra', items: [] });
+      const resposta = await uc.sugerir('u', 'v');
+      expect(resposta).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ name: 'Guarda-chuva compacto' })]) });
+      expect(JSON.stringify(resposta)).not.toMatch(/Fontana|março/i);
+      expect(repo.gravarCacheSugestoes).toHaveBeenCalled();
     });
   });
 

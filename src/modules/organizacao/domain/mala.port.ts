@@ -41,10 +41,25 @@ export interface ItemMalaEditado {
   isPacked: boolean;
 }
 
+export interface ContextoMalaLido {
+  cidades: string[];
+  mes: number | null;
+  dias: number;
+  paradas: string[];
+}
+
+export interface SugestoesEmCache {
+  fingerprint: string;
+  items: { name: string; notes: string | null }[];
+}
+
 export type FalhaMala = 'ausente' | 'proibido' | 'sumido' | 'pessoa' | 'categoria';
 
 export interface MalaRepositorio {
   listar(userId: string, viagemId: string): Promise<MalasLidas | 'ausente'>;
+  contexto(userId: string, viagemId: string): Promise<ContextoMalaLido | 'ausente'>;
+  lerCacheSugestoes(viagemId: string): Promise<SugestoesEmCache | null>;
+  gravarCacheSugestoes(viagemId: string, fingerprint: string, items: { name: string; notes: string | null }[]): Promise<void>;
   /** Leitura sem checar participação/visibilidade — só para o painel admin (acesso via `AdminGuard`). */
   listarComoAdmin(viagemId: string): Promise<MalasLidas | 'ausente'>;
   adicionar(userId: string, viagemId: string, participanteId: string, item: ItemMalaNovo): Promise<MalasLidas | FalhaMala>;
