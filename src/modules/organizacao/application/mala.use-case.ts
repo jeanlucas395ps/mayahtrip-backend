@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { FalhaMala, ItemMalaEditado, ItemMalaNovo, MALA, MalaRepositorio, MalasLidas } from '../domain/mala.port';
+import { impressaoDaMala, sugerirMala, SugestaoMala } from '../domain/sugerir-mala';
 
 export interface EntradaDeItem {
   name: string;
@@ -14,6 +15,17 @@ export class MalaUseCase {
 
   listar(userId: string, viagemId: string): Promise<MalasLidas | 'ausente'> {
     return this.malas.listar(userId, viagemId);
+  }
+
+  async sugerir(userId: string, viagemId: string): Promise<{ items: SugestaoMala[] } | 'ausente'> {
+    const contexto = await this.malas.contexto(userId, viagemId);
+    if (contexto === 'ausente') return 'ausente';
+    const impressao = impressaoDaMala(contexto);
+    const cache = await this.malas.lerCacheSugestoes(viagemId);
+    if (cache?.fingerprint === impressao) return { items: cache.items };
+    const items = sugerirMala(contexto);
+    await this.malas.gravarCacheSugestoes(viagemId, impressao, items);
+    return { items };
   }
 
   listarComoAdmin(viagemId: string): Promise<MalasLidas | 'ausente'> {

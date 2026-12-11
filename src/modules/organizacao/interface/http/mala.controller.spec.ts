@@ -10,7 +10,7 @@ const P1 = '0b8f0f2e-6d1c-4b1a-9a43-6a1a3a5d6c01';
 const P2 = '0b8f0f2e-6d1c-4b1a-9a43-6a1a3a5d6c02';
 
 describe('MalaController (HTTP)', () => {
-  const malas = { listar: vi.fn(), adicionar: vi.fn(), adicionarLote: vi.fn(), editar: vi.fn(), marcar: vi.fn(), remover: vi.fn(), esvaziar: vi.fn(), definirVistantes: vi.fn() };
+  const malas = { listar: vi.fn(), sugerir: vi.fn(), adicionar: vi.fn(), adicionarLote: vi.fn(), editar: vi.fn(), marcar: vi.fn(), remover: vi.fn(), esvaziar: vi.fn(), definirVistantes: vi.fn() };
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
 
@@ -19,6 +19,12 @@ describe('MalaController (HTTP)', () => {
     app = await montarApp({ controllers: [MalaController], providers: [{ provide: MalaUseCase, useValue: malas }], guards: [AccessTokenGuard] });
   });
   afterEach(() => app.close());
+
+  it('KAN-346: lê sugestões da viagem', async () => {
+    malas.sugerir.mockResolvedValue({ items: [{ name: 'Sapato confortável', notes: 'Porto' }] });
+    expect((await http().get('/v1/trips/t1/packing/suggestions')).body).toEqual({ items: [{ name: 'Sapato confortável', notes: 'Porto' }] });
+    expect(malas.sugerir).toHaveBeenCalledWith(CONTA_DE_TESTE, 't1');
+  });
 
   it('lê as malas da viagem', async () => {
     expect((await http().get('/v1/trips/t1/packing')).body).toEqual({ bags: [] });
