@@ -363,6 +363,16 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
       const alvo = await participanteAtivo(tx, viagemId, participanteId);
       if (!alvo) return 'sumido';
       if (alvo.role === 'owner') return 'saida';
+      const [deuda] = await tx.query<{ tem: boolean }[]>(
+        `SELECT EXISTS (
+           SELECT 1 FROM finance.expenses e
+           WHERE e.trip_id = $1 AND e.deleted_at IS NULL AND e.is_estimate = false
+             AND (e.paid_by_participant_id = $2
+                  OR EXISTS (SELECT 1 FROM finance.expense_participants ep WHERE ep.expense_id = e.id AND ep.participant_id = $2))
+         ) AS tem`,
+        [viagemId, participanteId],
+      );
+      if (deuda?.tem) return 'saldo';
       await tx.query(`UPDATE travel.trip_participants SET removed_at = clock_timestamp() WHERE id = $1`, [participanteId]);
       // KAN-203: guest/pendente também cancela o convite ligado.
       await tx.query(

@@ -11,6 +11,7 @@ import {
   Patch,
   Post,
   Req,
+  Res,
   StreamableFile,
   UploadedFile,
   UseGuards,
@@ -19,6 +20,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface/http/guards/access-token.guard';
 import { GastosUseCase } from '../../application/gastos.use-case';
 import { FalhaGasto, PainelDeGastos } from '../../domain/gasto.port';
@@ -56,6 +58,19 @@ export class GastosController {
   @Delete('expenses/:expenseId')
   excluir(@Req() request: RequestComConta, @Param('id') id: string, @Param('expenseId') expenseId: string): Promise<PainelDeGastos> {
     return responder(this.gastos.excluir(request.contaId, id, expenseId));
+  }
+
+  @Get('expenses/export')
+  async exportarCsv(@Req() request: RequestComConta, @Param('id') id: string, @Res() res: Response): Promise<void> {
+    const resultado = await this.gastos.exportarCsv(request.contaId, id);
+    if (typeof resultado === 'string') {
+      const ex = httpDe(resultado);
+      res.status(ex.getStatus()).json(ex.getResponse());
+      return;
+    }
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="gastos.csv"');
+    res.send(resultado.csv);
   }
 
   @Post('expenses/:expenseId/receipt')

@@ -28,6 +28,7 @@ export type FalhaViagem =
   | 'posse'
   | 'saida'
   | 'remover'
+  | 'saldo'
   | 'sumido'
   | 'entrada'
   | 'crianca'

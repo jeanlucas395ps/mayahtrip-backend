@@ -49,6 +49,7 @@ describe('ViagemController e ConviteController (HTTP)', () => {
       ['posse', 403, 'Só o dono passa a posse.'],
       ['saida', 409, 'O dono não sai da viagem. Passe a posse antes.'],
       ['remover', 403, 'Você não pode remover esta pessoa.'],
+      ['saldo', 409, 'Acerte as contas antes de remover este participante.'],
       ['sumido', 404, 'Participante não encontrado.'],
       ['entrada', 409, 'Escolha alguém que já entrou na viagem.'],
       ['privada', 404, 'Esta viagem é privada.'],
