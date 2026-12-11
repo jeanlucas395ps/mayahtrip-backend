@@ -1,6 +1,21 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { canaisDe, CategoriaAviso, pushDaCategoriaLigado } from '../../identidade/domain/preferencia-notificacao';
 import { EventoDeAviso } from '../domain/modelos';
+
+const CATEGORIA_DO_EVENTO: Partial<Record<EventoDeAviso, CategoriaAviso>> = {
+  'itinerary.ready': 'roteiro',
+  'trip.invite': 'convites',
+  'trip.invite.declined': 'convites',
+  'expense.shared': 'atividade',
+  'comment.created': 'comentarios',
+  'comment.reply': 'comentarios',
+  'post.mention': 'comentarios',
+  'post.liked': 'curtidas',
+  'report.accepted': 'atividade',
+  'report.dismissed': 'atividade',
+  welcome: 'marketing',
+};
 
 export interface AvisoLido {
   id: string;
@@ -73,11 +88,12 @@ export class NotificacaoUseCase {
   }
 
   async publicar(userId: string, evento: EventoDeAviso, vars: Record<string, string>, payload: Record<string, string> = {}): Promise<void> {
-    const locais = await this.dados.query<{ locale: string }[]>(
-      `SELECT locale FROM identity.user_preferences WHERE user_id = $1`,
+    const locais = await this.dados.query<{ locale: string; notification_channels: unknown }[]>(
+      `SELECT locale, notification_channels FROM identity.user_preferences WHERE user_id = $1`,
       [userId],
     );
     const locale = locais[0]?.locale ?? 'pt-BR';
+    const pushPermitido = pushDaCategoriaLigado(canaisDe(locais[0]?.notification_channels), CATEGORIA_DO_EVENTO[evento] ?? null);
     const modelos = await this.dados.query<{ title_template: string; body_template: string }[]>(
       `SELECT title_template, body_template
        FROM notification.notification_templates
@@ -106,11 +122,19 @@ export class NotificacaoUseCase {
       (process.env.FCM_CLIENT_EMAIL ?? '').trim() &&
       (process.env.FCM_PRIVATE_KEY ?? '').trim()
     );
-    await this.dados.query(
-      `INSERT INTO notification.notification_deliveries (notification_id, channel, status, error_message)
-       VALUES ($1, 'push', 'pending', $2)`,
-      [id, fcmOk ? null : 'A credencial do Firebase FCM ainda não está no ambiente.'],
-    );
+    if (pushPermitido) {
+      await this.dados.query(
+        `INSERT INTO notification.notification_deliveries (notification_id, channel, status, error_message)
+         VALUES ($1, 'push', 'pending', $2)`,
+        [id, fcmOk ? null : 'A credencial do Firebase FCM ainda não está no ambiente.'],
+      );
+    } else {
+      await this.dados.query(
+        `INSERT INTO notification.notification_deliveries (notification_id, channel, status, error_message)
+         VALUES ($1, 'push', 'skipped', 'opt-out')`,
+        [id],
+      );
+    }
     await this.dados.query(
       `INSERT INTO notification.notification_events (notification_id, event_type, detail)
        VALUES ($1, 'created', $2::jsonb)`,
