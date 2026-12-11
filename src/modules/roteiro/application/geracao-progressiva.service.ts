@@ -355,7 +355,8 @@ export class GeracaoProgressivaService {
         content:
           'Você monta roteiros de viagem. Responda só JSON: {"stops":[{"dayNumber":1,"title":"Nome do lugar","cityName":"Cidade"}]}. ' +
           `Distribua pelos ${dias} dias (cada dia 1..${dias} com paradas). Ritmo ${ritmo}: no máximo ${teto} paradas por dia. ` +
-          'Não misture cidades diferentes no mesmo dia. Títulos curtos de POIs reais.',
+          'Não misture cidades diferentes no mesmo dia. Títulos curtos de POIs reais. ' +
+          'KAN-334: inclua exatamente 1 restaurante para almoço e 1 para jantar por dia (cafés e docerias são lanche). Nunca repita o mesmo lugar em dias diferentes.',
       },
       {
         role: 'user' as const,
@@ -409,6 +410,8 @@ export class GeracaoProgressivaService {
       return [];
     }
   }
+
+
 
   private async inserirSkeletons(
     itineraryId: string,

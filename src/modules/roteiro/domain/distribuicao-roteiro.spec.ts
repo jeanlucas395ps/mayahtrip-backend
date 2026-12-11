@@ -417,6 +417,56 @@ describe('KAN-153 distribuição do roteiro sugerido', () => {
     });
   });
 
+  describe('KAN-334: deduplicação de placeId e título entre dias', () => {
+    it('AC-O2: placeId idêntico em dois dias mantém só a primeira ocorrência', () => {
+      const destino: DestinoViagem = { id: 'd1', cityId: 'c1', cityName: 'Milão' };
+      const plano = redistribuirParadasSugeridas({
+        dias: 2,
+        ritmo: 'equilibrado',
+        destinos: [destino],
+        stops: [
+          { dayNumber: 1, title: 'Duomo', cityName: 'Milão', placeId: 'pid-1' },
+          { dayNumber: 2, title: 'Duomo di Milano', cityName: 'Milão', placeId: 'pid-1' },
+          { dayNumber: 2, title: 'Brera', cityName: 'Milão', placeId: 'pid-2' },
+        ],
+      });
+      const duomo = plano.filter((p) => p.placeId === 'pid-1');
+      expect(duomo).toHaveLength(1);
+      expect(duomo[0].dayNumber).toBe(1);
+    });
+
+    it('AC-O2: título normalizado idêntico em dois dias mantém só o primeiro', () => {
+      const destino: DestinoViagem = { id: 'd1', cityId: 'c1', cityName: 'Zürich' };
+      const plano = redistribuirParadasSugeridas({
+        dias: 2,
+        ritmo: 'equilibrado',
+        destinos: [destino],
+        stops: [
+          { dayNumber: 1, title: 'Lindenhof Park', cityName: 'Zürich' },
+          { dayNumber: 2, title: 'Lindenhof Park', cityName: 'Zürich' },
+          { dayNumber: 2, title: 'Kunsthaus', cityName: 'Zürich' },
+        ],
+      });
+      const lindenhof = plano.filter((p) => p.title === 'Lindenhof Park');
+      expect(lindenhof).toHaveLength(1);
+      expect(lindenhof[0].dayNumber).toBe(1);
+    });
+
+    it('nomes diferentes sem placeId não são deduplicados (títulos distintos ficam)', () => {
+      const destino: DestinoViagem = { id: 'd1', cityId: 'c1', cityName: 'Zürich' };
+      const plano = redistribuirParadasSugeridas({
+        dias: 2,
+        ritmo: 'equilibrado',
+        destinos: [destino],
+        stops: [
+          { dayNumber: 1, title: 'Schweizerisches Nationalmuseum' },
+          { dayNumber: 2, title: 'Swiss National Museum' },
+        ],
+      });
+      expect(plano).toHaveLength(2);
+    });
+  });
+
   // Só fecha de ponta a ponta com OpenAI on: títulos IA alinhados ao catálogo
   // (match name+city via enriquecerTitulo/unaccent) e SSE do job processing.
   // Fallback sem OpenAI: distribuição + placeId do catálogo + regeneração sem acumular.
