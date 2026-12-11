@@ -24,6 +24,7 @@ describe('PerfilUseCase', () => {
     buscarPorUsername: vi.fn(),
     salvar: vi.fn(),
     segue: vi.fn(),
+    pedidoPendente: vi.fn(async () => false),
     jornada: vi.fn(),
     bloqueioEntre: vi.fn(async () => 'nenhum' as const),
   };
@@ -34,6 +35,9 @@ describe('PerfilUseCase', () => {
   beforeEach(() => {
     for (const m of [...Object.values(perfis), ...Object.values(armazenamento), preparador.preparar]) m.mockReset();
     armazenamento.apagar.mockResolvedValue(undefined);
+    perfis.bloqueioEntre.mockResolvedValue('nenhum');
+    perfis.pedidoPendente.mockResolvedValue(false);
+    perfis.segue.mockResolvedValue(false);
     perfis.jornada.mockResolvedValue({ seguidores: 2, seguindo: 1, posts: 4, viagens: 6, cidades: 3, lugares: 8, km: 120 });
     uc = new PerfilUseCase(perfis as never, armazenamento as never, preparador as never, storage as never);
   });
@@ -86,6 +90,24 @@ describe('PerfilUseCase', () => {
       expect(await uc.publicar('ana', 'u2')).toMatchObject({ conteudoVisivel: false });
       perfis.buscarPorUsername.mockResolvedValue(null);
       await expect(uc.publicar('ana', null)).rejects.toBeInstanceOf(PerfilAusenteError);
+    });
+
+    it('KAN-317: perfil privado devolve pedido e contagens, sem e-mail', async () => {
+      perfis.buscarPorUsername.mockResolvedValue(perfil({ visibility: 'private' }));
+      perfis.segue.mockResolvedValueOnce(false);
+      perfis.pedidoPendente.mockResolvedValueOnce(true);
+      const visivel = await uc.publicar('ana', 'u2');
+      expect(visivel).toMatchObject({
+        conteudoVisivel: false,
+        seguindo: false,
+        pedido: true,
+        bloqueei: false,
+        seguidores: 2,
+        seguindoContagem: 1,
+        posts: 4,
+        bio: null,
+      });
+      expect(visivel).not.toHaveProperty('email');
     });
 
     it('KAN-328: bloqueio esconde o perfil nos dois sentidos; quem bloqueou ainda lê o avatar', async () => {

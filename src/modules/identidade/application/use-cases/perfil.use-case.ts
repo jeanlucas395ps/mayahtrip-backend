@@ -29,6 +29,13 @@ export interface PerfilVisivel {
   temCapa: boolean;
   capaPadraoId: string | null;
   conteudoVisivel: boolean;
+  /** KAN-317. Relação do espectador com este perfil. */
+  seguindo?: boolean;
+  pedido?: boolean;
+  bloqueei?: boolean;
+  seguidores?: number;
+  seguindoContagem?: number;
+  posts?: number;
   /** KAN-325. Só no perfil da própria conta. */
   jornada?: JornadaDoPerfil;
 }
@@ -92,8 +99,22 @@ export class PerfilUseCase {
   async publicar(username: string, espectadorId: string | null): Promise<PerfilVisivel> {
     const perfil = await this.perfis.buscarPorUsername(username.replace(/^@+/, ''));
     if (!perfil) throw new PerfilAusenteError();
-    const podeVer = await this.podeVerConteudo(perfil, espectadorId);
-    return visao(perfil, podeVer);
+    const bloqueio = await this.relacaoDeBloqueio(perfil, espectadorId);
+    const mesmo = espectadorId === perfil.userId;
+    const podeConsultar = bloqueio === 'nenhum' && !!espectadorId && !mesmo;
+    const segue = podeConsultar ? await this.perfis.segue(espectadorId, perfil.userId) : false;
+    const pedido = podeConsultar && !segue ? await this.perfis.pedidoPendente(espectadorId, perfil.userId) : false;
+    const podeVer = bloqueio === 'nenhum' && (perfil.visibility === 'public' || mesmo || segue);
+    const jornada = bloqueio === 'bloqueou' ? null : await this.perfis.jornada(perfil.userId);
+    return {
+      ...visao(perfil, podeVer),
+      seguindo: segue,
+      pedido,
+      bloqueei: bloqueio === 'bloqueei',
+      seguidores: jornada?.seguidores,
+      seguindoContagem: jornada?.seguindo,
+      posts: jornada?.posts,
+    };
   }
 
   listarCapasPadrao(): CapaPadraoVisivel[] {

@@ -40,6 +40,7 @@ function montarCasoDeUso(overrides?: {
     }),
     salvar: vi.fn(),
     segue: vi.fn(),
+    pedidoPendente: vi.fn(async () => false),
     jornada: vi.fn(),
     bloqueioEntre: vi.fn(),
   };
