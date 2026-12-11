@@ -127,6 +127,32 @@ export class CatalogoController {
     const arquivo = await executar(() => this.catalogo.midia(id, mediaId));
     return new StreamableFile(arquivo.bytes, { type: arquivo.mime });
   }
+
+  /** KAN-358: salvar lugar. */
+  @Post(':id/save')
+  @UseGuards(AccessTokenOpcionalGuard)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async salvar(@Req() request: RequestComContaOpcional, @Param('id') id: string): Promise<void> {
+    await executar(() => this.catalogo.salvarLugar(request.contaId ?? null, id, true));
+  }
+
+  /** KAN-358: dessalvar lugar. */
+  @Delete(':id/save')
+  @UseGuards(AccessTokenOpcionalGuard)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async dessalvar(@Req() request: RequestComContaOpcional, @Param('id') id: string): Promise<void> {
+    await executar(() => this.catalogo.salvarLugar(request.contaId ?? null, id, false));
+  }
+
+  /** KAN-358: reviews da comunidade para o chip de reviews. */
+  @Get(':id/reviews')
+  reviews(
+    @Param('id') id: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    return executar(() => this.catalogo.reviewsDoLugar(id, page, pageSize));
+  }
 }
 
 async function executar<T>(acao: () => Promise<T>): Promise<T> {
