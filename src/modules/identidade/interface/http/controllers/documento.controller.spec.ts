@@ -55,7 +55,7 @@ describe('DocumentoController (HTTP)', () => {
       documentos.criar.mockRejectedValue(new DocumentoInvalidoError('tipo'));
       const res = await http().post('/v1/me/documents?idioma=es').field('tipo', 'x').attach('arquivo', PDF, { filename: 'b.pdf', contentType: 'application/pdf' });
       expect(res.status).toBe(400);
-      expect(res.body.message).toBe('Elige CPF, CNH, un billete de autobús o de avión.');
+      expect(res.body.message).toBe('Elige un tipo de documento de la lista.');
     });
   });
 

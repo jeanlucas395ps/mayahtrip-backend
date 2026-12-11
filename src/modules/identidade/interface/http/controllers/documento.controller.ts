@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   Delete,
   Get,
@@ -7,6 +8,7 @@ import {
   HttpStatus,
   Inject,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -73,6 +75,27 @@ export class DocumentoController {
   @Get(':id')
   async ver(@Req() request: RequestComConta, @Param('id') id: string, @Query('idioma') idioma?: string): Promise<DocumentoVisivel> {
     return executar(() => this.documentos.ver(request.contaId, id), localeDe(idioma));
+  }
+
+  @Patch(':id')
+  renomear(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Body() corpo: { nome?: string },
+    @Query('idioma') idioma?: string,
+  ): Promise<DocumentoVisivel> {
+    return executar(() => this.documentos.renomear(request.contaId, id, corpo?.nome ?? ''), localeDe(idioma));
+  }
+
+  @Post(':id/trips/:tripId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  usarNaViagem(
+    @Req() request: RequestComConta,
+    @Param('id') id: string,
+    @Param('tripId') tripId: string,
+    @Query('idioma') idioma?: string,
+  ): Promise<void> {
+    return executar(() => this.documentos.usarNaViagem(request.contaId, id, tripId), localeDe(idioma));
   }
 
   @Delete(':id')

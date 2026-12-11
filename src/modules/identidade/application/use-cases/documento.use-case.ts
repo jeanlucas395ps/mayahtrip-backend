@@ -13,7 +13,7 @@ export class DocumentoAusenteError extends Error {
 
 export interface DocumentoVisivel {
   id: string;
-  tipo: 'cpf' | 'cnh' | 'onibus' | 'aviao';
+  tipo: 'cpf' | 'cnh' | 'onibus' | 'aviao' | 'passaporte' | 'identidade' | 'visto' | 'seguro' | 'trem' | 'hospedagem' | 'ingresso' | 'outro';
   nome: string;
   mime: string;
   tamanho: number;
@@ -26,6 +26,14 @@ const TIPO_RESPOSTA = {
   cnh: 'cnh',
   bus_ticket: 'onibus',
   flight_ticket: 'aviao',
+  passport: 'passaporte',
+  identity_card: 'identidade',
+  visa: 'visto',
+  travel_insurance: 'seguro',
+  train_ticket: 'trem',
+  lodging: 'hospedagem',
+  ticket: 'ingresso',
+  other: 'outro',
 } as const;
 
 const CARTEIRA_RESPOSTA = {
@@ -88,6 +96,35 @@ export class DocumentoUseCase {
     const arquivo = await this.armazenamento.ler(documento.storageKey);
     if (!arquivo) throw new DocumentoAusenteError();
     return { bytes: arquivo.bytes, mime: arquivo.mime, nome: documento.nome };
+  }
+
+  async renomear(userId: string, id: string, nome: string): Promise<DocumentoVisivel> {
+    const limpo = nome.trim().slice(0, 255);
+    if (!limpo) throw new DocumentoInvalidoError('arquivo');
+    const documento = await this.documentos.renomear(userId, id, limpo);
+    if (!documento) throw new DocumentoAusenteError();
+    return visao(documento);
+  }
+
+  async usarNaViagem(userId: string, id: string, viagemId: string): Promise<void> {
+    const documento = await this.exigir(userId, id);
+    const arquivo = await this.armazenamento.ler(documento.storageKey);
+    if (!arquivo) throw new DocumentoAusenteError();
+    const chave = `viagens/${viagemId}/documentos/${randomUUID()}`;
+    await this.armazenamento.guardar(chave, arquivo.bytes, arquivo.mime);
+    const ok = await this.documentos.anexarNaViagem({
+      userId,
+      viagemId,
+      nome: documento.nome,
+      tipo: documento.tipo,
+      storageKey: chave,
+      mime: arquivo.mime,
+      bytes: arquivo.bytes.length,
+    });
+    if (!ok) {
+      await this.armazenamento.apagar(chave).catch(() => undefined);
+      throw new DocumentoAusenteError();
+    }
   }
 
   async excluir(userId: string, id: string): Promise<void> {
