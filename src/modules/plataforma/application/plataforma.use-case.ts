@@ -1178,7 +1178,7 @@ async function pingGooglePlaces(): Promise<FluxoSaude> {
       },
       body: JSON.stringify({
         locationRestriction: {
-          circle: { center: { latitude: -23.5505, longitude: -46.6333 }, radius: 1000.0 },
+          circle: { center: { latitude: 48.8566, longitude: 2.3522 }, radius: 1000.0 },
         },
         maxResultCount: 1,
         languageCode: 'pt-BR',
