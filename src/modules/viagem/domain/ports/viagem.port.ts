@@ -158,6 +158,17 @@ export interface Carteira {
   trips: ViagemLida[];
 }
 
+export interface ViagemPublica {
+  id: string;
+  title: string;
+  startDate: string | null;
+  endDate: string | null;
+  durationDays: number | null;
+  destinations: { name: string }[];
+  numParadas: number;
+  hasCover: boolean;
+}
+
 export interface ViagemRepositorio {
   hoje(): Promise<string>;
   teto(chave: string): Promise<number | null>;
@@ -176,6 +187,7 @@ export interface ViagemRepositorio {
   recusarConvitePorId(userId: string, inviteId: string): Promise<'ok' | 'convite' | 'alheio' | 'usado'>;
   alterarPapel(userId: string, viagemId: string, participanteId: string, papel: PapelDoConvite): Promise<'ok' | 'ausente' | 'papel' | 'crianca' | 'sumido'>;
   remover(userId: string, viagemId: string, participanteId: string): Promise<'ok' | 'ausente' | 'remover' | 'saida' | 'sumido'>;
+  fichaPublica(viagemId: string, idioma?: string): Promise<ViagemPublica | 'ausente' | 'privada'>;
   /** Soft-delete da viagem — só o dono (KAN-203). */
   excluir(userId: string, viagemId: string): Promise<'ok' | 'ausente' | 'proibido'>;
   sair(userId: string, viagemId: string): Promise<'ok' | 'ausente' | 'saida'>;

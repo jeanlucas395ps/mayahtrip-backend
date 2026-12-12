@@ -4,11 +4,11 @@ import { MidiaModule } from '../midia/midia.module';
 import { ViagemUseCase } from './application/viagem.use-case';
 import { VIAGEM } from './domain/ports/viagem.port';
 import { ViagemPgRepositorio } from './infrastructure/persistence/viagem-pg.repositorio';
-import { ConviteController, ViagemController } from './interface/http/viagem.controller';
+import { ConviteController, PublicViagemController, ViagemController } from './interface/http/viagem.controller';
 
 @Module({
   imports: [IdentidadeModule, MidiaModule],
-  controllers: [ViagemController, ConviteController],
+  controllers: [ViagemController, ConviteController, PublicViagemController],
   providers: [ViagemUseCase, { provide: VIAGEM, useClass: ViagemPgRepositorio }],
 })
 export class ViagemModule {}
