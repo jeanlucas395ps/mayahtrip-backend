@@ -283,7 +283,7 @@ export class ViagemUseCase {
     const convites = prepararConvites(entrada.invites ?? []);
     if (typeof convites === 'string') return convites;
 
-    const titulo = entrada.title?.trim() || juntar(destinos, nomes);
+    const titulo = entrada.title?.trim() || juntar(destinos, nomes, currentLocale());
     if (!titulo || titulo.length > 255) return 'nome';
 
     // KAN-157: se há mais e-mails que adultCount, alinha adultCount a dono+convidados.
@@ -374,8 +374,17 @@ function prepararConvites(convites: { email: string; role: PapelDoConvite }[]): 
   return prontos;
 }
 
-function juntar(destinos: DestinoNovo[], nomes: Map<string, string>): string {
-  return destinos.map((item) => (item.cityId ? nomes.get(item.cityId) : item.customName) ?? '').filter(Boolean).join(' e ');
+function juntar(destinos: DestinoNovo[], nomes: Map<string, string>, locale: LocaleOficial = 'pt-BR'): string {
+  const lista = destinos.map((item) => (item.cityId ? nomes.get(item.cityId) : item.customName) ?? '').filter(Boolean);
+  if (lista.length === 0) return '';
+  if (lista.length === 1) return lista[0];
+  if (lista.length === 2) {
+    const e = locale === 'en' ? ' and ' : locale === 'es' ? ' y ' : ' e ';
+    return `${lista[0]}${e}${lista[1]}`;
+  }
+  const resto = lista.length - 2;
+  const mais = locale === 'en' ? `and ${resto} more` : locale === 'es' ? `y ${resto} más` : `e mais ${resto}`;
+  return `${lista[0]}, ${lista[1]} ${mais}`;
 }
 
 function diasEntre(inicio: string, fim: string): number {
