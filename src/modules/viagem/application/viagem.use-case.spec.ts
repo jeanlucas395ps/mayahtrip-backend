@@ -174,6 +174,27 @@ describe('ViagemUseCase', () => {
       viagens.nomesDasCidades.mockResolvedValue(new Map());
       expect(await uc.criar('d', { ...base, destinations: [{ cityId: 'zz' }] })).toBe('nome');
     });
+
+    it('KAN-349: título padrão com 1, 2 e 5 cidades (pt-BR)', async () => {
+      viagens.criar.mockResolvedValue({ id: 'v1', convites: [] });
+      // 1 cidade
+      viagens.nomesDasCidades.mockResolvedValueOnce(new Map([['c1', 'Porto']]));
+      await uc.criar('d', { startMode: 'from_scratch', durationDays: 3, destinations: [{ cityId: 'c1' }] });
+      expect(viagens.criar).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Porto' }));
+
+      // 2 cidades
+      viagens.nomesDasCidades.mockResolvedValueOnce(new Map([['c1', 'Milão'], ['c2', 'Zurique']]));
+      await uc.criar('d', { startMode: 'from_scratch', durationDays: 3, destinations: [{ cityId: 'c1' }, { cityId: 'c2' }] });
+      expect(viagens.criar).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Milão e Zurique' }));
+
+      // 5 cidades → "X, Y e mais 3"
+      viagens.nomesDasCidades.mockResolvedValueOnce(new Map([['a', 'Budapeste'], ['b', 'Viena'], ['c', 'Praga'], ['d', 'Berlim'], ['e', 'Bratislava']]));
+      await uc.criar('d', {
+        startMode: 'from_scratch', durationDays: 3,
+        destinations: [{ cityId: 'a' }, { cityId: 'b' }, { cityId: 'c' }, { cityId: 'd' }, { cityId: 'e' }],
+      });
+      expect(viagens.criar).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Budapeste, Viena e mais 3' }));
+    });
   });
 
   describe('atualizar', () => {
