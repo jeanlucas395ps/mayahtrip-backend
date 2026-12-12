@@ -126,6 +126,14 @@ export interface VisaoDaViagem {
   documents: boolean;
 }
 
+export interface TripSummary {
+  expensesTotal: number;
+  expensesCurrency: string | null;
+  packingDone: number;
+  packingTotal: number;
+  documentsCount: number;
+}
+
 export interface ViagemLida {
   id: string;
   title: string;
@@ -151,6 +159,7 @@ export interface ViagemLida {
   view: VisaoDaViagem;
   /** Papel de quem pediu a lista (`trip_participants.role`). Null se a viagem não tem linha da conta. */
   callerRole: Papel | null;
+  summary: TripSummary;
 }
 
 export interface Carteira {

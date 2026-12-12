@@ -16,6 +16,7 @@ import {
   PapelDoConvite,
   ParticipanteLido,
   StatusDoCartao,
+  TripSummary,
   ViagemLida,
   ViagemPublica,
   ViagemRepositorio,
@@ -41,6 +42,11 @@ interface LinhaViagem {
   destination_count: number | string;
   num_paradas: number | string;
   caller_role: Papel | null;
+  expenses_total: string | null;
+  expenses_currency: string | null;
+  packing_done: string | number;
+  packing_total: string | number;
+  documents_count: string | number;
 }
 
 interface LinhaParticipante {
@@ -660,7 +666,18 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
                WHERE r.trip_id = t.id AND r.is_active AND s.deleted_at IS NULL) AS num_paradas,
               (SELECT p.role::text FROM travel.trip_participants p
                WHERE p.trip_id = t.id AND p.user_id = $1 AND p.removed_at IS NULL
-               LIMIT 1) AS caller_role
+               LIMIT 1) AS caller_role,
+              (SELECT COALESCE(SUM(e.amount_original), 0)::text
+               FROM finance.expenses e
+               WHERE e.trip_id = t.id AND e.deleted_at IS NULL AND e.is_estimate = false
+                 AND (t.budget_currency IS NULL OR e.currency_original = t.budget_currency)) AS expenses_total,
+              t.budget_currency AS expenses_currency,
+              (SELECT COUNT(*) FROM organization.trip_packing_items pi
+               WHERE pi.trip_id = t.id AND pi.deleted_at IS NULL AND pi.is_packed = true) AS packing_done,
+              (SELECT COUNT(*) FROM organization.trip_packing_items pi
+               WHERE pi.trip_id = t.id AND pi.deleted_at IS NULL) AS packing_total,
+              (SELECT COUNT(*) FROM organization.trip_documents doc
+               WHERE doc.trip_id = t.id AND doc.deleted_at IS NULL) AS documents_count
        FROM travel.trips t
        WHERE t.deleted_at IS NULL AND t.is_active AND ${ACESSO}
          AND ($2::uuid IS NULL OR t.id = $2)
@@ -739,6 +756,13 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
       participants: pessoas.get(linha.id) ?? [],
       view: visaoDe(linha.caller_role ?? 'owner'),
       callerRole: linha.caller_role,
+      summary: {
+        expensesTotal: Number(linha.expenses_total ?? 0),
+        expensesCurrency: linha.expenses_currency?.trim() || null,
+        packingDone: Number(linha.packing_done),
+        packingTotal: Number(linha.packing_total),
+        documentsCount: Number(linha.documents_count),
+      } satisfies TripSummary,
     }));
   }
 
