@@ -134,9 +134,10 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
     try {
       return await this.dados.transaction(async (tx) => {
       // KAN-157: dono + convites preenchem adultCount; provisórios só para vagas restantes.
+      // KAN-350: não criar adultos fantasma ("Viajante N") para slots sem convite — só o dono.
       const convitesCount = entrada.invites.length;
       const adultCount = Math.max(entrada.adultCount, 1 + convitesCount);
-      const slotsSemConvite = adultCount - convitesCount;
+      const slotsSemConvite = 1; // apenas o dono; demais adultos entram via convite
       const criadas = await tx.query<{ id: string }[]>(
         `INSERT INTO travel.trips (
            owner_user_id, title, description, start_date, end_date, duration_days, visibility, start_mode,
