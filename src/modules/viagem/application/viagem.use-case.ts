@@ -20,6 +20,7 @@ import {
   PapelDoConvite,
   VIAGEM,
   ViagemLida,
+  ViagemPublica,
   ViagemRepositorio,
 } from '../domain/ports/viagem.port';
 
@@ -210,6 +211,10 @@ export class ViagemUseCase {
 
   async ficha(donoId: string, viagemId: string, idioma?: string): Promise<ViagemLida | null> {
     return this.viagens.ficha(donoId, viagemId, idiomaDaRequisicao(idioma));
+  }
+
+  async fichaPublica(viagemId: string, idioma?: string): Promise<ViagemPublica | 'ausente' | 'privada'> {
+    return this.viagens.fichaPublica(viagemId, idiomaDaRequisicao(idioma));
   }
 
   async guardarCapa(donoId: string, viagemId: string, bytes: Buffer, mime: string): Promise<ViagemLida | FalhaViagem> {

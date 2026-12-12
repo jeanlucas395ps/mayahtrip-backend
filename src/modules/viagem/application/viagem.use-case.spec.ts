@@ -28,6 +28,7 @@ describe('ViagemUseCase', () => {
     guardarCapa: vi.fn(),
     renomear: vi.fn(),
     chaveDaCapa: vi.fn(),
+    fichaPublica: vi.fn(),
   };
   const visitas = { registrarDaViagem: vi.fn() };
   const arquivos = { guardar: vi.fn(), apagar: vi.fn(), ler: vi.fn() };
@@ -374,6 +375,22 @@ describe('ViagemUseCase', () => {
       viagens.chaveDaCapa.mockResolvedValueOnce(null);
       unsplash.fotoExata.mockResolvedValue(null);
       expect(await uc.capa('u', 'v')).toBe('capa');
+    });
+  });
+
+  describe('KAN-351: ficha pública', () => {
+    it('repassa ausente e privada do repositório', async () => {
+      viagens.fichaPublica.mockResolvedValueOnce('ausente');
+      expect(await uc.fichaPublica('x')).toBe('ausente');
+
+      viagens.fichaPublica.mockResolvedValueOnce('privada');
+      expect(await uc.fichaPublica('x')).toBe('privada');
+    });
+
+    it('retorna a ficha pública quando disponível', async () => {
+      const publica = { id: 'x', title: 'Lisboa', startDate: '2027-01-01', endDate: '2027-01-07', durationDays: 7, destinations: [{ name: 'Lisboa' }], numParadas: 3, hasCover: false };
+      viagens.fichaPublica.mockResolvedValueOnce(publica);
+      expect(await uc.fichaPublica('x')).toEqual(publica);
     });
   });
 });

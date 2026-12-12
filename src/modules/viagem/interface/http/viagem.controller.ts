@@ -22,7 +22,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags } from '@nestjs/swagger';
 import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface/http/guards/access-token.guard';
 import { ViagemUseCase } from '../../application/viagem.use-case';
-import { Carteira, ConviteAberto, FalhaViagem, ViagemLida } from '../../domain/ports/viagem.port';
+import { Carteira, ConviteAberto, FalhaViagem, ViagemLida, ViagemPublica } from '../../domain/ports/viagem.port';
 import {
   AtualizarViagemDto,
   ConviteDto,
@@ -198,6 +198,20 @@ export class ConviteController {
     const resultado = await this.viagens.recusarConvitePorId(request.contaId, inviteId);
     if (resultado !== 'ok') throw httpDe(resultado);
     return { status: 'declined' };
+  }
+}
+
+@ApiTags('public')
+@Controller('public/trips')
+export class PublicViagemController {
+  constructor(@Inject(ViagemUseCase) private readonly viagens: ViagemUseCase) {}
+
+  @Get(':id')
+  async fichaPublica(@Param('id') id: string, @Query('idioma') idioma?: string): Promise<ViagemPublica> {
+    const resultado = await this.viagens.fichaPublica(id, idioma);
+    if (resultado === 'ausente') throw new HttpException({ message: 'Viagem não encontrada.' }, HttpStatus.NOT_FOUND);
+    if (resultado === 'privada') throw new HttpException({ message: 'Esta viagem é privada.' }, HttpStatus.NOT_FOUND);
+    return resultado;
   }
 }
 

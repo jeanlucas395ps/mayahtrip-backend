@@ -17,6 +17,7 @@ import {
   ParticipanteLido,
   StatusDoCartao,
   ViagemLida,
+  ViagemPublica,
   ViagemRepositorio,
 } from '../../domain/ports/viagem.port';
 
@@ -739,6 +740,43 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
       view: visaoDe(linha.caller_role ?? 'owner'),
       callerRole: linha.caller_role,
     }));
+  }
+
+  async fichaPublica(viagemId: string, _idioma?: string): Promise<ViagemPublica | 'ausente' | 'privada'> {
+    const linhas = await this.dados.query<{ id: string; title: string; start_date: string | null; end_date: string | null; duration_days: number | null; has_cover: boolean; visibility: string; num_paradas: number }[]>(
+      `SELECT t.id, t.title, t.start_date, t.end_date, t.duration_days, t.has_cover,
+              t.visibility,
+              COALESCE((
+                SELECT COUNT(*) FROM travel.itinerary_stops s
+                WHERE s.trip_id = t.id AND s.deleted_at IS NULL
+              ), 0)::int AS num_paradas
+       FROM travel.trips t
+       WHERE t.id = $1 AND t.deleted_at IS NULL`,
+      [viagemId],
+    );
+    if (linhas.length === 0) return 'ausente';
+    const trip = linhas[0];
+    if (trip.visibility !== 'public') return 'privada';
+
+    const destRows = await this.dados.query<{ city_name: string | null; custom_name: string | null }[]>(
+      `SELECT td.city_name, td.custom_name
+       FROM travel.trip_destinations td
+       WHERE td.trip_id = $1 AND td.deleted_at IS NULL
+       ORDER BY td.sort_order ASC`,
+      [viagemId],
+    );
+    const destinations = destRows.map((d) => ({ name: (d.city_name ?? d.custom_name ?? '').trim() })).filter((d) => d.name);
+
+    return {
+      id: trip.id,
+      title: trip.title,
+      startDate: trip.start_date ? String(trip.start_date).substring(0, 10) : null,
+      endDate: trip.end_date ? String(trip.end_date).substring(0, 10) : null,
+      durationDays: trip.duration_days ? Number(trip.duration_days) : null,
+      destinations,
+      numParadas: Number(trip.num_paradas),
+      hasCover: trip.has_cover,
+    };
   }
 }
 
