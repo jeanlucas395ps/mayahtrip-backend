@@ -34,17 +34,19 @@ describe('ViagemUseCase', () => {
   const arquivos = { guardar: vi.fn(), apagar: vi.fn(), ler: vi.fn() };
   const remetente = { enviarConvite: vi.fn() };
   const unsplash = { fotoExata: vi.fn() };
+  const notificacoes = { publicarConviteAceito: vi.fn() };
   let uc: ViagemUseCase;
 
   beforeEach(() => {
-    for (const mock of [...Object.values(viagens), ...Object.values(arquivos), visitas.registrarDaViagem, remetente.enviarConvite, unsplash.fotoExata]) mock.mockReset();
+    for (const mock of [...Object.values(viagens), ...Object.values(arquivos), visitas.registrarDaViagem, remetente.enviarConvite, unsplash.fotoExata, notificacoes.publicarConviteAceito]) mock.mockReset();
+    notificacoes.publicarConviteAceito.mockResolvedValue(undefined);
     viagens.nomesDasCidades.mockResolvedValue(new Map([['c1', 'Lisboa'], ['c2', 'Porto']]));
     viagens.teto.mockResolvedValue(null);
     viagens.hoje.mockResolvedValue('2026-01-01');
     viagens.moedaAtiva.mockResolvedValue(true);
     viagens.moedaDoUsuario.mockResolvedValue('BRL');
     viagens.ficha.mockResolvedValue(ficha());
-    uc = new ViagemUseCase(viagens as never, visitas as never, arquivos as never, remetente as never, unsplash as never);
+    uc = new ViagemUseCase(viagens as never, visitas as never, arquivos as never, remetente as never, unsplash as never, notificacoes as never);
   });
 
   describe('criar', () => {
@@ -375,6 +377,32 @@ describe('ViagemUseCase', () => {
       viagens.chaveDaCapa.mockResolvedValueOnce(null);
       unsplash.fotoExata.mockResolvedValue(null);
       expect(await uc.capa('u', 'v')).toBe('capa');
+    });
+  });
+
+  describe('KAN-362: aceite de convite notifica o dono', () => {
+    it('aceitarConvite chama publicarConviteAceito com tripId e inviteeUserId', async () => {
+      viagens.aceitarConvite = vi.fn().mockResolvedValue({ tripId: 't1' });
+      viagens.ficha.mockResolvedValue(ficha({ id: 't1', title: 'Lisboa', participants: [{ userId: 'u2', displayName: 'Bob' }] }));
+      await uc.aceitarConvite('u2', 'token-abc');
+      expect(notificacoes.publicarConviteAceito).toHaveBeenCalledWith(
+        expect.objectContaining({ tripId: 't1', inviteeUserId: 'u2', viagem: 'Lisboa', nome: 'Bob' }),
+      );
+    });
+
+    it('aceitarConvitePorId também notifica', async () => {
+      viagens.aceitarConvitePorId = vi.fn().mockResolvedValue({ tripId: 't2' });
+      viagens.ficha.mockResolvedValue(ficha({ id: 't2', title: 'Porto', participants: [{ userId: 'u3', displayName: 'Ana' }] }));
+      await uc.aceitarConvitePorId('u3', 'invite-1');
+      expect(notificacoes.publicarConviteAceito).toHaveBeenCalledWith(
+        expect.objectContaining({ tripId: 't2', inviteeUserId: 'u3', viagem: 'Porto', nome: 'Ana' }),
+      );
+    });
+
+    it('erro de notificação não propaga (fire-and-forget)', async () => {
+      viagens.aceitarConvite = vi.fn().mockResolvedValue({ tripId: 't1' });
+      notificacoes.publicarConviteAceito.mockRejectedValue(new Error('timeout'));
+      await expect(uc.aceitarConvite('u2', 'token-abc')).resolves.toBeDefined();
     });
   });
 

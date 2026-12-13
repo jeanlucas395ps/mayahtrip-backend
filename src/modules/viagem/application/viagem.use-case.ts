@@ -6,6 +6,7 @@ import { REMETENTE_DE_EMAIL, RemetenteDeEmail } from '../../identidade/domain/po
 import { VisitasUseCase } from '../../identidade/application/use-cases/visitas.use-case';
 import { Idioma, LocaleOficial } from '../../identidade/domain/value-objects/idioma.vo';
 import { UNSPLASH, UnsplashCliente } from '../../midia/domain/ports/unsplash.port';
+import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
 import {
   AtualizarViagem,
   Carteira,
@@ -61,6 +62,7 @@ export class ViagemUseCase {
     @Inject(ARMAZENAMENTO) private readonly arquivos: ArmazenamentoDeArquivo,
     @Inject(REMETENTE_DE_EMAIL) private readonly remetente: RemetenteDeEmail,
     @Inject(UNSPLASH) private readonly unsplash: UnsplashCliente,
+    @Inject(NotificacaoUseCase) private readonly notificacoes: NotificacaoUseCase,
   ) {}
 
   async criar(donoId: string, entrada: NovaViagem): Promise<ViagemLida | FalhaViagem> {
@@ -144,6 +146,7 @@ export class ViagemUseCase {
     const aceito = await this.viagens.aceitarConvite(userId, token);
     if (typeof aceito !== 'object') return aceito;
     const ficha = await this.viagens.ficha(userId, aceito.tripId, idiomaDaRequisicao());
+    void this.notificarAceiteConvite(userId, aceito.tripId, ficha);
     return ficha ?? 'ausente';
   }
 
@@ -155,7 +158,14 @@ export class ViagemUseCase {
     const aceito = await this.viagens.aceitarConvitePorId(userId, inviteId);
     if (typeof aceito !== 'object') return aceito;
     const ficha = await this.viagens.ficha(userId, aceito.tripId, idiomaDaRequisicao());
+    void this.notificarAceiteConvite(userId, aceito.tripId, ficha);
     return ficha ?? 'ausente';
+  }
+
+  private notificarAceiteConvite(userId: string, tripId: string, ficha: ViagemLida | null): Promise<void> {
+    const titulo = ficha?.title ?? '';
+    const nome = ficha?.participants?.find((p) => p.userId === userId)?.displayName ?? '';
+    return this.notificacoes.publicarConviteAceito({ tripId, nome, viagem: titulo, inviteeUserId: userId }).catch(() => undefined);
   }
 
   async recusarConvitePorId(userId: string, inviteId: string): Promise<'ok' | FalhaViagem> {
