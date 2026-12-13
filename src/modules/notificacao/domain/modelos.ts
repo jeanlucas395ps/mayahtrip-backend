@@ -2,6 +2,7 @@ export const EVENTOS = [
   'welcome',
   'itinerary.ready',
   'trip.invite',
+  'trip.invite.accepted',
   'trip.invite.declined',
   'expense.shared',
   'comment.created',
@@ -31,6 +32,11 @@ const TEXTOS: Record<EventoDeAviso, Record<'pt-BR' | 'en' | 'es', Texto>> = {
     'pt-BR': { title: 'Convite de viagem', body: '{nome} te convidou para a viagem {viagem}.' },
     en: { title: 'Trip invite', body: '{nome} invited you to {viagem}.' },
     es: { title: 'Invitación de viaje', body: '{nome} te invitó al viaje {viagem}.' },
+  },
+  'trip.invite.accepted': {
+    'pt-BR': { title: 'Convite aceito', body: '{nome} entrou em {viagem}.' },
+    en: { title: 'Invite accepted', body: '{nome} joined {viagem}.' },
+    es: { title: 'Invitación aceptada', body: '{nome} se unió a {viagem}.' },
   },
   'trip.invite.declined': {
     'pt-BR': { title: 'Convite recusado', body: '{nome} recusou o convite para {viagem}.' },

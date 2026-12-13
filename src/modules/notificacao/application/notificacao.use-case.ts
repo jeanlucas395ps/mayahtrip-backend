@@ -6,6 +6,7 @@ import { EventoDeAviso } from '../domain/modelos';
 const CATEGORIA_DO_EVENTO: Partial<Record<EventoDeAviso, CategoriaAviso>> = {
   'itinerary.ready': 'roteiro',
   'trip.invite': 'convites',
+  'trip.invite.accepted': 'convites',
   'trip.invite.declined': 'convites',
   'expense.shared': 'atividade',
   'comment.created': 'comentarios',
@@ -68,6 +69,28 @@ export class NotificacaoUseCase {
     );
   }
 
+  /** KAN-362: notifica o dono quando alguém aceita um convite. */
+  async publicarConviteAceito(entrada: {
+    tripId: string;
+    nome: string;
+    viagem: string;
+    inviteeUserId: string;
+  }): Promise<void> {
+    if (!entrada.tripId) return;
+    const donos = await this.dados.query<{ owner_user_id: string }[]>(
+      `SELECT owner_user_id FROM travel.trips WHERE id = $1 AND is_active AND deleted_at IS NULL`,
+      [entrada.tripId],
+    );
+    const ownerId = donos[0]?.owner_user_id;
+    if (!ownerId || ownerId === entrada.inviteeUserId) return;
+    await this.publicar(
+      ownerId,
+      'trip.invite.accepted',
+      { nome: entrada.nome, viagem: entrada.viagem },
+      { tripId: entrada.tripId, inviteeUserId: entrada.inviteeUserId },
+    );
+  }
+
   /** KAN-174: datas (YYYY-MM-DD) e nº de participantes ativos para o cartão do convite. */
   private async resumoDaViagem(tripId: string): Promise<Record<string, string>> {
     if (!tripId) return {};
@@ -75,7 +98,8 @@ export class NotificacaoUseCase {
       `SELECT to_char(t.start_date, 'YYYY-MM-DD') AS start_date,
               to_char(t.end_date, 'YYYY-MM-DD') AS end_date,
               (SELECT count(*) FROM travel.trip_participants p
-                WHERE p.trip_id = t.id AND p.removed_at IS NULL AND p.joined_at IS NOT NULL) AS participants
+                WHERE p.trip_id = t.id AND p.removed_at IS NULL
+                AND (p.joined_at IS NOT NULL OR p.role = 'owner')) AS participants
          FROM travel.trips t
         WHERE t.id = $1`,
       [tripId],
