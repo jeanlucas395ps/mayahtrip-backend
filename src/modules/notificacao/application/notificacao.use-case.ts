@@ -27,6 +27,11 @@ export interface AvisoLido {
   payload: Record<string, string>;
 }
 
+export interface ListaDeAvisos {
+  items: AvisoLido[];
+  unreadCount: number;
+}
+
 @Injectable()
 export class NotificacaoUseCase {
   constructor(@Inject(DataSource) private readonly dados: DataSource) {}
@@ -142,7 +147,7 @@ export class NotificacaoUseCase {
     );
   }
 
-  async listar(userId: string): Promise<AvisoLido[]> {
+  async listar(userId: string): Promise<ListaDeAvisos> {
     const linhas = await this.dados.query<
       {
         id: string;
@@ -156,12 +161,12 @@ export class NotificacaoUseCase {
     >(
       `SELECT id, event_type, title, message, read_at, created_at, payload
        FROM notification.notifications
-       WHERE user_id = $1
+       WHERE user_id = $1 AND deleted_at IS NULL
        ORDER BY created_at DESC
        LIMIT 50`,
       [userId],
     );
-    return linhas.map((linha) => ({
+    const items = linhas.map((linha) => ({
       id: linha.id,
       eventType: linha.event_type,
       title: linha.title,
@@ -170,6 +175,56 @@ export class NotificacaoUseCase {
       createdAt: new Date(linha.created_at).toISOString(),
       payload: normalizarPayload(linha.payload),
     }));
+    const unreadCount = items.filter((i) => !i.read).length;
+    return { items, unreadCount };
+  }
+
+  async marcarLida(userId: string, notificacaoId: string): Promise<'ok' | 'ausente'> {
+    const linhas = await this.dados.query<{ id: string }[]>(
+      `UPDATE notification.notifications
+       SET read_at = clock_timestamp()
+       WHERE id = $1 AND user_id = $2 AND read_at IS NULL AND deleted_at IS NULL
+       RETURNING id`,
+      [notificacaoId, userId],
+    );
+    const ids = linhasRetornadas<{ id: string }>(linhas);
+    if (ids.length === 0) {
+      const existe = await this.dados.query<{ id: string }[]>(
+        `SELECT id FROM notification.notifications WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
+        [notificacaoId, userId],
+      );
+      return existe.length > 0 ? 'ok' : 'ausente';
+    }
+    await this.dados.query(
+      `INSERT INTO notification.notification_events (notification_id, event_type) VALUES ($1, 'read')`,
+      [ids[0].id],
+    );
+    return 'ok';
+  }
+
+  async apagar(userId: string, notificacaoId: string): Promise<'ok' | 'ausente'> {
+    const linhas = await this.dados.query<{ id: string }[]>(
+      `UPDATE notification.notifications
+       SET deleted_at = clock_timestamp()
+       WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL
+       RETURNING id`,
+      [notificacaoId, userId],
+    );
+    const ids = linhasRetornadas<{ id: string }>(linhas);
+    if (ids.length === 0) return 'ausente';
+    await this.dados.query(
+      `INSERT INTO notification.notification_events (notification_id, event_type) VALUES ($1, 'deleted')`,
+      [ids[0].id],
+    );
+    return 'ok';
+  }
+
+  async apagarTodas(userId: string): Promise<void> {
+    await this.dados.query(
+      `UPDATE notification.notifications SET deleted_at = clock_timestamp()
+       WHERE user_id = $1 AND deleted_at IS NULL`,
+      [userId],
+    );
   }
 
   /**
