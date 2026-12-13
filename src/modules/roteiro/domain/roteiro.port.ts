@@ -61,6 +61,10 @@ export interface ParadaLida {
   costCurrency?: string | null;
   /** KAN-339: contador real de dicas da comunidade; 0 = ocultar o chip no app. */
   tipsCount?: number;
+  /** KAN-367: slug da categoria do lugar (restaurant, museum, …); evita N+1 do app. */
+  placeCategory?: string | null;
+  /** KAN-367: id da mídia de capa do lugar; evita N+1 do app. */
+  placeCoverMediaId?: string | null;
 }
 
 export interface DeslocamentoLido {
