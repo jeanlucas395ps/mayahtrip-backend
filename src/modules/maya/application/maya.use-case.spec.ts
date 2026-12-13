@@ -75,7 +75,8 @@ describe('MayaUseCase', () => {
       .quando('SELECT id FROM maya.maya_conversations WHERE user_id = $1 AND trip_id = $2', [])
       .quando('SELECT display_name FROM identity.user_profiles', [])
       .quando('SET trip_id = $2', [])
-      .quando('SET trip_id = NULL', []);
+      .quando('SET trip_id = NULL', [])
+      .quando('SET title = $2 WHERE id', []);
     uc = new MayaUseCase(banco as never, new OpenAiCliente(banco as never, async () => undefined));
   });
 
@@ -628,6 +629,36 @@ describe('MayaUseCase', () => {
         await uc.sandbox('a1', 'oi');
         expect(JSON.parse(fetchFalso.mock.calls[0][1].body).messages[0].content).toContain('Você é Maya');
       });
+    });
+  });
+
+  describe('KAN-363: prompt padrão e título locale-aware', () => {
+    it('prompt padrão permite explicar criação de viagem (não usa NÃO crie viagem)', async () => {
+      process.env.OPENAI_API_KEY = 'sk';
+      banco.quando('FROM maya.maya_model_configs WHERE is_active', [{ model_name: 'gpt-4o', configuration: null }]);
+      fetchFalso.mockResolvedValue(respostaOpenAi('Para criar uma viagem, toque no botão "+" na tela inicial.'));
+      await uc.conversar(USER, null, 'Como crio uma viagem?');
+      const system = JSON.parse(fetchFalso.mock.calls[0][1].body).messages[0].content as string;
+      expect(system).toContain('Você é Maya');
+      expect(system).not.toMatch(/NÃO crie viagem/);
+      expect(system).toContain('pode explicar como fazer qualquer uma dessas coisas no app');
+    });
+
+    it('título da conversa nova é gerado da resposta da IA, não da pergunta do usuário', async () => {
+      process.env.OPENAI_API_KEY = 'sk';
+      fetchFalso.mockResolvedValue(respostaOpenAi('Para criar uma viagem, toque no botão + na tela inicial.'));
+      await uc.conversar(USER, null, 'How do I create a trip?');
+      const updateTitulo = banco.executadas('SET title = $2 WHERE id');
+      expect(updateTitulo).toHaveLength(1);
+      expect(updateTitulo[0].parametros[1]).toBe('Para criar uma viagem, toque no botão + na tela inicial.');
+    });
+
+    it('conversa existente não sofre update de título', async () => {
+      process.env.OPENAI_API_KEY = 'sk';
+      banco.quando('SELECT trip_id FROM maya.maya_conversations', [{ trip_id: null }]);
+      fetchFalso.mockResolvedValue(respostaOpenAi('ok'));
+      await uc.conversar(USER, 'conv-existente', 'oi');
+      expect(banco.executadas('SET title = $2 WHERE id')).toHaveLength(0);
     });
   });
 });
