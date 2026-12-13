@@ -69,9 +69,9 @@ export function eIndisponivel(valor: unknown): valor is MayaIndisponivel {
 const TIMEOUT_MAYA_MS = TIMEOUT_MAYA_DRAWER_S * 1000;
 
 /** Prompt estilo Maya B drawer do myiatrip legado — conselheira de viagem, sem mutar dados. */
-const PROMPT_DRAWER = `Você é Maya, assistente de viagem do MayahTrip (como o antigo Maya B drawer).
-Sua função é aconselhar: atividades, restaurantes, transporte, dicas do destino e do período.
-NÃO crie viagem, NÃO lance gasto, NÃO altere roteiro, mala nem documentos.
+const PROMPT_DRAWER = `Você é Maya, assistente de viagem do MayahTrip.
+Sua função é aconselhar, responder perguntas sobre o app e sugerir destinos, atividades, restaurantes, transporte e dicas de viagem.
+Você não executa ações no app diretamente: não cria viagens, não lança gastos, não altera roteiros, malas nem documentos — mas pode explicar como fazer qualquer uma dessas coisas no app.
 Responda no idioma de quem pergunta. Tom amigável e prático.
 Se faltar contexto da viagem, peça um esclarecimento curto.`;
 
@@ -236,6 +236,7 @@ export class MayaUseCase {
     const plano = await this.planoDe(userId);
     if (!(await this.dentroDaCota(userId, plano))) return 'cota';
     let conversa = conversationId;
+    let novaConversa = false;
     let tripDaConversa: string | null = tripId;
     if (!conversa) {
       // KAN-197 AC-O5: viagem alheia → 404 sem gravar nada.
@@ -251,6 +252,7 @@ export class MayaUseCase {
           [userId, tripId, tituloAutomatico(content)],
         );
         conversa = criadas[0].id;
+        novaConversa = true;
       }
     } else {
       const donas = await this.dados.query<{ trip_id: string | null }[]>(
@@ -302,6 +304,14 @@ export class MayaUseCase {
     }
     const resposta = formatada.content;
     const blocks = await this.enriquecerBlocos(formatada.blocks);
+
+    // KAN-363: título vem da resposta da IA (já no locale do usuário), não da pergunta.
+    if (novaConversa) {
+      await this.dados.query(`UPDATE maya.maya_conversations SET title = $2 WHERE id = $1`, [
+        conversa,
+        tituloAutomatico(textoPlano(resposta)),
+      ]);
+    }
 
     const assistente = await this.dados.query<{ id: string }[]>(
       `INSERT INTO maya.maya_messages (conversation_id, role, content, model, blocks) VALUES ($1, 'assistant', $2, $3, $4::jsonb) RETURNING id`,

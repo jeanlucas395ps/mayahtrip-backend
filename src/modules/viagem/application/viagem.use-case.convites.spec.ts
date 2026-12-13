@@ -12,7 +12,7 @@ describe('ViagemUseCase — convites e participantes', () => {
   beforeEach(() => {
     for (const mock of [...Object.values(viagens), arquivos.ler, unsplash.fotoExata]) mock.mockReset();
     viagens.ficha.mockResolvedValue({ id: 'v1', title: 'Lisboa', destinations: [] });
-    uc = new ViagemUseCase(viagens as never, { registrarDaViagem: vi.fn() } as never, arquivos as never, { enviarConvite: vi.fn() } as never, unsplash as never);
+    uc = new ViagemUseCase(viagens as never, { registrarDaViagem: vi.fn() } as never, arquivos as never, { enviarConvite: vi.fn() } as never, unsplash as never, { publicarConviteAceito: vi.fn().mockResolvedValue(undefined) } as never);
   });
 
   describe.each([
