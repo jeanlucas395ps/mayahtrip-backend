@@ -170,7 +170,7 @@ describe('NotificacaoUseCase', () => {
   });
 
   describe('listar', () => {
-    it('mapeia as linhas: lido, data ISO e payload normalizado de string JSON, objeto ou nulo', async () => {
+    it('mapeia linhas e retorna items + unreadCount', async () => {
       const criado = new Date('2026-05-01T10:00:00Z');
       banco.quando('FROM notification.notifications', [
         { id: 'a', event_type: 'welcome', title: 'T', message: null, read_at: null, created_at: criado, payload: '{"n":1,"v":null,"s":"x"}' },
@@ -178,16 +178,47 @@ describe('NotificacaoUseCase', () => {
         { id: 'c', event_type: 'x', title: 'T3', message: null, read_at: null, created_at: criado, payload: 'isso não é json' },
         { id: 'd', event_type: 'x', title: 'T4', message: null, read_at: null, created_at: criado, payload: null },
       ]);
-      const avisos = await uc.listar('u1');
+      const resultado = await uc.listar('u1');
       expect(banco.chamadas[0].parametros).toEqual(['u1']);
-      expect(avisos.map((a) => [a.id, a.read, a.payload])).toEqual([
+      expect(resultado.unreadCount).toBe(3);
+      expect(resultado.items.map((a) => [a.id, a.read, a.payload])).toEqual([
         ['a', false, { n: '1', v: '', s: 'x' }],
         ['b', true, { k: '5', z: '' }],
         ['c', false, {}],
         ['d', false, {}],
       ]);
-      expect(avisos[0]).toMatchObject({ eventType: 'welcome', message: null, createdAt: '2026-05-01T10:00:00.000Z' });
-      expect(avisos[1].createdAt).toBe('2026-05-02T00:00:00.000Z');
+      expect(resultado.items[0]).toMatchObject({ eventType: 'welcome', message: null, createdAt: '2026-05-01T10:00:00.000Z' });
+      expect(resultado.items[1].createdAt).toBe('2026-05-02T00:00:00.000Z');
+    });
+  });
+
+  describe('KAN-361: marcarLida e apagar', () => {
+    it('marcarLida: retorna ok quando atualiza e grava evento read', async () => {
+      banco.quando('SET read_at', [{ id: 'n1' }]).quando("'read'", []);
+      expect(await uc.marcarLida('u1', 'n1')).toBe('ok');
+      expect(banco.executadas("'read'")[0].parametros).toEqual(['n1']);
+    });
+
+    it('marcarLida: já lida mas existente retorna ok sem gravar evento', async () => {
+      banco.quando('SET read_at', []).quando('SELECT id FROM notification.notifications', [{ id: 'n1' }]);
+      expect(await uc.marcarLida('u1', 'n1')).toBe('ok');
+      expect(banco.executadas("'read'")).toHaveLength(0);
+    });
+
+    it('marcarLida: id inexistente retorna ausente', async () => {
+      banco.quando('SET read_at', []).quando('SELECT id FROM notification.notifications', []);
+      expect(await uc.marcarLida('u1', 'x')).toBe('ausente');
+    });
+
+    it('apagar: retorna ok e grava evento deleted', async () => {
+      banco.quando('SET deleted_at', [{ id: 'n1' }]).quando("'deleted'", []);
+      expect(await uc.apagar('u1', 'n1')).toBe('ok');
+      expect(banco.executadas("'deleted'")[0].parametros).toEqual(['n1']);
+    });
+
+    it('apagar: id inexistente retorna ausente', async () => {
+      banco.quando('SET deleted_at', []);
+      expect(await uc.apagar('u1', 'x')).toBe('ausente');
     });
   });
 
