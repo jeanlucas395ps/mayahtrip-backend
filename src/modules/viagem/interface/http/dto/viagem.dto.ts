@@ -117,8 +117,9 @@ export class CriarViagemDto {
   @Min(1)
   durationDays?: number | null;
 
+  @IsOptional()
   @IsIn(['suggested', 'community', 'from_scratch'])
-  startMode!: 'suggested' | 'community' | 'from_scratch';
+  startMode: 'suggested' | 'community' | 'from_scratch' = 'suggested';
 
   @IsOptional()
   @IsInt()

@@ -108,8 +108,11 @@ describe('ViagemController e ConviteController (HTTP)', () => {
       const corpo = { startMode: 'suggested', destinations: [{ cityId: CIDADE }], adultCount: 2, budgetAmount: 1500.5, budgetCurrency: 'brl' };
       await http().post('/v1/trips').send(corpo).expect(201);
       expect(viagens.criar).toHaveBeenCalledWith(CONTA_DE_TESTE, expect.objectContaining(corpo));
+      const semMode = { destinations: [{ cityId: CIDADE }] };
+      await http().post('/v1/trips').send(semMode).expect(201);
+      expect(viagens.criar).toHaveBeenCalledWith(CONTA_DE_TESTE, expect.objectContaining({ startMode: 'suggested' }));
       for (const invalido of [
-        { destinations: [] }, { startMode: 'x', destinations: [] }, { startMode: 'suggested', destinations: [], adultCount: 0 },
+        { startMode: 'x', destinations: [] }, { startMode: 'suggested', destinations: [], adultCount: 0 },
         { startMode: 'suggested', destinations: [], childCount: 11 }, { startMode: 'suggested', destinations: [], budgetCurrency: 'REAL' },
         { startMode: 'suggested', destinations: [{ cityId: 'x' }] }, { startMode: 'suggested', destinations: [], startDate: '1/2/2026' },
         { startMode: 'suggested', destinations: [], extra: 1 },
