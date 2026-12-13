@@ -119,7 +119,7 @@ export class CriarViagemDto {
 
   @IsOptional()
   @IsIn(['suggested', 'community', 'from_scratch'])
-  startMode: 'suggested' | 'community' | 'from_scratch' = 'suggested';
+  startMode?: 'suggested' | 'community' | 'from_scratch' = 'suggested';
 
   @IsOptional()
   @IsInt()
