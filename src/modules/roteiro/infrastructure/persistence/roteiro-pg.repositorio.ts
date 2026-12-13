@@ -770,6 +770,13 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
               ) AS cost_currency,
               (SELECT COUNT(*)::int FROM catalog.place_community_tips
                WHERE place_id = s.place_id) AS tips_count,
+              (SELECT cat.slug FROM catalog.place_category_relations r
+               JOIN catalog.place_categories cat ON cat.id = r.category_id
+               WHERE r.place_id = s.place_id LIMIT 1) AS place_category,
+              (SELECT (ARRAY_AGG(id ORDER BY sort_order NULLS LAST, id))[1]
+               FROM catalog.place_media
+               WHERE place_id = s.place_id
+                 AND (storage_key IS NOT NULL OR external_url IS NOT NULL)) AS place_cover_media_id,
               COALESCE((
                 SELECT c.timezone
                 FROM itinerary.itinerary_day_cities dc
@@ -1248,6 +1255,8 @@ function paradaDe(linha: ParadaLinha): ParadaLida {
     locationLng: linha.location_lng == null ? null : Number(linha.location_lng),
     costCurrency: linha.cost_currency ?? null,
     tipsCount: linha.tips_count ?? 0,
+    placeCategory: linha.place_category ?? null,
+    placeCoverMediaId: linha.place_cover_media_id ?? null,
   };
   if (!linha.departure_at && !linha.arrival_at) return base;
   const fuso = linha.fuso || 'UTC';
@@ -1336,6 +1345,8 @@ interface ParadaLinha {
   location_lng?: string | number | null;
   cost_currency?: string | null;
   tips_count?: number | null;
+  place_category?: string | null;
+  place_cover_media_id?: string | null;
 }
 
 function codigoDe(erro: unknown): string | undefined {
