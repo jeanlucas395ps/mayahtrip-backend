@@ -1,8 +1,8 @@
-import { Body, Controller, Get, HttpCode, HttpException, HttpStatus, Inject, Post, Req, UseGuards, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpException, HttpStatus, Inject, Param, Post, Req, UseGuards, ValidationPipe } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { AccessTokenGuard, RequestComConta } from '../../../identidade/interface/http/guards/access-token.guard';
-import { AvisoLido, NotificacaoUseCase } from '../../application/notificacao.use-case';
+import { ListaDeAvisos, NotificacaoUseCase } from '../../application/notificacao.use-case';
 
 class TokenDto {
   @IsIn(['ios', 'android', 'web'])
@@ -26,14 +26,34 @@ export class NotificacaoController {
   constructor(@Inject(NotificacaoUseCase) private readonly avisos: NotificacaoUseCase) {}
 
   @Get('notifications')
-  listar(@Req() request: RequestComConta): Promise<AvisoLido[]> {
+  listar(@Req() request: RequestComConta): Promise<ListaDeAvisos> {
     return this.avisos.listar(request.contaId);
   }
 
   @Post('notifications/read')
   @HttpCode(HttpStatus.NO_CONTENT)
-  async ler(@Req() request: RequestComConta): Promise<void> {
+  async lerTodas(@Req() request: RequestComConta): Promise<void> {
     await this.avisos.marcarLidas(request.contaId);
+  }
+
+  @Post('notifications/:id/read')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async ler(@Req() request: RequestComConta, @Param('id') id: string): Promise<void> {
+    const resultado = await this.avisos.marcarLida(request.contaId, id);
+    if (resultado === 'ausente') throw new HttpException({ message: 'Notificação não encontrada.' }, HttpStatus.NOT_FOUND);
+  }
+
+  @Delete('notifications/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async apagar(@Req() request: RequestComConta, @Param('id') id: string): Promise<void> {
+    const resultado = await this.avisos.apagar(request.contaId, id);
+    if (resultado === 'ausente') throw new HttpException({ message: 'Notificação não encontrada.' }, HttpStatus.NOT_FOUND);
+  }
+
+  @Delete('notifications')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async apagarTodas(@Req() request: RequestComConta): Promise<void> {
+    await this.avisos.apagarTodas(request.contaId);
   }
 
   @Post('devices/push-token')
