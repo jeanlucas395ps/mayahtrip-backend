@@ -6,7 +6,7 @@ export class ArmeniaTypoKan3661795400000000 implements MigrationInterface {
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
-      `UPDATE geography.translations
+      `UPDATE geography.geographic_translations
        SET translated_name = 'Armênia'
        WHERE entity_type = 'country'
          AND locale = 'pt-BR'
@@ -16,7 +16,7 @@ export class ArmeniaTypoKan3661795400000000 implements MigrationInterface {
 
   public async down(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
-      `UPDATE geography.translations
+      `UPDATE geography.geographic_translations
        SET translated_name = 'Arménia'
        WHERE entity_type = 'country'
          AND locale = 'pt-BR'
