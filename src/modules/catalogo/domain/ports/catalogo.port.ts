@@ -140,6 +140,8 @@ export interface ReviewLida {
   displayName: string | null;
   rating: number | null;
   text: string | null;
+  /** KAN-322: etiquetas da review. */
+  tags: string[];
   createdAt: string | null;
 }
 

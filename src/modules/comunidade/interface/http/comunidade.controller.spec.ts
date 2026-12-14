@@ -444,6 +444,33 @@ describe('ComunidadeController (HTTP)', () => {
       expect(uc.avaliar).not.toHaveBeenCalled();
     });
 
+    it('KAN-322 (QA 11053): tags em JSON chegam normalizadas ao caso de uso', async () => {
+      uc.avaliarPorTokens.mockResolvedValue({ id: 'p1' });
+      const res = await http()
+        .post('/v1/places/pl1/reviews')
+        .send({ rating: 5, medias: [{ id: 'abc', token: 'tok' }], tags: [' Romântico ', 'romântico', 'Fila grande', ''] });
+      expect(res.status).toBe(201);
+      expect(uc.avaliarPorTokens).toHaveBeenCalledWith(CONTA_DE_TESTE, 'pl1', 5, null, [{ id: 'abc', token: 'tok' }], {
+        stopId: null,
+        markStopDone: false,
+        tags: ['Romântico', 'Fila grande'],
+      });
+    });
+
+    it('KAN-322: tags no multipart (JSON em texto) e sem tags não manda a chave', async () => {
+      uc.avaliar.mockResolvedValue({ id: 'p1' });
+      await enviar().field('rating', '4').field('tags', '["Vista linda","Barato"]');
+      expect(uc.avaliar).toHaveBeenLastCalledWith(CONTA_DE_TESTE, 'pl1', 4, null, [], {
+        stopId: null,
+        markStopDone: false,
+        tags: ['Vista linda', 'Barato'],
+      });
+      await enviar().field('rating', '4').field('tags', 'a, b');
+      expect(uc.avaliar.mock.lastCall?.[5]).toMatchObject({ tags: ['a', 'b'] });
+      await enviar().field('rating', '4');
+      expect(uc.avaliar.mock.lastCall?.[5]).not.toHaveProperty('tags');
+    });
+
     it('KAN-322: entrega a mídia do post e 404 quando não existe', async () => {
       uc.lerMidiaPublicacao.mockResolvedValue({ bytes: Buffer.from('jpeg'), mime: 'image/jpeg' });
       const ok = await http().get('/v1/posts/p1/media/m1?v=thumb');
