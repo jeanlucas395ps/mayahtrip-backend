@@ -139,7 +139,12 @@ export class PerfilUseCase {
     const podeVer = perfil.visibility === 'public' || mesmo || (bloqueio === 'nenhum' && !!espectadorId && await this.perfis.segue(espectadorId, perfil.userId));
     if (!podeVer) return { estado: 'privada', paises: 0, cidades: 0, continentes: 0, resumoPaises: [] };
     if (!perfil.jornadaVisivel && !mesmo) return { estado: 'oculta', paises: 0, cidades: 0, continentes: 0, resumoPaises: [] };
-    const dados = await this.perfis.jornadaPublica(perfil.userId, locale);
+    let dados: Awaited<ReturnType<typeof this.perfis.jornadaPublica>>;
+    try {
+      dados = await this.perfis.jornadaPublica(perfil.userId, locale);
+    } catch {
+      dados = { paises: 0, cidades: 0, continentes: 0, resumoPaises: [] };
+    }
     return { estado: 'visivel', ...dados };
   }
 
