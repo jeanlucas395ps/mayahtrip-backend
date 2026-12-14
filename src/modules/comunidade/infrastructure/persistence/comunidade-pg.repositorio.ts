@@ -528,22 +528,21 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
   }
 
   async editarComentario(userId: string, commentId: string, content: string): Promise<ComentarioLido[] | FalhaComunidade> {
-    const linhas = await this.dados.query<{ post_id: string; user_id: string }[]>(
+    // KAN-315: só o autor edita. Checa a autoria antes do UPDATE, porque o TypeORM
+    // devolve UPDATE ... RETURNING como [linhas, total] e o par nunca vem vazio.
+    const existentes = await this.dados.query<{ user_id: string; post_id: string }[]>(
+      `SELECT user_id, post_id FROM community.comments WHERE id = $1 AND deleted_at IS NULL AND removed_at IS NULL`,
+      [commentId],
+    );
+    if (existentes.length === 0) return 'ausente';
+    if (existentes[0].user_id !== userId) return 'proibido';
+    await this.dados.query(
       `UPDATE community.comments
        SET content = $3, edited_at = clock_timestamp(), updated_at = clock_timestamp()
-       WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL AND removed_at IS NULL
-       RETURNING post_id, user_id`,
+       WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL AND removed_at IS NULL`,
       [commentId, userId, content],
     );
-    if (linhas.length === 0) {
-      const existe = await this.dados.query<{ user_id: string }[]>(
-        `SELECT user_id FROM community.comments WHERE id = $1 AND deleted_at IS NULL AND removed_at IS NULL`,
-        [commentId],
-      );
-      if (existe.length === 0) return 'ausente';
-      return 'proibido';
-    }
-    return this.lerComentarios(userId, linhas[0].post_id);
+    return this.lerComentarios(userId, existentes[0].post_id);
   }
 
   async curtidas(userId: string, postId: string, paginacao: FeedPaginacao = { page: 1, pageSize: 30 }): Promise<CurtidaLida[] | FalhaComunidade> {
