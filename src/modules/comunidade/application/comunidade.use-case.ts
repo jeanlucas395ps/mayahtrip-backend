@@ -240,7 +240,7 @@ export class ComunidadeUseCase {
     rating: number,
     reviewText: string | null,
     arquivos: MidiaRecebida[],
-    opcoes?: { stopId?: string | null; markStopDone?: boolean; idempotencyKey?: string | null },
+    opcoes?: { stopId?: string | null; markStopDone?: boolean; idempotencyKey?: string | null; tags?: string[] },
   ): Promise<PublicacaoLida | FalhaComunidade> {
     if (chaveIdempotenciaValida(opcoes?.idempotencyKey)) {
       return executarIdempotente(lojaIdempotencia(), userId, opcoes.idempotencyKey, () =>
@@ -314,6 +314,7 @@ export class ComunidadeUseCase {
         midias,
         stopId: opcoes?.stopId ?? null,
         markStopDone: opcoes?.markStopDone === true,
+        tags: opcoes?.tags ?? [],
       };
       const resultado = await this.comunidade.avaliar(userId, placeId, entrada);
       if (typeof resultado === 'string') {
@@ -409,7 +410,7 @@ export class ComunidadeUseCase {
     rating: number,
     reviewText: string | null,
     refs: ReferenciaMidia[],
-    opcoes?: { stopId?: string | null; markStopDone?: boolean; idempotencyKey?: string | null },
+    opcoes?: { stopId?: string | null; markStopDone?: boolean; idempotencyKey?: string | null; tags?: string[] },
   ): Promise<PublicacaoLida | FalhaComunidade> {
     if (chaveIdempotenciaValida(opcoes?.idempotencyKey)) {
       return executarIdempotente(lojaIdempotencia(), userId, opcoes.idempotencyKey, () =>
@@ -450,6 +451,7 @@ export class ComunidadeUseCase {
       midias,
       stopId: opcoes?.stopId ?? null,
       markStopDone: opcoes?.markStopDone === true,
+      tags: opcoes?.tags ?? [],
     });
     if (typeof resultado === 'string') {
       for (const midia of midias) await this.arquivos.apagar(midia.storageKey);

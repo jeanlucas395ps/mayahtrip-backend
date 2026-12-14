@@ -863,10 +863,10 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
         const id = criadas[0].id;
         await tx.query(`INSERT INTO community.post_places (post_id, place_id, sort_order) VALUES ($1, $2, 0)`, [id, placeId]);
         const avaliacoes = await tx.query<{ id: string }[]>(
-          `INSERT INTO community.place_reviews (place_id, user_id, post_id, rating, review_text, status)
-           VALUES ($1, $2, $3, $4, $5, 'published')
+          `INSERT INTO community.place_reviews (place_id, user_id, post_id, rating, review_text, status, tags)
+           VALUES ($1, $2, $3, $4, $5, 'published', $6::text[])
            RETURNING id`,
-          [placeId, userId, id, entrada.rating, texto],
+          [placeId, userId, id, entrada.rating, texto, entrada.tags ?? []],
         );
         for (let i = 0; i < entrada.midias.length; i++) {
           const midia = entrada.midias[i];
@@ -914,7 +914,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
         cover: null,
         media: [],
         rating: entrada.rating,
-        tags: [],
+        tags: entrada.tags ?? [],
       };
     } catch (erro) {
       const codigo = codigoDe(erro);
@@ -1098,8 +1098,8 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
        ORDER BY sort_order ASC NULLS LAST, created_at ASC, id ASC`,
       [ids],
     );
-    const notas = await this.dados.query<{ post_id: string; rating: number }[]>(
-      `SELECT post_id, rating FROM community.place_reviews WHERE post_id = ANY($1::uuid[]) AND status = 'published'`,
+    const notas = await this.dados.query<{ post_id: string; rating: number; tags: string[] | null }[]>(
+      `SELECT post_id, rating, tags FROM community.place_reviews WHERE post_id = ANY($1::uuid[]) AND status = 'published'`,
       [ids],
     );
     return linhas.map((linha) => ({
@@ -1138,7 +1138,8 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
           order: ordem,
         })),
       rating: notaDaReview(notas.find((nota) => nota.post_id === linha.id)?.rating),
-      tags: [],
+      // KAN-322 (QA 11053): etiquetas gravadas na review.
+      tags: notas.find((nota) => nota.post_id === linha.id)?.tags ?? [],
     }));
   }
 

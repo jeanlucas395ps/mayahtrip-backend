@@ -698,9 +698,10 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
       display_name: string | null;
       rating: number | null;
       review_text: string | null;
+      tags: string[] | null;
       created_at: string | null;
     }[]>(
-      `SELECT r.id, r.user_id, p.username, p.display_name, r.rating, r.review_text, r.created_at
+      `SELECT r.id, r.user_id, p.username, p.display_name, r.rating, r.review_text, r.tags, r.created_at
        FROM community.place_reviews r
        LEFT JOIN identity.user_profiles p ON p.user_id = r.user_id
        WHERE r.place_id = $1 AND r.status = 'published'
@@ -716,6 +717,7 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
         displayName: r.display_name ?? null,
         rating: r.rating != null ? Number(r.rating) : null,
         text: r.review_text ?? null,
+        tags: r.tags ?? [],
         createdAt: r.created_at ?? null,
       })),
       total: Number(contagem?.total ?? 0),
