@@ -639,6 +639,25 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
     return linhas[0] ?? null;
   }
 
+  /** KAN-357: arquivados (status <> active) ou não listados, por id ou por place_id externo. */
+  async ocultos(ids: string[], externos: string[]): Promise<{ ids: Set<string>; externos: Set<string> }> {
+    const linhas = await this.dados.query<{ id: string; external_id: string | null }[]>(
+      `SELECT p.id, r.external_id
+         FROM catalog.places p
+         LEFT JOIN catalog.place_external_references r ON r.place_id = p.id
+        WHERE (p.status <> 'active' OR p.is_listed = false)
+          AND (p.id::text = ANY($1::text[]) OR r.external_id = ANY($2::text[]))`,
+      [ids, externos],
+    );
+    const pedidosExternos = new Set(externos);
+    return {
+      ids: new Set(linhas.map((l) => l.id)),
+      externos: new Set(
+        linhas.map((l) => l.external_id).filter((e): e is string => !!e && pedidosExternos.has(e)),
+      ),
+    };
+  }
+
   /** KAN-358: salva ou remove o lugar dos favoritos do usuário. */
   async salvarLugar(userId: string, placeId: string, salvar: boolean): Promise<void> {
     if (salvar) {

@@ -157,7 +157,7 @@ export class CatalogoUseCase {
       lng: geo.lng,
     });
     const cached = await this.cache.ler(chaveCache);
-    if (cached) return soDaCidade(apresentarPagina(cached));
+    if (cached) return soDaCidade(await this.semOcultos(apresentarPagina(cached)));
 
     const googlePage =
       busca.length === 0
@@ -181,7 +181,7 @@ export class CatalogoUseCase {
     if (googlePage.items.length === 0) {
       // Google sem billing/key/erro → OSM (digitação) ou base local (nearby vazio).
       if (busca.length > 0) {
-        return soDaCidade(await this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, geo));
+        return soDaCidade(await this.semOcultos(await this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, geo)));
       }
       const local = await this.catalogo.buscar({
         texto: '',
@@ -191,13 +191,20 @@ export class CatalogoUseCase {
         lat: geo.lat,
         lng: geo.lng,
       });
-      const apresentado = soDaCidade(apresentarPagina(local));
+      const apresentado = soDaCidade(await this.semOcultos(apresentarPagina(local)));
       await this.cache.gravar(chaveCache, apresentado);
       return apresentado;
     }
 
+    // KAN-357: o Google não sabe do arquivamento; tira arquivados/não listados
+    // (por id estável e por place_id externo) antes de gravar e devolver.
+    const ocultos = await this.lerOcultos(
+      googlePage.items.map((h) => idEstavelGoogle(h.placeId)),
+      googlePage.items.map((h) => h.placeId),
+    );
     const items: LugarBuscado[] = [];
     for (const hit of googlePage.items) {
+      if (ocultos.ids.has(idEstavelGoogle(hit.placeId)) || ocultos.externos.has(hit.placeId)) continue;
       items.push(await this.deGoogleHit(hit, idiomaOk, geo));
     }
 
@@ -209,6 +216,27 @@ export class CatalogoUseCase {
     }));
     await this.cache.gravar(chaveCache, paginaOut);
     return paginaOut;
+  }
+
+  /** KAN-357: ids/place_ids externos arquivados ou não listados no catálogo. */
+  private async lerOcultos(ids: string[], externos: string[]): Promise<{ ids: Set<string>; externos: Set<string> }> {
+    const vazio = { ids: new Set<string>(), externos: new Set<string>() };
+    if (!this.catalogo.ocultos || (ids.length === 0 && externos.length === 0)) return vazio;
+    try {
+      return await this.catalogo.ocultos(ids, externos);
+    } catch (erro) {
+      this.log.warn(`ocultos falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
+      return vazio;
+    }
+  }
+
+  /** KAN-357: aplica o filtro de arquivados a uma página já montada (cache, OSM, base local). */
+  private async semOcultos(pagina: PaginaDeLugares): Promise<PaginaDeLugares> {
+    if (pagina.items.length === 0) return pagina;
+    const ocultos = await this.lerOcultos(pagina.items.map((i) => i.id), []);
+    if (ocultos.ids.size === 0) return pagina;
+    const items = pagina.items.filter((i) => !ocultos.ids.has(i.id));
+    return { ...pagina, items, total: Math.max(0, pagina.total - (pagina.items.length - items.length)) };
   }
 
   /** Várias cidades: uma busca por cidade e a união, sem lugar de cidade fora da lista. */
