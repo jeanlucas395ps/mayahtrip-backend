@@ -131,7 +131,8 @@ export class CatalogoUseCase {
       return { items: [], total: 0, page: pagina, pageSize: tamanho };
     }
 
-    // Para buscas de texto sem localização, usamos 0,0 (sem viés geográfico).
+    // Busca de texto sem localização: 0,0 só como parâmetro sem viés para o Google;
+    // a distância é removida da resposta (KAN-356).
     const geo = coordenadas ?? { lat: 0, lng: 0 };
 
     if (userId && busca.length >= 2 && pagina === 1) {
@@ -139,7 +140,11 @@ export class CatalogoUseCase {
     }
 
     const nomePedido = (ancora?.nome ?? cidadeTxt).trim();
-    const soDaCidade = (pagina: PaginaDeLugares): PaginaDeLugares => {
+    // KAN-356: sem coordenada não há distância (nunca calcular a partir de 0,0).
+    const semDistancia = (pagina: PaginaDeLugares): PaginaDeLugares =>
+      coordenadas ? pagina : { ...pagina, items: pagina.items.map((i) => ({ ...i, distanceKm: null })) };
+    const soDaCidade = (paginaIn: PaginaDeLugares): PaginaDeLugares => {
+      const pagina = semDistancia(paginaIn);
       if (!nomePedido) return pagina;
       const items = itensDaCidade(pagina.items, nomePedido);
       return items.length === pagina.items.length ? pagina : { ...pagina, items, total: items.length };
