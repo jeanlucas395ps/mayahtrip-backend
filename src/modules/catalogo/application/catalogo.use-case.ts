@@ -1,3 +1,4 @@
+import { nomeCidadeLocalizado } from '../domain/cidade-do-lugar';
 import { createHash } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigType } from '@nestjs/config';
@@ -154,7 +155,8 @@ export class CatalogoUseCase {
       src: 'google',
       q: busca,
       // v3: city_id/cityName opcionais na lista (preenche quando houver).
-      filtro: category === 'lodging' ? 'text-lodging-v1' : busca.length === 0 ? 'nearby-inicial-v3' : 'text-v3',
+      // KAN-359 (QA 11094): v4 descarta páginas gravadas antes da cidade localizada (Rome → Roma).
+      filtro: category === 'lodging' ? 'text-lodging-v2' : busca.length === 0 ? 'nearby-inicial-v4' : 'text-v4',
       idioma: idiomaOk,
       page: pagina,
       pageSize: tamanho,
@@ -162,7 +164,7 @@ export class CatalogoUseCase {
       lng: geo.lng,
     });
     const cached = await this.cache.ler(chaveCache);
-    if (cached) return soDaCidade(await this.semOcultos(apresentarPagina(cached)));
+    if (cached) return soDaCidade(await this.semOcultos(apresentarPagina(localizarCidadesDaPagina(cached, idiomaOk))));
 
     const googlePage =
       busca.length === 0
@@ -213,12 +215,12 @@ export class CatalogoUseCase {
       items.push(await this.deGoogleHit(hit, idiomaOk, geo));
     }
 
-    const paginaOut = soDaCidade(apresentarPagina({
+    const paginaOut = soDaCidade(apresentarPagina(localizarCidadesDaPagina({
       items,
       total: items.length,
       page: pagina,
       pageSize: tamanho,
-    }));
+    }, idiomaOk)));
     await this.cache.gravar(chaveCache, paginaOut);
     return paginaOut;
   }
@@ -823,7 +825,7 @@ export class CatalogoUseCase {
     const catMeta = categoriaPorSlug(categorySlug);
     const categoryId = idEstavelCategoria(categorySlug);
     const dist = distanciaKm(coordenadas.lat, coordenadas.lng, hit.lat, hit.lng);
-    const cidade = await this.resolverCidade(hit.lat, hit.lng, idioma);
+    const cidade = await this.resolverCidade(hit.lat, hit.lng, idioma, hit.address ?? null);
 
     const payload: PayloadUpsertOsm = {
       placeId,
@@ -917,10 +919,11 @@ export class CatalogoUseCase {
     lat: number,
     lng: number,
     idioma: IdiomaCatalogo,
+    enderecoGoogle: string | null = null,
   ): Promise<{ id: string; name: string } | null> {
     if (!this.catalogo.cidadeMaisProxima) return null;
     try {
-      return await this.catalogo.cidadeMaisProxima(lat, lng, idioma);
+      return await this.catalogo.cidadeMaisProxima(lat, lng, idioma, enderecoGoogle);
     } catch (erro) {
       this.log.warn(`cidadeMaisProxima falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
       return null;
@@ -1372,6 +1375,17 @@ export function apresentarCatalogo(items: LugarBuscado[]): LugarBuscado[] {
   }
   const unicos = [...porChave.values()];
   return [...unicos.filter((item) => !entradaIncompleta(item)), ...unicos.filter(entradaIncompleta)];
+}
+
+/**
+ * KAN-359 (QA 11094): nome da cidade no idioma pedido também na lista (itens do
+ * Google e páginas em cache), não só no detalhe — «Rome» vira «Roma» em pt-BR/es.
+ */
+export function localizarCidadesDaPagina(pagina: PaginaDeLugares, idioma: string): PaginaDeLugares {
+  return {
+    ...pagina,
+    items: pagina.items.map((i) => (i.cityName ? { ...i, cityName: nomeCidadeLocalizado(i.cityName, idioma) } : i)),
+  };
 }
 
 function apresentarPagina(pagina: PaginaDeLugares): PaginaDeLugares {

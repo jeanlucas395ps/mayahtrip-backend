@@ -633,11 +633,23 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
    * escolhe com peso para as relevantes (escolherCidadeDoLugar); nome no idioma
    * pedido, com fallback do dicionário quando o banco só tem «en».
    */
-  async cidadeMaisProxima(lat: number, lng: number, idioma: IdiomaCatalogo): Promise<{ id: string; name: string } | null> {
+  async cidadeMaisProxima(
+    lat: number,
+    lng: number,
+    idioma: IdiomaCatalogo,
+    enderecoGoogle?: string | null,
+  ): Promise<{ id: string; name: string } | null> {
     const linhas = await this.dados.query<
-      { id: string; name: string; latitude: string | number; longitude: string | number; is_relevant: boolean | null }[]
+      {
+        id: string;
+        name: string;
+        canonico: string;
+        latitude: string | number;
+        longitude: string | number;
+        is_relevant: boolean | null;
+      }[]
     >(
-      `SELECT c.id, COALESCE(tc.translated_name, ${FALLBACK_CIDADE_SQL_3}, c.name) AS name,
+      `SELECT c.id, COALESCE(tc.translated_name, ${FALLBACK_CIDADE_SQL_3}, c.name) AS name, c.name AS canonico,
               c.latitude, c.longitude, c.is_relevant
        FROM geography.cities c
        LEFT JOIN geography.geographic_translations tc
@@ -657,7 +669,9 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
         latitude: Number(l.latitude),
         longitude: Number(l.longitude),
         isRelevant: l.is_relevant === true,
+        canonico: l.canonico,
       })),
+      enderecoGoogle,
     );
     return escolhida ? { id: escolhida.id, name: escolhida.name } : null;
   }
