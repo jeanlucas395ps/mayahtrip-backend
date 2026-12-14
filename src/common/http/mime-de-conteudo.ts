@@ -3,20 +3,34 @@ import sharp from 'sharp';
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const PDF = Buffer.from('%PDF-');
 
-/** KAN-323: octet-stream não decide o tipo. Magic bytes, depois a extensão. */
+/** Tipos que só valem com os magic bytes certos (KAN-323). */
+const EXIGEM_MAGICO = new Set(['image/jpeg', 'image/png', 'image/webp', 'application/pdf', 'image/heic', 'image/heif']);
+
+/**
+ * KAN-323: octet-stream não decide o tipo. Magic bytes primeiro. Header ou
+ * extensão que dizem imagem/PDF sem os bytes certos → `application/octet-stream`
+ * (ex.: um .txt mandado como image/jpeg), e o controller recusa com 400.
+ */
 export function mimeDeConteudo(bytes: Buffer, declarado?: string, nome?: string): string {
   const magico = porBytes(bytes);
+  if (magico) return magico;
   const bruto = (declarado || '').toLowerCase().trim();
   const header = bruto === 'image/jpg' ? 'image/jpeg' : bruto;
-  if (magico) return magico;
-  if (header && header !== 'application/octet-stream') return header;
   const n = (nome || '').toLowerCase();
-  if (n.endsWith('.png')) return 'image/png';
-  if (n.endsWith('.webp')) return 'image/webp';
-  if (n.endsWith('.pdf')) return 'application/pdf';
-  if (n.endsWith('.jpg') || n.endsWith('.jpeg')) return 'image/jpeg';
-  if (n.endsWith('.heic') || n.endsWith('.heif')) return 'image/heic';
-  return header || 'application/octet-stream';
+  const porNome = n.endsWith('.png')
+    ? 'image/png'
+    : n.endsWith('.webp')
+      ? 'image/webp'
+      : n.endsWith('.pdf')
+        ? 'application/pdf'
+        : n.endsWith('.jpg') || n.endsWith('.jpeg')
+          ? 'image/jpeg'
+          : n.endsWith('.heic') || n.endsWith('.heif')
+            ? 'image/heic'
+            : '';
+  const alegado = header && header !== 'application/octet-stream' ? header : porNome;
+  if (!alegado || EXIGEM_MAGICO.has(alegado)) return 'application/octet-stream';
+  return alegado;
 }
 
 function porBytes(bytes: Buffer): string | null {

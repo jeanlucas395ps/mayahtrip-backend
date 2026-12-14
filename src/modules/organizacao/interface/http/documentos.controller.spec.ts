@@ -31,9 +31,9 @@ describe('DocumentosController (HTTP)', () => {
         .field('name', 'Passaporte')
         .field('documentType', 'identidade')
         .field('isShared', 'true')
-        .attach('arquivo', Buffer.from('pdf-bytes'), { filename: 'p.pdf', contentType: 'application/pdf' });
+        .attach('arquivo', Buffer.from('%PDF-1.4 pdf-bytes'), { filename: 'p.pdf', contentType: 'application/pdf' });
       expect(res.status).toBe(201);
-      expect(docs.guardar).toHaveBeenCalledWith(CONTA_DE_TESTE, 't1', 'Passaporte', 'identidade', Buffer.from('pdf-bytes'), 'application/pdf', true);
+      expect(docs.guardar).toHaveBeenCalledWith(CONTA_DE_TESTE, 't1', 'Passaporte', 'identidade', Buffer.from('%PDF-1.4 pdf-bytes'), 'application/pdf', true);
     });
 
     it('KAN-323: JPG em octet-stream entra como image/jpeg', async () => {
