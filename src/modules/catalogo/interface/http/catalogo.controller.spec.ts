@@ -26,6 +26,41 @@ describe('CatalogoController (HTTP)', () => {
   });
   afterEach(() => app.close());
 
+  describe('KAN-367: GET /catalog/places/batch (sem N+1 ao abrir viagem)', () => {
+    const A = '11111111-1111-4111-8111-111111111111';
+    const B = '22222222-2222-4222-8222-222222222222';
+    const C = '33333333-3333-4333-8333-333333333333';
+
+    it('devolve as fichas pedidas numa só chamada, sem duplicar ids, no idioma pedido', async () => {
+      catalogo.lugar.mockImplementation(async (id: string) => ({ id, name: `L-${id.slice(0, 1)}` }));
+      const res = await http().get(`/v1/catalog/places/batch?ids=${A},${B},${A}&idioma=en`);
+      expect(res.status).toBe(200);
+      expect(res.body.items.map((l: { id: string }) => l.id)).toEqual([A, B]);
+      expect(catalogo.lugar).toHaveBeenCalledTimes(2);
+      expect(catalogo.lugar).toHaveBeenCalledWith(A, 'en', { refresh: false, userId: CONTA_DE_TESTE });
+    });
+
+    it('ignora ids inválidos e lugares ausentes (não falha o lote)', async () => {
+      catalogo.lugar.mockImplementation(async (id: string) => {
+        if (id === B) throw new LugarAusenteError();
+        return { id };
+      });
+      const res = await http().get(`/v1/catalog/places/batch?ids=${A},nao-uuid,${B}&ids=${C}`);
+      expect(res.status).toBe(200);
+      expect(res.body.items.map((l: { id: string }) => l.id)).toEqual([A, C]);
+      expect(catalogo.lugar).not.toHaveBeenCalledWith('nao-uuid', expect.anything(), expect.anything());
+    });
+
+    it('sem ids → lista vazia; mais de 100 ids → 400', async () => {
+      const vazio = await http().get('/v1/catalog/places/batch');
+      expect(vazio.status).toBe(200);
+      expect(vazio.body).toEqual({ items: [] });
+      const muitos = Array.from({ length: 101 }, (_, i) => `${String(i).padStart(8, '0')}-1111-4111-8111-111111111111`);
+      const res = await http().get(`/v1/catalog/places/batch?ids=${muitos.join(',')}`);
+      expect(res.status).toBe(400);
+    });
+  });
+
   it('busca repassando todos os filtros e a conta (quando logada)', async () => {
     catalogo.buscar.mockResolvedValue({ items: [] });
     const res = await http().get('/v1/catalog/places?q=praia&idioma=en&page=2&pageSize=5&lat=1.5&lng=-2.5');
