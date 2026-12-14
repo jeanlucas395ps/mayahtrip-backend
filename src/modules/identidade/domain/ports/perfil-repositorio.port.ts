@@ -23,6 +23,24 @@ export interface JornadaDoPerfil {
   km: number | null;
 }
 
+/** KAN-383. País visitado para o cartão de jornada público. */
+export interface ResumoPaisJornada {
+  paisId: string;
+  codigo: string;
+  nome: string;
+  bandeira: string;
+  continente: string;
+  cidades: number;
+}
+
+/** KAN-383. Dados do cartão de jornada público (somente viagens encerradas). */
+export interface JornadaPublica {
+  paises: number;
+  cidades: number;
+  continentes: number;
+  resumoPaises: ResumoPaisJornada[];
+}
+
 export interface PerfilRepositorio {
   buscarPorUsuario(userId: string): Promise<PerfilGravado | null>;
   buscarPorUsername(username: string): Promise<PerfilGravado | null>;
@@ -33,4 +51,6 @@ export interface PerfilRepositorio {
   /** `bloqueei` = o espectador bloqueou o perfil. `bloqueou` = o perfil bloqueou o espectador. */
   bloqueioEntre(espectadorId: string, perfilUserId: string): Promise<'nenhum' | 'bloqueei' | 'bloqueou'>;
   jornada(userId: string): Promise<JornadaDoPerfil>;
+  /** KAN-383. Jornada pública: apenas viagens encerradas, agrupada por país/continente. */
+  jornadaPublica(userId: string, locale: string): Promise<JornadaPublica>;
 }
