@@ -169,8 +169,8 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
       `INSERT INTO itinerary.itinerary_stops (
          itinerary_day_id, place_id, title, sort_order, start_time, end_time, duration_minutes,
          kind, carrier, service_number, origin_label, destination_label, description,
-         departure_at, arrival_at, seat, attachment_doc_id, lodging_id, lodging_moment, lodging_auto)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+         departure_at, arrival_at, seat, booking_reference, attachment_doc_id, lodging_id, lodging_moment, lodging_auto)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
       [
         diaId,
         parada.placeId ?? null,
@@ -188,6 +188,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
         transporte?.departureAt ?? null,
         transporte?.arrivalAt ?? null,
         parada.seat ?? null,
+        parada.bookingReference ?? null,
         parada.attachmentDocId ?? null,
         parada.lodgingId ?? null,
         parada.lodgingMoment ?? null,
@@ -391,6 +392,10 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
     if (campos.description !== undefined) {
       params.push(campos.description);
       sets.push(`description = $${params.length}`);
+    }
+    if (campos.bookingReference !== undefined) {
+      params.push(campos.bookingReference ?? null);
+      sets.push(`booking_reference = $${params.length}`);
     }
     if (sets.length > 0) {
       await this.dados.query(
@@ -748,7 +753,7 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
               s.city, s.style, s.from_city, s.to_city,
               s.kind, s.carrier, s.service_number, s.origin_label, s.destination_label,
               s.estimated_cost, s.ticket_url, s.planning_status, s.notes, s.is_alternative,
-              s.departure_at, s.arrival_at, s.seat, s.attachment_doc_id, doc.name AS attachment_name,
+              s.departure_at, s.arrival_at, s.seat, s.booking_reference, s.attachment_doc_id, doc.name AS attachment_name,
               s.lodging_moment,
               COALESCE(s.location_lat, p.latitude)  AS location_lat,
               COALESCE(s.location_lng, p.longitude) AS location_lng,
@@ -1255,6 +1260,7 @@ function paradaDe(linha: ParadaLinha): ParadaLida {
     locationLng: linha.location_lng == null ? null : Number(linha.location_lng),
     costCurrency: linha.cost_currency ?? null,
     tipsCount: linha.tips_count ?? 0,
+    bookingReference: linha.booking_reference ?? null,
     placeCategory: linha.place_category ?? null,
     placeCoverMediaId: linha.place_cover_media_id ?? null,
   };
@@ -1337,6 +1343,7 @@ interface ParadaLinha {
   departure_at?: Date | string | null;
   arrival_at?: Date | string | null;
   seat?: string | null;
+  booking_reference?: string | null;
   attachment_doc_id?: string | null;
   attachment_name?: string | null;
   fuso?: string | null;

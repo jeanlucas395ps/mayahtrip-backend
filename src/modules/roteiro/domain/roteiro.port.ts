@@ -14,6 +14,8 @@ export interface EdicaoDeParada {
   dayId?: string | null;
   title?: string | null;
   description?: string | null;
+  /** KAN-376: código da reserva (localizador), opcional. */
+  bookingReference?: string | null;
 }
 
 export type { CidadeDoDia };
@@ -54,6 +56,8 @@ export interface ParadaLida {
   lodging?: HospedagemNoItem;
   /** KAN-256: café, pausa, check-in, check-out, pernoite ou outro. */
   lodgingMoment?: string | null;
+  /** KAN-376: código da reserva (localizador), opcional. */
+  bookingReference?: string | null;
   /** KAN-337: coordenadas do lugar, quando disponíveis (do catálogo ou do Google Places). */
   locationLat?: number | null;
   locationLng?: number | null;
@@ -133,6 +137,8 @@ export interface ParadaNova {
   departureAt?: string;
   arrivalAt?: string;
   seat?: string;
+  /** KAN-376: código da reserva (localizador), opcional. */
+  bookingReference?: string;
   attachmentDocId?: string;
   /** Momento manual numa hospedagem já cadastrada (KAN-254). */
   lodgingId?: string;
