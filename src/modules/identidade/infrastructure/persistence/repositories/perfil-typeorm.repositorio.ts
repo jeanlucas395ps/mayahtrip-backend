@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { PerfilGravado, PerfilInvalidoError, VisibilidadeDoPerfil } from '../../../domain/perfil';
-import { JornadaDoPerfil, PerfilRepositorio, UsernameEmUsoError } from '../../../domain/ports/perfil-repositorio.port';
+import { JornadaDoPerfil, JornadaPublica, PerfilRepositorio, ResumoPaisJornada, UsernameEmUsoError } from '../../../domain/ports/perfil-repositorio.port';
 
 interface LinhaPerfil {
   user_id: string;
@@ -13,6 +13,7 @@ interface LinhaPerfil {
   avatar_storage_key: string | null;
   cover_storage_key: string | null;
   visibility: VisibilidadeDoPerfil;
+  journey_visible: boolean;
 }
 
 @Injectable()
@@ -41,6 +42,7 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
              visibility = $7::identity.profile_visibility,
              avatar_storage_key = $8,
              cover_storage_key = $9,
+             journey_visible = $10,
              updated_at = now()
          WHERE user_id = $1
          RETURNING user_id`,
@@ -54,6 +56,7 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
           perfil.visibility,
           perfil.avatarStorageKey,
           perfil.coverStorageKey,
+          perfil.jornadaVisivel,
         ],
       );
       if (!linhas[0]) {
@@ -148,11 +151,83 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
       km: metros > 0 ? Math.round(metros / 1000) : null,
     };
   }
+
+  async jornadaPublica(userId: string, locale: string): Promise<JornadaPublica> {
+    const encerradaOuManual = `(
+      v.visit_source = 'manual'
+      OR EXISTS (
+        SELECT 1 FROM travel.trips t
+        WHERE t.id = v.trip_id
+          AND t.deleted_at IS NULL
+          AND t.is_active
+          AND t.end_date IS NOT NULL
+          AND CURRENT_DATE > t.end_date
+      )
+    )`;
+    const cidadeEncerradaOuManual = `(
+      vc.visit_source = 'manual'
+      OR EXISTS (
+        SELECT 1 FROM travel.trips t
+        WHERE t.id = vc.trip_id
+          AND t.deleted_at IS NULL
+          AND t.is_active
+          AND t.end_date IS NOT NULL
+          AND CURRENT_DATE > t.end_date
+      )
+    )`;
+    const linhas = await this.dados.query<
+      { pais_id: string; iso2: string | null; nome: string; continente: string; cidades: string }[]
+    >(
+      `SELECT
+         c.id AS pais_id,
+         c.iso2,
+         COALESCE(tr.translated_name, c.name) AS nome,
+         COALESCE(tcont.translated_name, cont.name, 'Outros') AS continente,
+         COUNT(DISTINCT vc.city_id) FILTER (WHERE vc.city_id IS NOT NULL AND ${cidadeEncerradaOuManual}) AS cidades
+       FROM identity.user_visited_countries v
+       JOIN geography.countries c ON c.id = v.country_id
+       LEFT JOIN geography.continents cont ON cont.id = c.continent_id
+       LEFT JOIN geography.geographic_translations tr
+         ON tr.entity_type = 'country' AND tr.entity_id = c.id AND tr.locale = $2
+       LEFT JOIN geography.geographic_translations tcont
+         ON tcont.entity_type = 'continent' AND tcont.entity_id = cont.id AND tcont.locale = $2
+       LEFT JOIN identity.user_visited_cities vc ON vc.user_id = $1 AND vc.country_id = c.id
+       WHERE v.user_id = $1 AND ${encerradaOuManual}
+       GROUP BY c.id, c.iso2, c.name, tr.translated_name, cont.id, cont.name, tcont.translated_name
+       ORDER BY continente, nome`,
+      [userId, locale],
+    );
+
+    const resumoPaises: ResumoPaisJornada[] = linhas.map((l) => ({
+      paisId: l.pais_id,
+      codigo: l.iso2 ?? '',
+      nome: l.nome,
+      bandeira: bandeiraDe(l.iso2),
+      continente: l.continente,
+      cidades: Number(l.cidades),
+    }));
+
+    const continentes = new Set(resumoPaises.map((p) => p.continente)).size;
+    const totalCidades = resumoPaises.reduce((s, p) => s + p.cidades, 0);
+
+    return {
+      paises: resumoPaises.length,
+      cidades: totalCidades,
+      continentes,
+      resumoPaises,
+    };
+  }
+}
+
+function bandeiraDe(iso2: string | null): string {
+  if (!iso2 || iso2.length !== 2) return '';
+  const base = 0x1f1e6 - 0x41;
+  return String.fromCodePoint(base + iso2.toUpperCase().charCodeAt(0), base + iso2.toUpperCase().charCodeAt(1));
 }
 
 const consulta = `
   SELECT p.user_id, p.display_name, p.username, p.home_city_label, p.website_url,
-         p.bio, p.avatar_storage_key, p.cover_storage_key, p.visibility
+         p.bio, p.avatar_storage_key, p.cover_storage_key, p.visibility, p.journey_visible
   FROM identity.user_profiles p
 `;
 
@@ -167,6 +242,7 @@ function paraDominio(linha: LinhaPerfil): PerfilGravado {
     avatarStorageKey: linha.avatar_storage_key,
     coverStorageKey: linha.cover_storage_key,
     visibility: linha.visibility,
+    jornadaVisivel: linha.journey_visible !== false,
   };
 }
 

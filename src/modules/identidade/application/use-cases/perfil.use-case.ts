@@ -10,7 +10,7 @@ import {
 } from '../../domain/capas-padrao';
 import { aplicarEdicao, EdicaoDePerfil, PerfilGravado, VisibilidadeDoPerfil } from '../../domain/perfil';
 import { ARMAZENAMENTO, ArmazenamentoDeArquivo, OpcoesDeArmazenamento } from '../../domain/ports/armazenamento.port';
-import { JornadaDoPerfil, PERFIL_REPOSITORIO, PerfilRepositorio, UsernameEmUsoError } from '../../domain/ports/perfil-repositorio.port';
+import { JornadaDoPerfil, JornadaPublica, PERFIL_REPOSITORIO, PerfilRepositorio, UsernameEmUsoError } from '../../domain/ports/perfil-repositorio.port';
 import { PREPARADOR_DE_AVATAR, PreparadorDeAvatar } from '../../domain/ports/preparador-de-avatar.port';
 
 /** Mesmo teto já fechado para foto: 10 MB. A API reduz para 256 px. */
@@ -29,6 +29,8 @@ export interface PerfilVisivel {
   temCapa: boolean;
   capaPadraoId: string | null;
   conteudoVisivel: boolean;
+  /** KAN-382. Toggle "mostrar jornada no perfil". */
+  jornadaVisivel: boolean;
   /** KAN-317. Relação do espectador com este perfil. */
   seguindo?: boolean;
   pedido?: boolean;
@@ -43,6 +45,13 @@ export interface PerfilVisivel {
 export interface CapaPadraoVisivel {
   id: string;
   rotulo: string;
+}
+
+/** KAN-383. Estados da jornada pública. */
+export type EstadoJornada = 'visivel' | 'oculta' | 'privada';
+
+export interface JornadaPublicaVisivel extends JornadaPublica {
+  estado: EstadoJornada;
 }
 
 const MIMES_CAPA = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
@@ -115,6 +124,23 @@ export class PerfilUseCase {
       seguindoContagem: jornada?.seguindo,
       posts: jornada?.posts,
     };
+  }
+
+  async jornadaDoUsuario(
+    username: string,
+    espectadorId: string | null,
+    locale: string,
+  ): Promise<JornadaPublicaVisivel> {
+    const perfil = await this.perfis.buscarPorUsername(username.replace(/^@+/, ''));
+    if (!perfil) throw new PerfilAusenteError();
+    const bloqueio = await this.relacaoDeBloqueio(perfil, espectadorId);
+    if (bloqueio === 'bloqueou') throw new PerfilAusenteError();
+    const mesmo = espectadorId === perfil.userId;
+    const podeVer = perfil.visibility === 'public' || mesmo || (bloqueio === 'nenhum' && !!espectadorId && await this.perfis.segue(espectadorId, perfil.userId));
+    if (!podeVer) return { estado: 'privada', paises: 0, cidades: 0, continentes: 0, resumoPaises: [] };
+    if (!perfil.jornadaVisivel && !mesmo) return { estado: 'oculta', paises: 0, cidades: 0, continentes: 0, resumoPaises: [] };
+    const dados = await this.perfis.jornadaPublica(perfil.userId, locale);
+    return { estado: 'visivel', ...dados };
   }
 
   listarCapasPadrao(): CapaPadraoVisivel[] {
@@ -261,6 +287,7 @@ function visao(perfil: PerfilGravado, conteudoVisivel: boolean): PerfilVisivel {
       temCapa: false,
       capaPadraoId: null,
       conteudoVisivel: false,
+      jornadaVisivel: false,
     };
   }
   return {
@@ -275,6 +302,7 @@ function visao(perfil: PerfilGravado, conteudoVisivel: boolean): PerfilVisivel {
     temCapa: perfil.coverStorageKey !== null,
     capaPadraoId: idCapaPadraoDeChave(perfil.coverStorageKey ?? ''),
     conteudoVisivel: true,
+    jornadaVisivel: perfil.jornadaVisivel,
   };
 }
 

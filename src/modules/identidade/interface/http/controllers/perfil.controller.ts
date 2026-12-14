@@ -21,6 +21,7 @@ import {
   AvatarInvalidoError,
   CapaPadraoInvalidaError,
   CapaPadraoVisivel,
+  JornadaPublicaVisivel,
   PerfilAusenteError,
   PerfilUseCase,
   PerfilVisivel,
@@ -60,6 +61,7 @@ export class MeuPerfilController {
           websiteUrl: dto.link,
           bio: dto.bio,
           visibility: visibilidadeDe(dto.visibilidade),
+          jornadaVisivel: dto.jornadaVisivel,
         }),
       localeDe(idioma),
     );
@@ -169,6 +171,15 @@ export class PerfilPublicoController {
   ): Promise<StreamableFile> {
     const arquivo = await executar(() => this.perfil.lerAvatar(username, request.contaId), localeDe(idioma));
     return new StreamableFile(arquivo.bytes, { type: arquivo.mime });
+  }
+
+  @Get(':username/journey')
+  async jornada(
+    @Param('username') username: string,
+    @Req() request: RequestComContaOpcional,
+    @Query('idioma') idioma?: string,
+  ): Promise<JornadaPublicaVisivel> {
+    return executar(() => this.perfil.jornadaDoUsuario(username, request.contaId, localeDe(idioma)), localeDe(idioma));
   }
 
   @Get(':username/cover')
