@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { escolherCidadeDoLugar, fallbackNomeCidadeSql } from '../../domain/cidade-do-lugar';
 import { DataSource } from 'typeorm';
 import { CATEGORIAS_LUGAR, idEstavelCategoria, idEstavelGoogle } from '../../domain/categoria-lugar';
 import {
@@ -22,6 +23,10 @@ import {
 } from '../../domain/ports/catalogo.port';
 
 const LIMITE_DICAS = 20;
+
+/** KAN-359: nome da cidade em pt-BR/es quando o banco só tem «en». */
+const FALLBACK_CIDADE_SQL = fallbackNomeCidadeSql('$1');
+const FALLBACK_CIDADE_SQL_3 = fallbackNomeCidadeSql('$3');
 
 @Injectable()
 export class CatalogoPgRepositorio implements CatalogoRepositorio {
@@ -103,7 +108,7 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
                 COALESCE(t.description, p.description) AS description,
                 p.latitude, p.longitude, p.website_url, p.phone,
                 c.id AS city_id,
-                COALESCE(tc.translated_name, c.name) AS city_name,
+                COALESCE(tc.translated_name, ${FALLBACK_CIDADE_SQL}, c.name) AS city_name,
                 (${distanciaSql}) AS distance_km,
                 COALESCE(rs.total_reviews, 0) AS total_reviews
          FROM catalog.places p
@@ -623,20 +628,38 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
     }));
   }
 
-  /** KAN-179: cidade mais próxima (caixa de ±0,5°, distância equiretangular), no idioma pedido. */
+  /**
+   * KAN-179/359: cidade do ponto (caixa de ±0,5°). Pega as 10 mais próximas e
+   * escolhe com peso para as relevantes (escolherCidadeDoLugar); nome no idioma
+   * pedido, com fallback do dicionário quando o banco só tem «en».
+   */
   async cidadeMaisProxima(lat: number, lng: number, idioma: IdiomaCatalogo): Promise<{ id: string; name: string } | null> {
-    const linhas = await this.dados.query<{ id: string; name: string }[]>(
-      `SELECT c.id, COALESCE(tc.translated_name, c.name) AS name
+    const linhas = await this.dados.query<
+      { id: string; name: string; latitude: string | number; longitude: string | number; is_relevant: boolean | null }[]
+    >(
+      `SELECT c.id, COALESCE(tc.translated_name, ${FALLBACK_CIDADE_SQL_3}, c.name) AS name,
+              c.latitude, c.longitude, c.is_relevant
        FROM geography.cities c
        LEFT JOIN geography.geographic_translations tc
          ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $3
        WHERE c.latitude BETWEEN $1::float8 - 0.5 AND $1::float8 + 0.5
          AND c.longitude BETWEEN $2::float8 - 0.5 AND $2::float8 + 0.5
        ORDER BY power(c.latitude - $1::float8, 2) + power((c.longitude - $2::float8) * cos(radians($1::float8)), 2)
-       LIMIT 1`,
+       LIMIT 10`,
       [lat, lng, idioma],
     );
-    return linhas[0] ?? null;
+    const escolhida = escolherCidadeDoLugar(
+      lat,
+      lng,
+      linhas.map((l) => ({
+        id: l.id,
+        name: l.name,
+        latitude: Number(l.latitude),
+        longitude: Number(l.longitude),
+        isRelevant: l.is_relevant === true,
+      })),
+    );
+    return escolhida ? { id: escolhida.id, name: escolhida.name } : null;
   }
 
   /** KAN-357: arquivados (status <> active) ou não listados, por id ou por place_id externo. */
@@ -751,7 +774,7 @@ const baseLugar = `
          COALESCE(t.description, p.description) AS description,
          p.latitude, p.longitude, p.website_url, p.phone,
          c.id AS city_id,
-         COALESCE(tc.translated_name, c.name) AS city_name
+         COALESCE(tc.translated_name, ${FALLBACK_CIDADE_SQL}, c.name) AS city_name
   FROM catalog.places p
   LEFT JOIN catalog.place_translations t ON t.place_id = p.id AND t.locale = $1
   LEFT JOIN geography.cities c ON c.id = p.city_id
