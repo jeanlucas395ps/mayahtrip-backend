@@ -388,7 +388,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
   async criar(userId: string, entrada: PublicacaoNova): Promise<PublicacaoLida | FalhaComunidade> {
     const lugar = await this.lugares(entrada.placeIds);
     if (lugar !== 'ok') return lugar;
-    const gente = await this.mencoes(userId, entrada.mentionIds);
+    const gente = await this.validarMencoes(userId, entrada.mentionIds);
     if (gente !== 'ok') return gente;
     const criadas = await this.dados.query<{ id: string }[]>(
       `INSERT INTO community.posts (user_id, content, visibility, origin, status, published_at)
@@ -1201,7 +1201,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
     return linhas.length === unicos.length ? 'ok' : 'lugar';
   }
 
-  private async mencoes(userId: string, ids: string[]): Promise<'ok' | FalhaComunidade> {
+  private async validarMencoes(userId: string, ids: string[]): Promise<'ok' | FalhaComunidade> {
     if (ids.length === 0) return 'ok';
     const unicos = [...new Set(ids)];
     const linhas = await this.dados.query<{ id: string }[]>(
