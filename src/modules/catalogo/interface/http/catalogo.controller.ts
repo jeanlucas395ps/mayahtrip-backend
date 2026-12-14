@@ -26,6 +26,9 @@ import {
   NaoAutenticadoError,
 } from '../../application/catalogo.use-case';
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_LOTE = 100;
+
 @ApiTags('catalog')
 @Controller('catalog/places')
 export class CatalogoController {
@@ -59,6 +62,41 @@ export class CatalogoController {
       tripId,
       category,
     );
+  }
+
+  /**
+   * KAN-367: fichas de vários lugares numa só chamada (abrir viagem sem N+1).
+   * `ids` separado por vírgula e/ou repetido; ids inválidos/ausentes são ignorados.
+   */
+  @Get('batch')
+  @UseGuards(AccessTokenOpcionalGuard)
+  async lote(
+    @Req() request: RequestComContaOpcional,
+    @Query('ids') ids?: string | string[],
+    @Query('idioma') idioma?: string,
+  ) {
+    const lista = [
+      ...new Set(
+        (Array.isArray(ids) ? ids : ids ? [ids] : [])
+          .flatMap((v) => v.split(','))
+          .map((v) => v.trim())
+          .filter((v) => UUID.test(v)),
+      ),
+    ];
+    if (lista.length > MAX_LOTE) {
+      throw new HttpException(
+        { message: `No máximo ${MAX_LOTE} lugares por chamada.` },
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+    const resultados = await Promise.allSettled(
+      lista.map((id) => this.catalogo.lugar(id, idioma, { refresh: false, userId: request.contaId })),
+    );
+    return {
+      items: resultados
+        .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<CatalogoUseCase['lugar']>>> => r.status === 'fulfilled')
+        .map((r) => r.value),
+    };
   }
 
   @Get(':id/cover')

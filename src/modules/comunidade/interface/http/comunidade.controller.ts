@@ -42,6 +42,7 @@ import {
   ViewRegistrada,
 } from '../../domain/comunidade.port';
 import { ComentarioDto, DenunciaDto, EditarPublicacaoDto, PublicacaoDto } from './dto/comunidade.dto';
+import { normalizarEtiquetas } from '../../domain/etiquetas-review';
 import { LIMITE_MIDIA_AVULSA_BYTES, MSG_MIDIA_REVIEW, opcoesMulterReview } from './review-upload.multer';
 
 const LIMITE_MULTER = 50 * 1024 * 1024;
@@ -409,15 +410,19 @@ export class ComunidadeController {
       stopId?: string;
       markStopDone?: string | boolean;
       medias?: unknown;
+      /** KAN-322: etiquetas da review (array, JSON ou CSV no multipart). */
+      tags?: unknown;
     },
   ): Promise<PublicacaoLida> {
     const nota = Number(corpoBruto.rating);
     const markStopDone = corpoBruto.markStopDone === true || corpoBruto.markStopDone === 'true' || corpoBruto.markStopDone === '1';
     const chave = chaveIdempotenciaDe(idempotencyKey);
+    const tags = normalizarEtiquetas(corpoBruto.tags);
     const opcoes = {
       stopId: corpoBruto.stopId?.trim() || null,
       markStopDone,
       ...(chave ? { idempotencyKey: chave } : {}),
+      ...(tags.length > 0 ? { tags } : {}),
     };
     const refs = referenciasDeMidia(corpoBruto.medias);
     if ((arquivos ?? []).length === 0 && refs) {

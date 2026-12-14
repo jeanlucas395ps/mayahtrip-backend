@@ -15,6 +15,7 @@ import { PlaceUpsertConsumerService } from './infrastructure/kafka/place-upsert-
 import { NominatimCliente } from './infrastructure/osm/nominatim.cliente';
 import { CatalogoPgRepositorio } from './infrastructure/persistence/catalogo-pg.repositorio';
 import { CatalogoController } from './interface/http/catalogo.controller';
+import { LugaresSalvosController } from './interface/http/lugares-salvos.controller';
 
 @Module({
   imports: [
@@ -23,7 +24,7 @@ import { CatalogoController } from './interface/http/catalogo.controller';
     ConfigModule.forFeature(googlePlacesConfig),
     ConfigModule.forFeature(redisConfig),
   ],
-  controllers: [CatalogoController],
+  controllers: [CatalogoController, LugaresSalvosController],
   providers: [
     CatalogoUseCase,
     { provide: CATALOGO, useClass: CatalogoPgRepositorio },

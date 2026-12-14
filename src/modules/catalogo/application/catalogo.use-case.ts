@@ -131,7 +131,8 @@ export class CatalogoUseCase {
       return { items: [], total: 0, page: pagina, pageSize: tamanho };
     }
 
-    // Para buscas de texto sem localização, usamos 0,0 (sem viés geográfico).
+    // Busca de texto sem localização: 0,0 só como parâmetro sem viés para o Google;
+    // a distância é removida da resposta (KAN-356).
     const geo = coordenadas ?? { lat: 0, lng: 0 };
 
     if (userId && busca.length >= 2 && pagina === 1) {
@@ -139,7 +140,11 @@ export class CatalogoUseCase {
     }
 
     const nomePedido = (ancora?.nome ?? cidadeTxt).trim();
-    const soDaCidade = (pagina: PaginaDeLugares): PaginaDeLugares => {
+    // KAN-356: sem coordenada não há distância (nunca calcular a partir de 0,0).
+    const semDistancia = (pagina: PaginaDeLugares): PaginaDeLugares =>
+      coordenadas ? pagina : { ...pagina, items: pagina.items.map((i) => ({ ...i, distanceKm: null })) };
+    const soDaCidade = (paginaIn: PaginaDeLugares): PaginaDeLugares => {
+      const pagina = semDistancia(paginaIn);
       if (!nomePedido) return pagina;
       const items = itensDaCidade(pagina.items, nomePedido);
       return items.length === pagina.items.length ? pagina : { ...pagina, items, total: items.length };
@@ -157,7 +162,7 @@ export class CatalogoUseCase {
       lng: geo.lng,
     });
     const cached = await this.cache.ler(chaveCache);
-    if (cached) return soDaCidade(apresentarPagina(cached));
+    if (cached) return soDaCidade(await this.semOcultos(apresentarPagina(cached)));
 
     const googlePage =
       busca.length === 0
@@ -181,7 +186,7 @@ export class CatalogoUseCase {
     if (googlePage.items.length === 0) {
       // Google sem billing/key/erro → OSM (digitação) ou base local (nearby vazio).
       if (busca.length > 0) {
-        return soDaCidade(await this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, geo));
+        return soDaCidade(await this.semOcultos(await this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, geo)));
       }
       const local = await this.catalogo.buscar({
         texto: '',
@@ -191,13 +196,20 @@ export class CatalogoUseCase {
         lat: geo.lat,
         lng: geo.lng,
       });
-      const apresentado = soDaCidade(apresentarPagina(local));
+      const apresentado = soDaCidade(await this.semOcultos(apresentarPagina(local)));
       await this.cache.gravar(chaveCache, apresentado);
       return apresentado;
     }
 
+    // KAN-357: o Google não sabe do arquivamento; tira arquivados/não listados
+    // (por id estável e por place_id externo) antes de gravar e devolver.
+    const ocultos = await this.lerOcultos(
+      googlePage.items.map((h) => idEstavelGoogle(h.placeId)),
+      googlePage.items.map((h) => h.placeId),
+    );
     const items: LugarBuscado[] = [];
     for (const hit of googlePage.items) {
+      if (ocultos.ids.has(idEstavelGoogle(hit.placeId)) || ocultos.externos.has(hit.placeId)) continue;
       items.push(await this.deGoogleHit(hit, idiomaOk, geo));
     }
 
@@ -209,6 +221,27 @@ export class CatalogoUseCase {
     }));
     await this.cache.gravar(chaveCache, paginaOut);
     return paginaOut;
+  }
+
+  /** KAN-357: ids/place_ids externos arquivados ou não listados no catálogo. */
+  private async lerOcultos(ids: string[], externos: string[]): Promise<{ ids: Set<string>; externos: Set<string> }> {
+    const vazio = { ids: new Set<string>(), externos: new Set<string>() };
+    if (!this.catalogo.ocultos || (ids.length === 0 && externos.length === 0)) return vazio;
+    try {
+      return await this.catalogo.ocultos(ids, externos);
+    } catch (erro) {
+      this.log.warn(`ocultos falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
+      return vazio;
+    }
+  }
+
+  /** KAN-357: aplica o filtro de arquivados a uma página já montada (cache, OSM, base local). */
+  private async semOcultos(pagina: PaginaDeLugares): Promise<PaginaDeLugares> {
+    if (pagina.items.length === 0) return pagina;
+    const ocultos = await this.lerOcultos(pagina.items.map((i) => i.id), []);
+    if (ocultos.ids.size === 0) return pagina;
+    const items = pagina.items.filter((i) => !ocultos.ids.has(i.id));
+    return { ...pagina, items, total: Math.max(0, pagina.total - (pagina.items.length - items.length)) };
   }
 
   /** Várias cidades: uma busca por cidade e a união, sem lugar de cidade fora da lista. */
@@ -470,6 +503,28 @@ export class CatalogoUseCase {
     if (!userId) throw new NaoAutenticadoError();
     if (!UUID.test(placeId)) throw new LugarAusenteError();
     await this.catalogo.salvarLugar(userId, placeId, salvar);
+  }
+
+  /**
+   * KAN-358 (QA 11061): lugares salvos da conta, com a ficha no idioma pedido.
+   * Lugares que deixaram de existir são ignorados (não falham a lista).
+   */
+  async lugaresSalvos(
+    userId: string | null,
+    idioma: string | undefined,
+    page: string | number | undefined,
+    pageSize: string | number | undefined,
+  ): Promise<{ items: LugarLido[]; total: number; page: number; pageSize: number }> {
+    if (!userId) throw new NaoAutenticadoError();
+    const p = Math.max(1, Math.min(1000, Number(page) || 1));
+    const ps = Math.max(1, Math.min(50, Number(pageSize) || 20));
+    if (!this.catalogo.idsSalvos) return { items: [], total: 0, page: p, pageSize: ps };
+    const { ids, total } = await this.catalogo.idsSalvos(userId, p, ps);
+    const fichas = await Promise.allSettled(ids.map((id) => this.lugar(id, idioma, { refresh: false, userId })));
+    const items = fichas
+      .filter((f): f is PromiseFulfilledResult<LugarLido> => f.status === 'fulfilled')
+      .map((f) => ({ ...f.value, isSaved: true }));
+    return { items, total, page: p, pageSize: ps };
   }
 
   /** KAN-358: lista reviews da comunidade para o chip de reviews. */

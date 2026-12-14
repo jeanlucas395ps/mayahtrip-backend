@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { escolherCidadeDoLugar, fallbackNomeCidadeSql } from '../../domain/cidade-do-lugar';
 import { DataSource } from 'typeorm';
 import { CATEGORIAS_LUGAR, idEstavelCategoria, idEstavelGoogle } from '../../domain/categoria-lugar';
 import {
@@ -22,6 +23,10 @@ import {
 } from '../../domain/ports/catalogo.port';
 
 const LIMITE_DICAS = 20;
+
+/** KAN-359: nome da cidade em pt-BR/es quando o banco só tem «en». */
+const FALLBACK_CIDADE_SQL = fallbackNomeCidadeSql('$1');
+const FALLBACK_CIDADE_SQL_3 = fallbackNomeCidadeSql('$3');
 
 @Injectable()
 export class CatalogoPgRepositorio implements CatalogoRepositorio {
@@ -103,7 +108,7 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
                 COALESCE(t.description, p.description) AS description,
                 p.latitude, p.longitude, p.website_url, p.phone,
                 c.id AS city_id,
-                COALESCE(tc.translated_name, c.name) AS city_name,
+                COALESCE(tc.translated_name, ${FALLBACK_CIDADE_SQL}, c.name) AS city_name,
                 (${distanciaSql}) AS distance_km,
                 COALESCE(rs.total_reviews, 0) AS total_reviews
          FROM catalog.places p
@@ -623,20 +628,57 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
     }));
   }
 
-  /** KAN-179: cidade mais próxima (caixa de ±0,5°, distância equiretangular), no idioma pedido. */
+  /**
+   * KAN-179/359: cidade do ponto (caixa de ±0,5°). Pega as 10 mais próximas e
+   * escolhe com peso para as relevantes (escolherCidadeDoLugar); nome no idioma
+   * pedido, com fallback do dicionário quando o banco só tem «en».
+   */
   async cidadeMaisProxima(lat: number, lng: number, idioma: IdiomaCatalogo): Promise<{ id: string; name: string } | null> {
-    const linhas = await this.dados.query<{ id: string; name: string }[]>(
-      `SELECT c.id, COALESCE(tc.translated_name, c.name) AS name
+    const linhas = await this.dados.query<
+      { id: string; name: string; latitude: string | number; longitude: string | number; is_relevant: boolean | null }[]
+    >(
+      `SELECT c.id, COALESCE(tc.translated_name, ${FALLBACK_CIDADE_SQL_3}, c.name) AS name,
+              c.latitude, c.longitude, c.is_relevant
        FROM geography.cities c
        LEFT JOIN geography.geographic_translations tc
          ON tc.entity_type = 'city' AND tc.entity_id = c.id AND tc.locale = $3
        WHERE c.latitude BETWEEN $1::float8 - 0.5 AND $1::float8 + 0.5
          AND c.longitude BETWEEN $2::float8 - 0.5 AND $2::float8 + 0.5
        ORDER BY power(c.latitude - $1::float8, 2) + power((c.longitude - $2::float8) * cos(radians($1::float8)), 2)
-       LIMIT 1`,
+       LIMIT 10`,
       [lat, lng, idioma],
     );
-    return linhas[0] ?? null;
+    const escolhida = escolherCidadeDoLugar(
+      lat,
+      lng,
+      linhas.map((l) => ({
+        id: l.id,
+        name: l.name,
+        latitude: Number(l.latitude),
+        longitude: Number(l.longitude),
+        isRelevant: l.is_relevant === true,
+      })),
+    );
+    return escolhida ? { id: escolhida.id, name: escolhida.name } : null;
+  }
+
+  /** KAN-357: arquivados (status <> active) ou não listados, por id ou por place_id externo. */
+  async ocultos(ids: string[], externos: string[]): Promise<{ ids: Set<string>; externos: Set<string> }> {
+    const linhas = await this.dados.query<{ id: string; external_id: string | null }[]>(
+      `SELECT p.id, r.external_id
+         FROM catalog.places p
+         LEFT JOIN catalog.place_external_references r ON r.place_id = p.id
+        WHERE (p.status <> 'active' OR p.is_listed = false)
+          AND (p.id::text = ANY($1::text[]) OR r.external_id = ANY($2::text[]))`,
+      [ids, externos],
+    );
+    const pedidosExternos = new Set(externos);
+    return {
+      ids: new Set(linhas.map((l) => l.id)),
+      externos: new Set(
+        linhas.map((l) => l.external_id).filter((e): e is string => !!e && pedidosExternos.has(e)),
+      ),
+    };
   }
 
   /** KAN-358: salva ou remove o lugar dos favoritos do usuário. */
@@ -665,6 +707,26 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
     return linhas[0]?.existe === true;
   }
 
+  /** KAN-358: ids dos lugares ativos salvos pelo usuário (mais recentes primeiro). */
+  async idsSalvos(userId: string, page: number, pageSize: number): Promise<{ ids: string[]; total: number }> {
+    const offset = (page - 1) * pageSize;
+    const [contagem] = await this.dados.query<{ total: string }[]>(
+      `SELECT count(*)::text AS total
+       FROM catalog.place_saved s JOIN catalog.places p ON p.id = s.place_id AND p.status = 'active'
+       WHERE s.user_id = $1`,
+      [userId],
+    );
+    const linhas = await this.dados.query<{ place_id: string }[]>(
+      `SELECT s.place_id
+       FROM catalog.place_saved s JOIN catalog.places p ON p.id = s.place_id AND p.status = 'active'
+       WHERE s.user_id = $1
+       ORDER BY s.saved_at DESC, s.place_id
+       LIMIT $2 OFFSET $3`,
+      [userId, pageSize, offset],
+    );
+    return { ids: linhas.map((l) => l.place_id), total: Number(contagem?.total ?? 0) };
+  }
+
   /** KAN-358: lista reviews da comunidade para o chip de reviews. */
   async reviewsDeLugar(placeId: string, page: number, pageSize: number): Promise<{ items: ReviewLida[]; total: number }> {
     const offset = (page - 1) * pageSize;
@@ -679,9 +741,10 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
       display_name: string | null;
       rating: number | null;
       review_text: string | null;
+      tags: string[] | null;
       created_at: string | null;
     }[]>(
-      `SELECT r.id, r.user_id, p.username, p.display_name, r.rating, r.review_text, r.created_at
+      `SELECT r.id, r.user_id, p.username, p.display_name, r.rating, r.review_text, r.tags, r.created_at
        FROM community.place_reviews r
        LEFT JOIN identity.user_profiles p ON p.user_id = r.user_id
        WHERE r.place_id = $1 AND r.status = 'published'
@@ -697,6 +760,7 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
         displayName: r.display_name ?? null,
         rating: r.rating != null ? Number(r.rating) : null,
         text: r.review_text ?? null,
+        tags: r.tags ?? [],
         createdAt: r.created_at ?? null,
       })),
       total: Number(contagem?.total ?? 0),
@@ -710,7 +774,7 @@ const baseLugar = `
          COALESCE(t.description, p.description) AS description,
          p.latitude, p.longitude, p.website_url, p.phone,
          c.id AS city_id,
-         COALESCE(tc.translated_name, c.name) AS city_name
+         COALESCE(tc.translated_name, ${FALLBACK_CIDADE_SQL}, c.name) AS city_name
   FROM catalog.places p
   LEFT JOIN catalog.place_translations t ON t.place_id = p.id AND t.locale = $1
   LEFT JOIN geography.cities c ON c.id = p.city_id

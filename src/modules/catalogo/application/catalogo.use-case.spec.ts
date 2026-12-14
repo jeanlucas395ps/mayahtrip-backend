@@ -112,7 +112,8 @@ describe('CatalogoUseCase', () => {
   describe('buscar', () => {
     it('devolve o cache quando existe', async () => {
       cache.ler.mockResolvedValueOnce(pagina([{ id: 'c', cityName: 'Lisboa' }]));
-      expect(await uc.buscar('x', 'en', 1, 10)).toEqual(pagina([{ id: 'c', cityName: 'Lisboa' }]));
+      // KAN-356: sem lat/lng a distância sai null.
+      expect(await uc.buscar('x', 'en', 1, 10)).toEqual(pagina([{ id: 'c', cityName: 'Lisboa', distanceKm: null }]));
       expect(google.nearby).not.toHaveBeenCalled();
     });
 
@@ -278,7 +279,7 @@ describe('CatalogoUseCase', () => {
       google.textSearch.mockResolvedValue({ items: [], total: 0, temMais: false });
       catalogo.buscar.mockResolvedValue(pagina([{ id: 'l', cityName: 'SP' }]));
       osmCliente.buscar.mockResolvedValue([]);
-      expect(await uc.buscar('bar', 'pt-BR', 1, 10)).toEqual(pagina([{ id: 'l', cityName: 'SP' }]));
+      expect(await uc.buscar('bar', 'pt-BR', 1, 10)).toEqual(pagina([{ id: 'l', cityName: 'SP', distanceKm: null }]));
       await uc.buscar('bar', 'pt-BR', 3, 10);
       expect(osmCliente.buscar).toHaveBeenCalledTimes(1);
       expect(catalogo.buscar).toHaveBeenLastCalledWith(expect.objectContaining({ page: 3 }));

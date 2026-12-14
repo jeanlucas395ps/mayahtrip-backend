@@ -136,6 +136,8 @@ export interface AvaliacaoNova {
   midias: MidiaAvaliacao[];
   stopId?: string | null;
   markStopDone?: boolean;
+  /** KAN-322: etiquetas escolhidas na review (normalizadas, ≤ 10). */
+  tags?: string[];
 }
 
 export interface DenunciaNova {
