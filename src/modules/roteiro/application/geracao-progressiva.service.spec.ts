@@ -518,7 +518,7 @@ describe('GeracaoProgressivaService', () => {
       }
     });
 
-    it('KAN-189: o prompt de cada dia informa a cidade onde o viajante começa e exige uma cidade por dia', async () => {
+    it('KAN-189/KAN-202: o prompt de cada dia informa a cidade onde o viajante começa e permite misturar cidades com transição', async () => {
       const openai = new FakeOpenAi([
         payloadDia('Lisboa', ['Castelo', 'Miradouro', 'Pastéis de Belém']),
         payloadDia('Lisboa', ['Alfama', 'Chiado', 'Bairro Alto']),
@@ -527,7 +527,10 @@ describe('GeracaoProgressivaService', () => {
       await servicoIa(openai).rodar('j', 'v', 'it');
       const dia1 = openai.pedidos[0].mensagens.map((m) => m.content).join('\n');
       const dia2 = openai.pedidos[1].mensagens.map((m) => m.content).join('\n');
-      expect(dia1).toMatch(/UMA cidade/);
+      // KAN-202 (QA 11056): não impõe mais uma cidade por dia
+      expect(dia1).not.toMatch(/UMA cidade/);
+      expect(dia1).toMatch(/mais de uma cidade/);
+      expect(dia1).toMatch(/UMA atividade de transição/);
       expect(dia1).not.toMatch(/starting_city/);
       expect(dia2).toMatch(/começa este dia em Lisboa/);
       expect(dia2).toMatch(/"starting_city":"Lisboa"/);

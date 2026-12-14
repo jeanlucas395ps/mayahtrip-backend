@@ -362,7 +362,8 @@ export class GeracaoProgressivaService {
         content:
           'Você monta roteiros de viagem. Responda só JSON: {"stops":[{"dayNumber":1,"title":"Nome do lugar","cityName":"Cidade"}]}. ' +
           `Distribua pelos ${dias} dias (cada dia 1..${dias} com paradas). Ritmo ${ritmo}: no máximo ${teto} paradas por dia. ` +
-          'Não misture cidades diferentes no mesmo dia. Títulos curtos de POIs reais. ' +
+          // KAN-202: o dia pode misturar cidades; cityName de cada parada é obrigatório.
+          'Um mesmo dia pode ter paradas de cidades diferentes (ex.: manhã numa cidade e tarde na seguinte); informe sempre o cityName de cada parada. Títulos curtos de POIs reais. ' +
           'KAN-334: inclua exatamente 1 restaurante para almoço e 1 para jantar por dia (cafés e docerias são lanche). Nunca repita o mesmo lugar em dias diferentes. ' +
           'KAN-335: use sempre os nomes dos lugares e cidades em português do Brasil (ex.: Parque Sempione, Lago de Zurique, Museu Nacional Suíço, Milão, Zurique).',
       },
@@ -501,11 +502,21 @@ export class GeracaoProgressivaService {
 
     // Nos dias de transição: shift horários para a tarde (chegada após transfer ~12:00)
     const HORARIOS_TARDE = ['13:00', '14:30', '16:00', '17:30', '18:30', '19:30'];
+    // KAN-202: paradas da cidade de partida (dia misto) ficam de manhã, antes da troca; o resto vai para a tarde.
+    const HORARIOS_MANHA = ['09:00', '10:30'];
     for (const dayNumber of diasTransicao) {
+      const partida = destinosPorDia[dayNumber - 2]?.cityName ?? null;
       const paradasDoDia = plano.filter((s) => s.dayNumber === dayNumber);
-      paradasDoDia.forEach((p, i) => {
-        p.startTime = HORARIOS_TARDE[Math.min(i, HORARIOS_TARDE.length - 1)];
+      const daPartida = paradasDoDia.filter((p) => !!partida && !!p.cityName && mesmaCidade(p.cityName, partida));
+      const manha = daPartida.slice(0, HORARIOS_MANHA.length);
+      const tarde = paradasDoDia.filter((p) => !manha.includes(p));
+      manha.forEach((p, i) => {
+        p.startTime = HORARIOS_MANHA[i];
         p.sortOrder = i;
+      });
+      tarde.forEach((p, i) => {
+        p.startTime = HORARIOS_TARDE[Math.min(i, HORARIOS_TARDE.length - 1)];
+        p.sortOrder = manha.length + i;
       });
     }
 

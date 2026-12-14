@@ -24,6 +24,8 @@ export interface ParadaPlanejada {
   sortOrder: number;
   startTime: string;
   durationMinutes: number;
+  /** KAN-202: cidade da própria parada (pode diferir do overnight do dia). */
+  cityName?: string | null;
 }
 
 type ItemFila = { title: string; cityName: string | null; placeId: string | null; durationMinutes?: number };
@@ -139,7 +141,8 @@ export function casarPlaceIdDoCatalogo(
 
 /**
  * Sugestão de overnight/destino «base» por dia (proporcional).
- * KAN-202: não é exclusividade — o dia pode ter paradas de qualquer cidade.
+ * KAN-202: é só uma preferência (overnight opcional), nunca a cidade exclusiva do dia:
+ * o planejador do catálogo mistura cidades no dia de troca e a redistribuição respeita o dia pedido pela IA.
  */
 export function atribuirDestinosAosDias<T extends DestinoViagem>(dias: number, destinos: T[]): (T | null)[] {
   if (dias <= 0) return [];
@@ -231,7 +234,8 @@ export function ordenarPorBairro(candidatos: CandidatoParada[]): CandidatoParada
 }
 
 /**
- * Planeja paradas a partir do catálogo: N dias, ritmo, 1 cidade/dia, placeId real ou null.
+ * Planeja paradas a partir do catálogo: N dias, ritmo, placeId real ou null.
+ * KAN-202: o overnight é preferência; no dia de troca de cidade a manhã fica na cidade de partida.
  *
  * Distribuição:
  * 1) ≥1 parada/dia quando houver candidatos;
@@ -254,14 +258,22 @@ export function planejarParadasDoCatalogo(entrada: {
   const usados = new Set<string>();
   const slots: CandidatoParada[][] = Array.from({ length: dias }, () => []);
 
-  const poolDoDia = (i: number): CandidatoParada[] => {
-    const destino = porDia[i];
-    if (!destino?.cityId) return [];
-    return ordenarPorBairro(candidatosPorCidade.get(destino.cityId) ?? []);
+  const poolDaCidade = (cityId: string | null | undefined): CandidatoParada[] =>
+    cityId ? ordenarPorBairro(candidatosPorCidade.get(cityId) ?? []) : [];
+  const poolDoDia = (i: number): CandidatoParada[] => poolDaCidade(porDia[i]?.cityId);
+  /** KAN-202: cidade de partida quando o dia é de troca (overnight anterior ≠ overnight do dia). */
+  const cidadePartida = (i: number): string | null => {
+    if (i <= 0) return null;
+    const antes = porDia[i - 1]?.cityId ?? null;
+    const agora = porDia[i]?.cityId ?? null;
+    return antes && agora && antes !== agora ? antes : null;
   };
 
   const pegarNovo = (dayIdx: number): CandidatoParada | null => {
-    for (const c of poolDoDia(dayIdx)) {
+    const partida = cidadePartida(dayIdx);
+    const temManhaNaPartida = partida != null && slots[dayIdx].some((s) => s.cityId === partida);
+    const pool = partida && !temManhaNaPartida ? [...poolDaCidade(partida), ...poolDoDia(dayIdx)] : poolDoDia(dayIdx);
+    for (const c of pool) {
       if (c.placeId && usados.has(c.placeId)) continue;
       if (c.placeId) usados.add(c.placeId);
       return c;
@@ -326,6 +338,7 @@ export function planejarParadasDoCatalogo(entrada: {
         sortOrder: ordem,
         startTime: horarios[ordem],
         durationMinutes: DURACAO_PADRAO_MIN,
+        cityName: c.cityName ?? destino?.cityName ?? null,
       });
     });
   }
@@ -373,6 +386,22 @@ export function redistribuirParadasSugeridas(entrada: {
       durationMinutes: Number.isFinite(duracao) && duracao > 0 ? duracao : undefined,
     };
     const destinoMatch = cityName ? destinos.find((d) => mesmaCidade(cityName, d.cityName)) : undefined;
+    const pedido = Number(stop.dayNumber);
+    const pedidoValido = Number.isFinite(pedido) && pedido >= 1 && pedido <= dias;
+
+    // KAN-202 (QA 11056): o dia pedido pela IA vale mesmo que a cidade não seja o overnight do dia,
+    // quando é a cidade vizinha na viagem (dia de troca: manhã em Budapeste, tarde em Viena).
+    // Paradas da própria cidade continuam espalhadas pelos dias dela (KAN-153/282).
+    const overnightPedido = pedidoValido ? porDia[pedido - 1] : null;
+    const cidadeVizinha =
+      !!destinoMatch &&
+      !!overnightPedido &&
+      overnightPedido.id !== destinoMatch.id &&
+      (porDia[pedido - 2]?.id === destinoMatch.id || porDia[pedido]?.id === destinoMatch.id);
+    if (cidadeVizinha && (filas.get(pedido)?.length ?? 0) < alvo) {
+      filas.get(pedido)!.push(item);
+      continue;
+    }
 
     if (destinoMatch) {
       const colocado = colocarEmDiaDaCidade(filas, porDia, destinoMatch.id, alvo, teto, item);
@@ -390,8 +419,7 @@ export function redistribuirParadasSugeridas(entrada: {
       continue;
     }
 
-    const pedido = Number(stop.dayNumber);
-    if (Number.isFinite(pedido) && pedido >= 1 && pedido <= dias && (filas.get(pedido)?.length ?? 0) < teto) {
+    if (pedidoValido && (filas.get(pedido)?.length ?? 0) < teto) {
       filas.get(pedido)!.push(item);
     } else {
       sobras.push(item);
@@ -437,6 +465,7 @@ export function redistribuirParadasSugeridas(entrada: {
         sortOrder: ordem,
         startTime: horarios[ordem],
         durationMinutes: item.durationMinutes ?? DURACAO_PADRAO_MIN,
+        cityName: item.cityName,
       });
     });
   }

@@ -199,8 +199,10 @@ export function montarMensagensDoDia(ctx: ContextoDia): { role: 'system' | 'user
     (ctx.day.startingCity
       ? `O viajante começa este dia em ${ctx.day.startingCity}. `
       : '') +
-      'Cada dia acontece em UMA cidade: todas as paradas do dia são nessa cidade e cada location.name é um lugar que existe nela. ' +
-      'Só mude de cidade dentro do dia com UMA atividade de transição (from_city, to_city), e depois dela todas as paradas ficam na nova cidade. ' +
+      // KAN-202: o dia NÃO pertence a uma cidade só; pode misturar cidades, com a troca marcada por transição.
+      'Um dia pode ter paradas em mais de uma cidade (ex.: manhã numa cidade, deslocamento e tarde na seguinte). ' +
+      'Cada parada fica na cidade indicada em city e cada location.name é um lugar que existe nessa cidade. ' +
+      'Ao mudar de cidade dentro do dia, inclua UMA atividade de transição (from_city, to_city) antes das paradas da nova cidade. ' +
       'Não alterne entre cidades no mesmo dia e não use o mesmo horário para duas atividades; deixe tempo de deslocamento entre elas.',
     // KAN-153 (retrabalho): teto por ritmo, imposto também no pós-processamento.
     `Ritmo ${normalizarRitmo(ctx.pace)}: no máximo ${tetoParadasPorDia(normalizarRitmo(ctx.pace))} atividades por dia que não sejam transição. ` +
