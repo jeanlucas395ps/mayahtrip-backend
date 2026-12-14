@@ -684,6 +684,26 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
     return linhas[0]?.existe === true;
   }
 
+  /** KAN-358: ids dos lugares ativos salvos pelo usuário (mais recentes primeiro). */
+  async idsSalvos(userId: string, page: number, pageSize: number): Promise<{ ids: string[]; total: number }> {
+    const offset = (page - 1) * pageSize;
+    const [contagem] = await this.dados.query<{ total: string }[]>(
+      `SELECT count(*)::text AS total
+       FROM catalog.place_saved s JOIN catalog.places p ON p.id = s.place_id AND p.status = 'active'
+       WHERE s.user_id = $1`,
+      [userId],
+    );
+    const linhas = await this.dados.query<{ place_id: string }[]>(
+      `SELECT s.place_id
+       FROM catalog.place_saved s JOIN catalog.places p ON p.id = s.place_id AND p.status = 'active'
+       WHERE s.user_id = $1
+       ORDER BY s.saved_at DESC, s.place_id
+       LIMIT $2 OFFSET $3`,
+      [userId, pageSize, offset],
+    );
+    return { ids: linhas.map((l) => l.place_id), total: Number(contagem?.total ?? 0) };
+  }
+
   /** KAN-358: lista reviews da comunidade para o chip de reviews. */
   async reviewsDeLugar(placeId: string, page: number, pageSize: number): Promise<{ items: ReviewLida[]; total: number }> {
     const offset = (page - 1) * pageSize;

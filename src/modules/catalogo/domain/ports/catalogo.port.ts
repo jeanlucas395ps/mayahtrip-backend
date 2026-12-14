@@ -246,6 +246,8 @@ export interface CatalogoRepositorio {
   salvarLugar(userId: string, placeId: string, salvar: boolean): Promise<void>;
   /** KAN-358: retorna true se o usuário já salvou este lugar. */
   isSalvo(userId: string, placeId: string): Promise<boolean>;
+  /** KAN-358: ids dos lugares ativos salvos pelo usuário (mais recentes primeiro) e o total. */
+  idsSalvos?(userId: string, page: number, pageSize: number): Promise<{ ids: string[]; total: number }>;
   /** KAN-358: lista reviews da comunidade para o chip de reviews. */
   reviewsDeLugar(placeId: string, page: number, pageSize: number): Promise<{ items: ReviewLida[]; total: number }>;
 }
