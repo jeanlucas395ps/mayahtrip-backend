@@ -118,6 +118,11 @@ export class ParadaDto {
   seat?: string;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  bookingReference?: string;
+
+  @IsOptional()
   @IsUUID('4')
   attachmentDocId?: string;
 
@@ -175,6 +180,11 @@ export class PlanejamentoParadaDto {
   @IsOptional()
   @IsUUID()
   dayId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  bookingReference?: string;
 
   @IsOptional()
   @IsString()
