@@ -505,6 +505,28 @@ export class CatalogoUseCase {
     await this.catalogo.salvarLugar(userId, placeId, salvar);
   }
 
+  /**
+   * KAN-358 (QA 11061): lugares salvos da conta, com a ficha no idioma pedido.
+   * Lugares que deixaram de existir são ignorados (não falham a lista).
+   */
+  async lugaresSalvos(
+    userId: string | null,
+    idioma: string | undefined,
+    page: string | number | undefined,
+    pageSize: string | number | undefined,
+  ): Promise<{ items: LugarLido[]; total: number; page: number; pageSize: number }> {
+    if (!userId) throw new NaoAutenticadoError();
+    const p = Math.max(1, Math.min(1000, Number(page) || 1));
+    const ps = Math.max(1, Math.min(50, Number(pageSize) || 20));
+    if (!this.catalogo.idsSalvos) return { items: [], total: 0, page: p, pageSize: ps };
+    const { ids, total } = await this.catalogo.idsSalvos(userId, p, ps);
+    const fichas = await Promise.allSettled(ids.map((id) => this.lugar(id, idioma, { refresh: false, userId })));
+    const items = fichas
+      .filter((f): f is PromiseFulfilledResult<LugarLido> => f.status === 'fulfilled')
+      .map((f) => ({ ...f.value, isSaved: true }));
+    return { items, total, page: p, pageSize: ps };
+  }
+
   /** KAN-358: lista reviews da comunidade para o chip de reviews. */
   async reviewsDoLugar(
     placeId: string,
