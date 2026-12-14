@@ -1,4 +1,4 @@
-import { IsIn, IsOptional, IsString } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsString } from 'class-validator';
 
 export class EditarPerfilDto {
   @IsOptional()
@@ -24,6 +24,10 @@ export class EditarPerfilDto {
   @IsOptional()
   @IsIn(['publico', 'privado'])
   visibilidade?: 'publico' | 'privado';
+
+  @IsOptional()
+  @IsBoolean()
+  jornadaVisivel?: boolean;
 }
 
 export class EscolherCapaPadraoDto {

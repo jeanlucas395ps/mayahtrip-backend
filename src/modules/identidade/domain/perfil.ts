@@ -21,6 +21,7 @@ export interface PerfilGravado {
   avatarStorageKey: string | null;
   coverStorageKey: string | null;
   visibility: VisibilidadeDoPerfil;
+  jornadaVisivel: boolean;
 }
 
 export interface EdicaoDePerfil {
@@ -30,6 +31,7 @@ export interface EdicaoDePerfil {
   websiteUrl?: string;
   bio?: string;
   visibility?: VisibilidadeDoPerfil;
+  jornadaVisivel?: boolean;
 }
 
 const LIMITE_NOME = 120;
@@ -46,6 +48,7 @@ export function aplicarEdicao(atual: PerfilGravado, edicao: EdicaoDePerfil): Per
     websiteUrl: edicao.websiteUrl === undefined || edicao.websiteUrl.trim() === '' ? atual.websiteUrl : edicao.websiteUrl.trim(),
     bio: textoOpcional(edicao.bio, atual.bio, LIMITE_BIO, 'bio'),
     visibility: edicao.visibility ?? atual.visibility,
+    jornadaVisivel: edicao.jornadaVisivel ?? atual.jornadaVisivel,
   };
 }
 
