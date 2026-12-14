@@ -24,7 +24,15 @@ import {
   ViewRegistrada,
 } from '../../domain/comunidade.port';
 
-const VISIVEL = `
+/** Silêncio esconde o autor só no feed e nas listas, não no perfil dele (KAN-328 AC-O4). */
+const FILTRO_SILENCIO = `      AND NOT EXISTS (
+        SELECT 1 FROM community.user_mutes silencio
+        WHERE silencio.muter_user_id = $1 AND silencio.muted_user_id = p.user_id
+      )
+`;
+
+function visivelPara(comSilencio: boolean): string {
+  return `
   p.deleted_at IS NULL AND p.status = 'published'
   AND (
     p.user_id = $1
@@ -35,17 +43,19 @@ const VISIVEL = `
         WHERE (bloqueio.blocker_user_id = $1 AND bloqueio.blocked_user_id = p.user_id)
            OR (bloqueio.blocker_user_id = p.user_id AND bloqueio.blocked_user_id = $1)
       )
-      AND NOT EXISTS (
-        SELECT 1 FROM community.user_mutes silencio
-        WHERE silencio.muter_user_id = $1 AND silencio.muted_user_id = p.user_id
-      )
-      AND (
+${comSilencio ? FILTRO_SILENCIO : ""}      AND (
         EXISTS (SELECT 1 FROM identity.user_profiles perfil WHERE perfil.user_id = p.user_id AND perfil.visibility = 'public')
         OR EXISTS (SELECT 1 FROM community.user_follows segue WHERE segue.follower_user_id = $1 AND segue.followed_user_id = p.user_id)
       )
     )
   )
 `;
+}
+
+const VISIVEL = visivelPara(true);
+
+/** Grade do perfil de outra pessoa: bloqueio e privacidade valem; silêncio não. */
+const VISIVEL_NO_PERFIL = visivelPara(false);
 
 /** Leitura anónima (KAN-119): só posts públicos de perfis públicos. */
 const VISIVEL_PUBLICO = `
@@ -598,7 +608,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
     }
     if (await this.bloqueio(userId, authorId)) return [];
     return this.listar(
-      `WHERE p.user_id = $4 AND ${VISIVEL} ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`,
+      `WHERE p.user_id = $4 AND ${VISIVEL_NO_PERFIL} ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`,
       [userId, paginacao.pageSize, offset, authorId],
     );
   }
