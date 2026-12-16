@@ -196,8 +196,9 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
        cidades_por_pais AS (
          SELECT country_id, COUNT(DISTINCT city_id) AS n
          FROM (
-           SELECT vc.country_id, vc.city_id
+           SELECT ci.country_id, vc.city_id
            FROM identity.user_visited_cities vc
+           JOIN geography.cities ci ON ci.id = vc.city_id
            WHERE vc.user_id = $1
              AND (
                vc.visit_source = 'manual'

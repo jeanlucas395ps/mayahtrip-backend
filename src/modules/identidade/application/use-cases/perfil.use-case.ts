@@ -158,12 +158,7 @@ export class PerfilUseCase implements OnModuleDestroy {
     try {
       await this.visitas.sincronizarViagensEncerradas(perfil.userId);
     } catch { /* não crítico — melhor mostrar dados parciais do que falhar */ }
-    let dados: Awaited<ReturnType<typeof this.perfis.jornadaPublica>>;
-    try {
-      dados = await this.perfis.jornadaPublica(perfil.userId, locale);
-    } catch {
-      dados = { paises: 0, cidades: 0, continentes: 0, resumoPaises: [] };
-    }
+    const dados = await this.perfis.jornadaPublica(perfil.userId, locale);
     return { estado: 'visivel', ...dados };
   }
 
