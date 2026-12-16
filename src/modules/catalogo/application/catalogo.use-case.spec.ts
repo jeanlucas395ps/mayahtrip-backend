@@ -275,6 +275,19 @@ describe('CatalogoUseCase', () => {
       expect(r.items.find((i) => i.id === 'existente-1')).toMatchObject({ skeleton: true, source: 'osm', cityName: 'SP' });
     });
 
+    it('KAN-179 (QA 10579): a cidade do hit OSM usa o município do Nominatim como dica', async () => {
+      google.textSearch.mockResolvedValue({ items: [], total: 0, temMais: false });
+      catalogo.buscar.mockResolvedValue({ ...pagina([], 0), pageSize: 10 });
+      catalogo.cidadeMaisProxima.mockResolvedValue({ id: 'c-sp', name: 'São Paulo' });
+      osmCliente.buscar.mockResolvedValue([
+        osm({ osmId: '9', lat: -23.6004, lng: -46.728, cityName: 'São Paulo', displayName: 'Praça Cidade de Lisboa, Butantã, São Paulo, Brasil' }),
+      ]);
+      const r = await uc.buscar('Lisboa', 'pt-BR', 1, 10);
+      expect(catalogo.cidadeMaisProxima).toHaveBeenCalledWith(-23.6004, -46.728, 'pt-BR', expect.stringContaining('São Paulo'));
+      expect(r.items[0]).toMatchObject({ cityId: 'c-sp', cityName: 'São Paulo' });
+      expect(catalogo.upsertDeOsm).toHaveBeenCalledWith(expect.objectContaining({ cityId: 'c-sp', cityName: 'São Paulo' }));
+    });
+
     it('sem hits do OSM devolve só o local; páginas seguintes vão direto à base local', async () => {
       google.textSearch.mockResolvedValue({ items: [], total: 0, temMais: false });
       catalogo.buscar.mockResolvedValue(pagina([{ id: 'l', cityName: 'SP' }]));

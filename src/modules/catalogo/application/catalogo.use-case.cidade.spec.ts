@@ -22,7 +22,7 @@ describe('CatalogoUseCase — cidade no detalhe do lugar (KAN-179)', () => {
     catalogo.lugar.mockResolvedValue({ ...base, cityId: null, cityName: null });
     catalogo.cidadeMaisProxima.mockResolvedValue(SP);
     const f = await uc.lugar(ID, 'pt-BR');
-    expect(catalogo.cidadeMaisProxima).toHaveBeenCalledWith(-23.556, -46.69, 'pt-BR');
+    expect(catalogo.cidadeMaisProxima).toHaveBeenCalledWith(-23.556, -46.69, 'pt-BR', 'Rua X, Vila Madalena');
     expect(f.cityId).toBe('c-sp');
     expect(f.cityName).toBe('São Paulo');
     expect(f.addresses[0].cityId).toBe('c-sp');
