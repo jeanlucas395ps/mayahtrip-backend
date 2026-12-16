@@ -239,7 +239,7 @@ export interface CatalogoRepositorio {
    * KAN-179: cidade da geografia mais próxima da coordenada (caixa de ~0,5°),
    * no idioma pedido; `null` se não houver. Usada quando o lugar não tem `city_id`.
    */
-  cidadeMaisProxima?(lat: number, lng: number, idioma: IdiomaCatalogo): Promise<{ id: string; name: string } | null>;
+  cidadeMaisProxima?(lat: number, lng: number, idioma: IdiomaCatalogo, enderecoGoogle?: string | null): Promise<{ id: string; name: string } | null>;
   /** KAN-357: dos ids/place_ids externos dados, os arquivados ou não listados no catálogo. */
   ocultos?(ids: string[], externos: string[]): Promise<{ ids: Set<string>; externos: Set<string> }>;
   /** KAN-358: salva ou remove o lugar dos favoritos do usuário. */

@@ -10,6 +10,12 @@ export const CACHE_CAPA_PUBLICA = 'public, max-age=86400, stale-while-revalidate
 export const CACHE_PRIVADO = 'no-store';
 
 /**
+ * KAN-358: o detalhe do lugar muda com a conta (`isSaved`). Com Authorization a
+ * resposta é pessoal e nunca pode ser guardada nem reaproveitada.
+ */
+export const CACHE_PERSONALIZADO = 'private, no-store';
+
+/**
  * Cache-Control só para GET públicos de geografia/catálogo/capas;
  * rotas autenticadas tipadas (`/trips`, `/me`) recebem no-store.
  */
@@ -33,10 +39,21 @@ export function middlewareCachePublico(req: Request, res: Response, next: NextFu
   }
 
   if (ehJsonPublico(caminho)) {
-    res.setHeader('Cache-Control', CACHE_JSON_PUBLICO);
+    // A cópia pública não pode ser servida a quem pede com Authorization (e vice-versa).
+    marcarVaryAuthorization(res);
+    const autenticado = Boolean(req.headers?.authorization);
+    res.setHeader('Cache-Control', autenticado ? CACHE_PERSONALIZADO : CACHE_JSON_PUBLICO);
   }
 
   next();
+}
+
+function marcarVaryAuthorization(res: Response): void {
+  if (typeof res.vary === 'function') {
+    res.vary('Authorization');
+    return;
+  }
+  res.setHeader('Vary', 'Authorization');
 }
 
 function caminhoSemQuery(req: Request): string {

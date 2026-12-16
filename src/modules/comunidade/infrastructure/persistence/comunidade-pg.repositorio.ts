@@ -24,7 +24,15 @@ import {
   ViewRegistrada,
 } from '../../domain/comunidade.port';
 
-const VISIVEL = `
+/** Silêncio esconde o autor só no feed e nas listas, não no perfil dele (KAN-328 AC-O4). */
+const FILTRO_SILENCIO = `      AND NOT EXISTS (
+        SELECT 1 FROM community.user_mutes silencio
+        WHERE silencio.muter_user_id = $1 AND silencio.muted_user_id = p.user_id
+      )
+`;
+
+function visivelPara(comSilencio: boolean): string {
+  return `
   p.deleted_at IS NULL AND p.status = 'published'
   AND (
     p.user_id = $1
@@ -35,17 +43,19 @@ const VISIVEL = `
         WHERE (bloqueio.blocker_user_id = $1 AND bloqueio.blocked_user_id = p.user_id)
            OR (bloqueio.blocker_user_id = p.user_id AND bloqueio.blocked_user_id = $1)
       )
-      AND NOT EXISTS (
-        SELECT 1 FROM community.user_mutes silencio
-        WHERE silencio.muter_user_id = $1 AND silencio.muted_user_id = p.user_id
-      )
-      AND (
+${comSilencio ? FILTRO_SILENCIO : ""}      AND (
         EXISTS (SELECT 1 FROM identity.user_profiles perfil WHERE perfil.user_id = p.user_id AND perfil.visibility = 'public')
         OR EXISTS (SELECT 1 FROM community.user_follows segue WHERE segue.follower_user_id = $1 AND segue.followed_user_id = p.user_id)
       )
     )
   )
 `;
+}
+
+const VISIVEL = visivelPara(true);
+
+/** Grade do perfil de outra pessoa: bloqueio e privacidade valem; silêncio não. */
+const VISIVEL_NO_PERFIL = visivelPara(false);
 
 /** Leitura anónima (KAN-119): só posts públicos de perfis públicos. */
 const VISIVEL_PUBLICO = `
@@ -388,7 +398,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
   async criar(userId: string, entrada: PublicacaoNova): Promise<PublicacaoLida | FalhaComunidade> {
     const lugar = await this.lugares(entrada.placeIds);
     if (lugar !== 'ok') return lugar;
-    const gente = await this.mencoes(userId, entrada.mentionIds);
+    const gente = await this.validarMencoes(userId, entrada.mentionIds);
     if (gente !== 'ok') return gente;
     const criadas = await this.dados.query<{ id: string }[]>(
       `INSERT INTO community.posts (user_id, content, visibility, origin, status, published_at)
@@ -528,22 +538,21 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
   }
 
   async editarComentario(userId: string, commentId: string, content: string): Promise<ComentarioLido[] | FalhaComunidade> {
-    const linhas = await this.dados.query<{ post_id: string; user_id: string }[]>(
+    // KAN-315: só o autor edita. Checa a autoria antes do UPDATE, porque o TypeORM
+    // devolve UPDATE ... RETURNING como [linhas, total] e o par nunca vem vazio.
+    const existentes = await this.dados.query<{ user_id: string; post_id: string }[]>(
+      `SELECT user_id, post_id FROM community.comments WHERE id = $1 AND deleted_at IS NULL AND removed_at IS NULL`,
+      [commentId],
+    );
+    if (existentes.length === 0) return 'ausente';
+    if (existentes[0].user_id !== userId) return 'proibido';
+    await this.dados.query(
       `UPDATE community.comments
        SET content = $3, edited_at = clock_timestamp(), updated_at = clock_timestamp()
-       WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL AND removed_at IS NULL
-       RETURNING post_id, user_id`,
+       WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL AND removed_at IS NULL`,
       [commentId, userId, content],
     );
-    if (linhas.length === 0) {
-      const existe = await this.dados.query<{ user_id: string }[]>(
-        `SELECT user_id FROM community.comments WHERE id = $1 AND deleted_at IS NULL AND removed_at IS NULL`,
-        [commentId],
-      );
-      if (existe.length === 0) return 'ausente';
-      return 'proibido';
-    }
-    return this.lerComentarios(userId, linhas[0].post_id);
+    return this.lerComentarios(userId, existentes[0].post_id);
   }
 
   async curtidas(userId: string, postId: string, paginacao: FeedPaginacao = { page: 1, pageSize: 30 }): Promise<CurtidaLida[] | FalhaComunidade> {
@@ -599,7 +608,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
     }
     if (await this.bloqueio(userId, authorId)) return [];
     return this.listar(
-      `WHERE p.user_id = $4 AND ${VISIVEL} ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`,
+      `WHERE p.user_id = $4 AND ${VISIVEL_NO_PERFIL} ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`,
       [userId, paginacao.pageSize, offset, authorId],
     );
   }
@@ -1202,7 +1211,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
     return linhas.length === unicos.length ? 'ok' : 'lugar';
   }
 
-  private async mencoes(userId: string, ids: string[]): Promise<'ok' | FalhaComunidade> {
+  private async validarMencoes(userId: string, ids: string[]): Promise<'ok' | FalhaComunidade> {
     if (ids.length === 0) return 'ok';
     const unicos = [...new Set(ids)];
     const linhas = await this.dados.query<{ id: string }[]>(
