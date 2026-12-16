@@ -9,12 +9,47 @@
  */
 export const PESO_CIDADE_RELEVANTE = 0.25;
 
+/**
+ * KAN-359 (QA 11094): o município que o próprio Google põe no endereço do lugar
+ * (ex.: «… 1400-206 Lisboa, Portugal») é o sinal mais forte — não dependemos só
+ * de is_relevant (dado do HML). A cidade citada no endereço conta com a
+ * distância reduzida por este peso.
+ */
+export const PESO_CIDADE_NO_ENDERECO = 0.05;
+
 export interface CandidatoCidade {
   id: string;
   name: string;
   latitude: number;
   longitude: number;
   isRelevant: boolean;
+  /** Nome canónico (geography.cities.name), além do nome exibido. */
+  canonico?: string | null;
+}
+
+function normalizar(texto: string): string {
+  return texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+/** Nomes pelos quais a cidade pode aparecer no endereço do Google (canónico, exibido, pt-BR, es). */
+export function nomesDaCidade(c: { name: string; canonico?: string | null }): string[] {
+  const base = [c.name, c.canonico ?? ''].filter((n) => n && n.trim());
+  const extra: string[] = [];
+  for (const n of base) {
+    const dic = NOMES_CIDADE[n.trim().toLowerCase()];
+    if (dic) extra.push(dic['pt-BR'], dic.es);
+  }
+  return [...new Set([...base, ...extra].map((n) => normalizar(n.trim())))].filter((n) => n.length >= 3);
+}
+
+/** O endereço do Google cita esta cidade como palavra inteira? */
+export function enderecoCitaCidade(endereco: string | null | undefined, c: { name: string; canonico?: string | null }): boolean {
+  if (!endereco || !endereco.trim()) return false;
+  const alvo = normalizar(endereco);
+  return nomesDaCidade(c).some((nome) => {
+    const escapado = nome.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');
+    return new RegExp('(^|[^a-z0-9])' + escapado + '([^a-z0-9]|$)').test(alvo);
+  });
 }
 
 /** Distância equiretangular ao quadrado (graus²), a mesma do SQL. */
@@ -24,12 +59,22 @@ export function distancia2(lat: number, lng: number, c: { latitude: number; long
   return dLat * dLat + dLng * dLng;
 }
 
-/** Escolhe a cidade do ponto: menor distância², com peso para as relevantes. */
-export function escolherCidadeDoLugar<T extends CandidatoCidade>(lat: number, lng: number, candidatos: T[]): T | null {
+/**
+ * Escolhe a cidade do ponto: menor distância², com peso para a cidade citada no
+ * endereço do Google (município) e para as relevantes.
+ */
+export function escolherCidadeDoLugar<T extends CandidatoCidade>(
+  lat: number,
+  lng: number,
+  candidatos: T[],
+  enderecoGoogle?: string | null,
+): T | null {
   let melhor: T | null = null;
   let melhorNota = Number.POSITIVE_INFINITY;
   for (const c of candidatos) {
-    const nota = distancia2(lat, lng, c) * (c.isRelevant ? PESO_CIDADE_RELEVANTE : 1);
+    const noEndereco = enderecoCitaCidade(enderecoGoogle, c);
+    const nota =
+      distancia2(lat, lng, c) * (c.isRelevant ? PESO_CIDADE_RELEVANTE : 1) * (noEndereco ? PESO_CIDADE_NO_ENDERECO : 1);
     if (nota < melhorNota) {
       melhor = c;
       melhorNota = nota;
