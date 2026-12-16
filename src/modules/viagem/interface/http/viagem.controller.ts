@@ -56,7 +56,7 @@ export class ViagemController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   async criar(@Req() request: RequestComConta, @Body(corpo(CriarViagemDto)) dto: CriarViagemDto): Promise<ViagemLida> {
-    return responder(this.viagens.criar(request.contaId, dto));
+    return responder(this.viagens.criar(request.contaId, { ...dto, startMode: dto.startMode ?? 'suggested' }));
   }
 
   @Patch(':id')
