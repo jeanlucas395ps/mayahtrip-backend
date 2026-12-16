@@ -45,7 +45,7 @@ export function aplicarEdicao(atual: PerfilGravado, edicao: EdicaoDePerfil): Per
     displayName: textoObrigatorio(edicao.displayName, atual.displayName, LIMITE_NOME, 'nome'),
     username: usernameOuAtual(edicao.username, atual.username),
     homeCity: textoOpcional(edicao.homeCity, atual.homeCity, LIMITE_CIDADE, 'cidade'),
-    websiteUrl: edicao.websiteUrl === undefined || edicao.websiteUrl.trim() === '' ? atual.websiteUrl : edicao.websiteUrl.trim(),
+    websiteUrl: edicao.websiteUrl === undefined ? atual.websiteUrl : (edicao.websiteUrl.trim() || null),
     bio: textoOpcional(edicao.bio, atual.bio, LIMITE_BIO, 'bio'),
     visibility: edicao.visibility ?? atual.visibility,
     jornadaVisivel: edicao.jornadaVisivel ?? atual.jornadaVisivel,
@@ -83,8 +83,9 @@ function textoOpcional(
   limite: number,
   motivo: MotivoDePerfilInvalido,
 ): string | null {
-  if (valor === undefined || valor.trim() === '') return atual;
+  if (valor === undefined) return atual;
   const texto = valor.trim();
+  if (texto === '') return null;
   if (texto.length > limite) throw new PerfilInvalidoError(motivo);
   return texto;
 }
