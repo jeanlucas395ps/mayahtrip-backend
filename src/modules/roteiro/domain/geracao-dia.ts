@@ -1,5 +1,5 @@
 import { normalizarRitmo, tetoParadasPorDia } from './distribuicao-roteiro';
-import { cidadeNoHorario } from './normalizacao-dia';
+import { cidadeNoHorario, mesmaCidade } from './normalizacao-dia';
 
 export type AtividadeValida = {
   time: string;
@@ -44,6 +44,8 @@ export type ContextoDia = {
     isLastDay: boolean;
     /** KAN-189: cidade em que o viajante termina o dia anterior (null no dia 1). */
     startingCity?: string | null;
+    /** KAN-282 (QA 11139): cidade planejada do dia (itinerary_days.trip_destination_id). */
+    plannedCity?: string | null;
   };
   totalDays: number;
   previousDaysSummary: ResumoDiaAnterior[];
@@ -157,6 +159,7 @@ export function montarDadosDoDia(ctx: ContextoDia): Record<string, unknown> {
       is_first_day: ctx.day.isFirstDay,
       is_last_day: ctx.day.isLastDay,
       ...(ctx.day.startingCity ? { starting_city: ctx.day.startingCity } : {}),
+      ...(ctx.day.plannedCity ? { city_of_the_day: ctx.day.plannedCity } : {}),
     },
     context: {
       total_days: ctx.totalDays,
@@ -199,13 +202,20 @@ export function montarMensagensDoDia(ctx: ContextoDia): { role: 'system' | 'user
     (ctx.day.startingCity
       ? `O viajante começa este dia em ${ctx.day.startingCity}. `
       : '') +
-      // KAN-202: o dia NÃO pertence a uma cidade só; pode misturar cidades, com a troca marcada por transição.
-      'Um dia pode ter paradas em mais de uma cidade (ex.: manhã numa cidade, deslocamento e tarde na seguinte). ' +
-      'Cada parada fica na cidade indicada em city e cada location.name é um lugar que existe nessa cidade. ' +
-      'Ao mudar de cidade dentro do dia, inclua UMA atividade de transição (from_city, to_city) antes das paradas da nova cidade. ' +
+      (ctx.day.plannedCity
+        ? // KAN-282 (QA 11139): o dia pertence à cidade planejada; no dia de troca, a transição vem primeiro.
+          `A cidade deste dia é ${ctx.day.plannedCity}: todas as paradas ficam em ${ctx.day.plannedCity} (ou num passeio de um dia perto dela), nunca em outro destino da viagem. ` +
+          (ctx.day.startingCity && !mesmaCidade(ctx.day.startingCity, ctx.day.plannedCity)
+            ? `A primeira atividade é UMA transição de ${ctx.day.startingCity} para ${ctx.day.plannedCity} (from_city, to_city); depois só paradas em ${ctx.day.plannedCity}. `
+            : 'Não inclua transição neste dia. ') +
+          'Cada location.name é um lugar que existe nessa cidade. '
+        : // KAN-202: sem cidade planejada, o dia pode misturar cidades, com a troca marcada por transição.
+          'Um dia pode ter paradas em mais de uma cidade (ex.: manhã numa cidade, deslocamento e tarde na seguinte). ' +
+          'Cada parada fica na cidade indicada em city e cada location.name é um lugar que existe nessa cidade. ' +
+          'Ao mudar de cidade dentro do dia, inclua UMA atividade de transição (from_city, to_city) antes das paradas da nova cidade. ') +
       'Não alterne entre cidades no mesmo dia e não use o mesmo horário para duas atividades; deixe tempo de deslocamento entre elas.',
     // KAN-153 (retrabalho): teto por ritmo, imposto também no pós-processamento.
-    `Ritmo ${normalizarRitmo(ctx.pace)}: no máximo ${tetoParadasPorDia(normalizarRitmo(ctx.pace))} atividades por dia que não sejam transição. ` +
+    `Ritmo ${normalizarRitmo(ctx.pace)}: no máximo ${tetoParadasPorDia(normalizarRitmo(ctx.pace))} atividades por dia que não sejam transição; procure chegar perto desse número. ` +
       'Não crie transição dentro da mesma cidade: transição só existe quando from_city e to_city são cidades diferentes.',
     `Inclua no mínimo ${MIN_ATIVIDADES_POR_DIA} atividades que não sejam transição, distribuídas pelo dia (manhã, tarde e noite), mesmo no último dia.`,
     // KAN-192 (retrabalho AC-O5): sem nome real o Google não acha foto nem coordenadas.

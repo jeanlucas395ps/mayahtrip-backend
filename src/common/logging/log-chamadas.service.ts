@@ -37,7 +37,15 @@ export class LogChamadasService {
 
   constructor(@Inject(DataSource) private readonly dados: DataSource) {}
 
+  /**
+   * KAN-287: padrão das flags LOG_GPT_ENABLED e LOG_GOOGLE_ENABLED — só o valor
+   * «true» (sem diferenciar maiúsculas) grava; ausente ou qualquer outro valor não
+   * grava. A flag é lida a cada chamada. O estado vai para o log do servidor no
+   * arranque para conferir sem abrir o .env.
+   */
   instalar(): void {
+    const estado = (nome: 'LOG_GPT_ENABLED' | 'LOG_GOOGLE_ENABLED') => nome + '=' + (flagLigada(nome) ? 'ligado' : 'desligado');
+    this.log.log('Log de chamadas externas: ' + estado('LOG_GPT_ENABLED') + ', ' + estado('LOG_GOOGLE_ENABLED'));
     instalarLogDeChamadas({
       habilitado: (tipo) => flagLigada(FLAG[tipo]),
       salvar: (tipo, linha) => {
