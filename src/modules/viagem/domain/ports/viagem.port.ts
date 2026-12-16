@@ -195,7 +195,7 @@ export interface ViagemRepositorio {
   aceitarConvitePorId(userId: string, inviteId: string): Promise<{ tripId: string } | 'convite' | 'alheio' | 'usado' | 'pessoa'>;
   recusarConvitePorId(userId: string, inviteId: string): Promise<'ok' | 'convite' | 'alheio' | 'usado'>;
   alterarPapel(userId: string, viagemId: string, participanteId: string, papel: PapelDoConvite): Promise<'ok' | 'ausente' | 'papel' | 'crianca' | 'sumido'>;
-  remover(userId: string, viagemId: string, participanteId: string): Promise<'ok' | 'ausente' | 'remover' | 'saida' | 'sumido'>;
+  remover(userId: string, viagemId: string, participanteId: string): Promise<'ok' | 'ausente' | 'remover' | 'saida' | 'saldo' | 'sumido'>;
   fichaPublica(viagemId: string, idioma?: string): Promise<ViagemPublica | 'ausente' | 'privada'>;
   /** Soft-delete da viagem — só o dono (KAN-203). */
   excluir(userId: string, viagemId: string): Promise<'ok' | 'ausente' | 'proibido'>;
