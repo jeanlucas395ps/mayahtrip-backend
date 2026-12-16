@@ -44,6 +44,9 @@ KEYS = [
     "GOOGLE_PLACES_API_KEY",
     "GOOGLE_PLACES_CACHE_TTL_SECONDS",
     "OPENAI_API_KEY",
+    # KAN-287: liga o log de chamadas (só o valor "true" grava no banco).
+    "LOG_GPT_ENABLED",
+    "LOG_GOOGLE_ENABLED",
     "OPENAI_GPT5_API_URL",
     "OPENAI_GPT5_TIMEOUT",
     "CHAT_HIBRIDO_MAX_EXECUTION",
