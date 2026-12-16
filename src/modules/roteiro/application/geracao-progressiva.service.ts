@@ -15,6 +15,7 @@ import {
   normalizarRitmo,
   redistribuirParadasSugeridas,
   tetoParadasPorDia,
+  instrucaoTitulosSugeridos,
 } from '../domain/distribuicao-roteiro';
 import {
   AtividadeValida,
@@ -355,13 +356,26 @@ export class GeracaoProgressivaService {
     if (!viagens[0]) return [];
     const dias = Math.max(1, Number(viagens[0].dias) || 1);
     const ritmo = normalizarRitmo(viagens[0].pace);
-    const teto = ritmo === 'tranquilo' ? 3 : 6;
+    const teto = tetoParadasPorDia(ritmo);
+    // KAN-282 (QA 11123): mesma divisão de dias por cidade que inserirSkeletons usa.
+    const nomesDestinos = await this.dados.query<{ nome: string | null }[]>(
+      `SELECT COALESCE(c.name, d.custom_name) AS nome
+       FROM travel.trip_destinations d
+       LEFT JOIN geography.cities c ON c.id = d.city_id
+       WHERE d.trip_id = $1
+       ORDER BY d.sort_order, d.id`,
+      [viagemId],
+    );
+    const cidadesPorDia = atribuirDestinosAosDias(
+      dias,
+      nomesDestinos.map((d, i) => ({ id: String(i), cityId: null, cityName: d.nome })),
+    ).map((d) => d?.cityName ?? null);
     const mensagens = [
       {
         role: 'system' as const,
         content:
           'Você monta roteiros de viagem. Responda só JSON: {"stops":[{"dayNumber":1,"title":"Nome do lugar","cityName":"Cidade"}]}. ' +
-          `Distribua pelos ${dias} dias (cada dia 1..${dias} com paradas). Ritmo ${ritmo}: no máximo ${teto} paradas por dia. ` +
+          instrucaoTitulosSugeridos({ dias, ritmo, cidadesPorDia }) +
           // KAN-202: o dia pode misturar cidades; cityName de cada parada é obrigatório.
           'Um mesmo dia pode ter paradas de cidades diferentes (ex.: manhã numa cidade e tarde na seguinte); informe sempre o cityName de cada parada. Títulos curtos de POIs reais. ' +
           'KAN-334: inclua exatamente 1 restaurante para almoço e 1 para jantar por dia (cafés e docerias são lanche). Nunca repita o mesmo lugar em dias diferentes. ' +
@@ -465,12 +479,16 @@ export class GeracaoProgressivaService {
       const cityIds = [...new Set(destinos.map((d) => d.cityId).filter((id): id is string => !!id))];
       if (cityIds.length > 0) {
         const lugares = await this.dados.query<{ id: string; name: string; city_id: string; city_name: string | null }[]>(
-          `SELECT p.id, p.name, p.city_id, c.name AS city_name
-           FROM catalog.places p
-           LEFT JOIN geography.cities c ON c.id = p.city_id
-           WHERE p.status = 'active' AND p.city_id = ANY($1::uuid[])
-           ORDER BY p.name
-           LIMIT 200`,
+          // KAN-282 (QA 11123): limite por cidade; um teto global por nome deixava a última cidade sem candidatos.
+          `SELECT id, name, city_id, city_name FROM (
+             SELECT p.id, p.name, p.city_id, c.name AS city_name,
+                    row_number() OVER (PARTITION BY p.city_id ORDER BY p.name) AS ordem
+             FROM catalog.places p
+             LEFT JOIN geography.cities c ON c.id = p.city_id
+             WHERE p.status = 'active' AND p.city_id = ANY($1::uuid[])
+           ) por_cidade
+           WHERE ordem <= 80
+           ORDER BY city_name, name`,
           [cityIds],
         );
         candidatosCatalogo = lugares.map((l) => ({

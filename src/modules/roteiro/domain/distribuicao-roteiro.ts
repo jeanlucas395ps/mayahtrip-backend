@@ -404,18 +404,14 @@ export function redistribuirParadasSugeridas(entrada: {
     }
 
     if (destinoMatch) {
-      const colocado = colocarEmDiaDaCidade(filas, porDia, destinoMatch.id, alvo, teto, item);
-      if (!colocado) sobras.push(item);
+      // KAN-282 (QA 11123): sem vaga nos dias da própria cidade, a parada sai; nunca vai para o dia de outra cidade.
+      colocarEmDiaDaCidade(filas, porDia, destinoMatch.id, alvo, teto, item);
       continue;
     }
 
     if (cityName) {
       const diaPasseio = escolherDiaPasseio(filas, porDia, cityName, alvo, teto);
-      if (diaPasseio != null) {
-        filas.get(diaPasseio)!.push(item);
-      } else {
-        sobras.push(item);
-      }
+      if (diaPasseio != null) filas.get(diaPasseio)!.push(item);
       continue;
     }
 
@@ -431,6 +427,8 @@ export function redistribuirParadasSugeridas(entrada: {
     if (dia == null) break;
     filas.get(dia)!.push(item);
   }
+
+  completarComCatalogoDaCidade(filas, porDia, alvo, candidatosCatalogo);
 
   if (ritmo === 'tranquilo') encurtarDiaComParadaLonga(filas);
 
@@ -559,4 +557,61 @@ function proximoDiaComVaga(
     }
   }
   return melhorAlvo ?? melhorTeto;
+}
+
+/**
+ * KAN-282 (QA 11123): dia abaixo do alvo completa com lugares do catálogo da cidade daquele dia
+ * (ex.: a IA não sugeriu nada de Paris, mas os dias 6 e 7 são de Paris). Nunca usa lugar de outra cidade.
+ */
+function completarComCatalogoDaCidade(
+  filas: Map<number, ItemFila[]>,
+  porDia: (DestinoViagem | null)[],
+  alvo: number,
+  candidatosCatalogo: CandidatoParada[],
+): void {
+  if (candidatosCatalogo.length === 0) return;
+  const usadosPlaceId = new Set<string>();
+  const usadosTitulo = new Set<string>();
+  for (const lista of filas.values()) {
+    for (const item of lista) {
+      if (item.placeId) usadosPlaceId.add(item.placeId);
+      usadosTitulo.add(normalizarChaveLugar(item.title));
+    }
+  }
+  for (const [dia, lista] of filas) {
+    const destino = porDia[dia - 1];
+    if (!destino) continue;
+    for (const candidato of candidatosCatalogo) {
+      if (lista.length >= alvo) break;
+      if (!candidato.placeId) continue;
+      const daCidade =
+        (!!destino.cityId && candidato.cityId === destino.cityId) ||
+        (!!destino.cityName && mesmaCidade(candidato.cityName, destino.cityName));
+      if (!daCidade) continue;
+      const chave = normalizarChaveLugar(candidato.title);
+      if (usadosPlaceId.has(candidato.placeId) || usadosTitulo.has(chave)) continue;
+      usadosPlaceId.add(candidato.placeId);
+      usadosTitulo.add(chave);
+      lista.push({ title: candidato.title, cityName: candidato.cityName ?? destino.cityName ?? null, placeId: candidato.placeId });
+    }
+  }
+}
+
+/**
+ * KAN-282 (QA 11123): instrução do prompt de títulos. O teto vem de tetoParadasPorDia (sem número fixo)
+ * e cada dia leva a cidade em que o viajante está. Transição entre cidades não conta no teto (Jean, 05/12).
+ */
+export function instrucaoTitulosSugeridos(entrada: { dias: number; ritmo: Ritmo; cidadesPorDia: (string | null)[] }): string {
+  const { dias, ritmo, cidadesPorDia } = entrada;
+  const teto = tetoParadasPorDia(ritmo);
+  const plano = cidadesPorDia
+    .map((cidade, i) => (cidade ? 'Dia ' + (i + 1) + ': ' + cidade : null))
+    .filter((linha): linha is string => !!linha);
+  return (
+    'Distribua pelos ' + dias + ' dias (cada dia 1..' + dias + ' com paradas). ' +
+    'Ritmo ' + ritmo + ': no máximo ' + teto + ' paradas por dia (mire perto disso); a transição entre cidades não conta nesse limite. ' +
+    (plano.length > 0
+      ? 'Cidade de cada dia: ' + plano.join('; ') + '. As paradas de cada dia são da cidade daquele dia, inclusive a última cidade da viagem. '
+      : '')
+  );
 }
