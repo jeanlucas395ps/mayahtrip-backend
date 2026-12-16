@@ -12,6 +12,7 @@ import { aplicarEdicao, EdicaoDePerfil, PerfilGravado, VisibilidadeDoPerfil } fr
 import { ARMAZENAMENTO, ArmazenamentoDeArquivo, OpcoesDeArmazenamento } from '../../domain/ports/armazenamento.port';
 import { JornadaDoPerfil, JornadaPublica, PERFIL_REPOSITORIO, PerfilRepositorio, UsernameEmUsoError } from '../../domain/ports/perfil-repositorio.port';
 import { PREPARADOR_DE_AVATAR, PreparadorDeAvatar } from '../../domain/ports/preparador-de-avatar.port';
+import { VisitasUseCase } from './visitas.use-case';
 
 /** Mesmo teto já fechado para foto: 10 MB. A API reduz para 256 px. */
 export const LIMITE_AVATAR_BYTES = 10 * 1024 * 1024;
@@ -86,6 +87,7 @@ export class PerfilUseCase {
     @Inject(ARMAZENAMENTO) private readonly armazenamento: ArmazenamentoDeArquivo,
     @Inject(PREPARADOR_DE_AVATAR) private readonly preparador: PreparadorDeAvatar,
     @Inject(storageConfig.KEY) private readonly storage: ConfigType<typeof storageConfig>,
+    private readonly visitas: VisitasUseCase,
   ) {}
 
   async meu(userId: string): Promise<PerfilVisivel> {
@@ -139,6 +141,9 @@ export class PerfilUseCase {
     const podeVer = perfil.visibility === 'public' || mesmo || (bloqueio === 'nenhum' && !!espectadorId && await this.perfis.segue(espectadorId, perfil.userId));
     if (!podeVer) return { estado: 'privada', paises: 0, cidades: 0, continentes: 0, resumoPaises: [] };
     if (!perfil.jornadaVisivel && !mesmo) return { estado: 'oculta', paises: 0, cidades: 0, continentes: 0, resumoPaises: [] };
+    try {
+      await this.visitas.sincronizarViagensEncerradas(perfil.userId);
+    } catch { /* não crítico — melhor mostrar dados parciais do que falhar */ }
     let dados: Awaited<ReturnType<typeof this.perfis.jornadaPublica>>;
     try {
       dados = await this.perfis.jornadaPublica(perfil.userId, locale);
