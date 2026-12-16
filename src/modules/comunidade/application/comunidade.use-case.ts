@@ -214,6 +214,14 @@ export class ComunidadeUseCase implements OnModuleDestroy {
     return this.comunidade.buscarPessoas(userId, q, paginacaoDe(page, pageSize));
   }
 
+  listarSeguidores(userId: string, page?: string, pageSize?: string) {
+    return this.comunidade.listarSeguidores(userId, paginacaoDe(page, pageSize));
+  }
+
+  listarSeguindo(userId: string, page?: string, pageSize?: string) {
+    return this.comunidade.listarSeguindo(userId, paginacaoDe(page, pageSize));
+  }
+
   curtirComentario(userId: string, commentId: string, ativo: boolean): Promise<'ok' | FalhaComunidade> {
     return this.comunidade.curtirComentario(userId, commentId, ativo);
   }

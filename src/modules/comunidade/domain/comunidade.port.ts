@@ -102,6 +102,10 @@ export interface PessoaBusca {
   isPrivate: boolean;
 }
 
+export interface PessoaLista extends PessoaBusca {
+  hasAvatar: boolean;
+}
+
 export interface PublicacaoNova {
   content: string | null;
   visibility: Visibilidade;
@@ -184,6 +188,8 @@ export interface ComunidadeRepositorio {
   curtidas(userId: string, postId: string, paginacao?: FeedPaginacao): Promise<CurtidaLida[] | FalhaComunidade>;
   postsDe(userId: string | null, authorId: string, paginacao?: FeedPaginacao): Promise<PublicacaoLida[] | FalhaComunidade>;
   buscarPessoas(userId: string | null, q: string, paginacao?: FeedPaginacao): Promise<PessoaBusca[]>;
+  listarSeguidores(userId: string, paginacao?: FeedPaginacao): Promise<PessoaLista[]>;
+  listarSeguindo(userId: string, paginacao?: FeedPaginacao): Promise<PessoaLista[]>;
   curtirComentario(userId: string, commentId: string, ativo: boolean): Promise<'ok' | FalhaComunidade>;
   seguir(userId: string, alvoId: string): Promise<'segue' | 'pedido' | FalhaComunidade>;
   deixarDeSeguir(userId: string, alvoId: string): Promise<'ok' | FalhaComunidade>;

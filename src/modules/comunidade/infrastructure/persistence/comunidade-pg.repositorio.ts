@@ -12,6 +12,7 @@ import {
   ComunidadeRepositorio,
   CurtidaLida,
   PessoaBusca,
+  PessoaLista,
   DenunciaNova,
   EdicaoPublicacao,
   FalhaComunidade,
@@ -700,6 +701,44 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
       city: linha.cidade,
       isPrivate: linha.privado,
     }));
+  }
+
+  async listarSeguidores(userId: string, paginacao: FeedPaginacao = { page: 1, pageSize: 20 }): Promise<PessoaLista[]> {
+    const offset = (paginacao.page - 1) * paginacao.pageSize;
+    const linhas = await this.dados.query<{
+      user_id: string; username: string; display_name: string; cidade: string | null; privado: boolean; has_avatar: boolean;
+    }[]>(
+      `SELECT conta.id AS user_id, perfil.username, COALESCE(perfil.display_name, '') AS display_name,
+              perfil.home_city_label AS cidade, (perfil.visibility = 'private') AS privado,
+              (perfil.avatar_storage_key IS NOT NULL) AS has_avatar
+       FROM community.user_follows f
+       JOIN identity.users conta ON conta.id = f.follower_user_id AND conta.deleted_at IS NULL AND conta.status = 'active'
+       JOIN identity.user_profiles perfil ON perfil.user_id = conta.id
+       WHERE f.followed_user_id = $1
+       ORDER BY f.created_at DESC
+       LIMIT $2 OFFSET $3`,
+      [userId, paginacao.pageSize, offset],
+    );
+    return linhas.map((r) => ({ userId: r.user_id, username: r.username, displayName: r.display_name, city: r.cidade, isPrivate: r.privado, hasAvatar: r.has_avatar }));
+  }
+
+  async listarSeguindo(userId: string, paginacao: FeedPaginacao = { page: 1, pageSize: 20 }): Promise<PessoaLista[]> {
+    const offset = (paginacao.page - 1) * paginacao.pageSize;
+    const linhas = await this.dados.query<{
+      user_id: string; username: string; display_name: string; cidade: string | null; privado: boolean; has_avatar: boolean;
+    }[]>(
+      `SELECT conta.id AS user_id, perfil.username, COALESCE(perfil.display_name, '') AS display_name,
+              perfil.home_city_label AS cidade, (perfil.visibility = 'private') AS privado,
+              (perfil.avatar_storage_key IS NOT NULL) AS has_avatar
+       FROM community.user_follows f
+       JOIN identity.users conta ON conta.id = f.followed_user_id AND conta.deleted_at IS NULL AND conta.status = 'active'
+       JOIN identity.user_profiles perfil ON perfil.user_id = conta.id
+       WHERE f.follower_user_id = $1
+       ORDER BY f.created_at DESC
+       LIMIT $2 OFFSET $3`,
+      [userId, paginacao.pageSize, offset],
+    );
+    return linhas.map((r) => ({ userId: r.user_id, username: r.username, displayName: r.display_name, city: r.cidade, isPrivate: r.privado, hasAvatar: r.has_avatar }));
   }
 
   async curtirComentario(userId: string, commentId: string, ativo: boolean): Promise<'ok' | FalhaComunidade> {

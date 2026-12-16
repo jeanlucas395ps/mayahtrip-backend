@@ -37,6 +37,7 @@ import {
   CurtidaLida,
   FalhaComunidade,
   PessoaBusca,
+  PessoaLista,
   FeedResposta,
   PublicacaoLida,
   ViewRegistrada,
@@ -271,6 +272,26 @@ export class ComunidadeController {
     @Query('pageSize') pageSize?: string,
   ): Promise<PublicacaoLida[]> {
     return responder(this.comunidade.postsDe(request.contaId, id, page, pageSize));
+  }
+
+  @Get('people/:id/followers')
+  @UseGuards(AccessTokenOpcionalGuard)
+  seguidores(
+    @Param('id') id: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ): Promise<PessoaLista[]> {
+    return this.comunidade.listarSeguidores(id, page, pageSize);
+  }
+
+  @Get('people/:id/following')
+  @UseGuards(AccessTokenOpcionalGuard)
+  seguindo(
+    @Param('id') id: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ): Promise<PessoaLista[]> {
+    return this.comunidade.listarSeguindo(id, page, pageSize);
   }
 
   @Delete('comments/:id')
