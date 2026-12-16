@@ -153,47 +153,80 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
   }
 
   async jornadaPublica(userId: string, locale: string): Promise<JornadaPublica> {
-    const encerradaOuManual = `(
-      v.visit_source = 'manual'
-      OR EXISTS (
-        SELECT 1 FROM travel.trips t
-        WHERE t.id = v.trip_id
-          AND t.deleted_at IS NULL
-          AND t.is_active
-          AND t.end_date IS NOT NULL
-          AND CURRENT_DATE > t.end_date
-      )
-    )`;
-    const cidadeEncerradaOuManual = `(
-      vc.visit_source = 'manual'
-      OR EXISTS (
-        SELECT 1 FROM travel.trips t
-        WHERE t.id = vc.trip_id
-          AND t.deleted_at IS NULL
-          AND t.is_active
-          AND t.end_date IS NOT NULL
-          AND CURRENT_DATE > t.end_date
-      )
-    )`;
+    // CTE `acesso`: viagens encerradas do usuário (dono ou participante).
+    // CTE `paises_base`: UNION de user_visited_countries (manual + sync) com
+    //   trip_destinations direto — garante que viagens sem sync ainda aparecem.
+    // CTE `cidades_por_pais`: mesmo padrão para a contagem de cidades.
     const linhas = await this.dados.query<
       { pais_id: string; iso2: string | null; nome: string; continente: string; cidades: string }[]
     >(
-      `SELECT
-         c.id AS pais_id,
+      `WITH acesso AS (
+         SELECT t.id AS trip_id
+         FROM travel.trips t
+         WHERE t.deleted_at IS NULL
+           AND t.is_active
+           AND t.end_date IS NOT NULL
+           AND CURRENT_DATE > t.end_date
+           AND (
+             t.owner_user_id = $1
+             OR EXISTS (
+               SELECT 1 FROM travel.trip_participants p
+               WHERE p.trip_id = t.id
+                 AND p.user_id = $1
+                 AND p.joined_at IS NOT NULL
+                 AND p.removed_at IS NULL
+             )
+           )
+       ),
+       paises_base AS (
+         SELECT DISTINCT v.country_id
+         FROM identity.user_visited_countries v
+         WHERE v.user_id = $1
+           AND (
+             v.visit_source = 'manual'
+             OR EXISTS (SELECT 1 FROM acesso a WHERE a.trip_id = v.trip_id)
+           )
+         UNION
+         SELECT DISTINCT ci.country_id
+         FROM acesso a
+         JOIN travel.trip_destinations td ON td.trip_id = a.trip_id
+         JOIN geography.cities ci ON ci.id = td.city_id
+         WHERE td.city_id IS NOT NULL
+       ),
+       cidades_por_pais AS (
+         SELECT country_id, COUNT(DISTINCT city_id) AS n
+         FROM (
+           SELECT ci.country_id, vc.city_id
+           FROM identity.user_visited_cities vc
+           JOIN geography.cities ci ON ci.id = vc.city_id
+           WHERE vc.user_id = $1
+             AND (
+               vc.visit_source = 'manual'
+               OR EXISTS (SELECT 1 FROM acesso a WHERE a.trip_id = vc.trip_id)
+             )
+           UNION
+           SELECT ci.country_id, td.city_id
+           FROM acesso a
+           JOIN travel.trip_destinations td ON td.trip_id = a.trip_id
+           JOIN geography.cities ci ON ci.id = td.city_id
+           WHERE td.city_id IS NOT NULL
+         ) x
+         GROUP BY country_id
+       )
+       SELECT
+         pb.country_id AS pais_id,
          c.iso2,
          COALESCE(tr.translated_name, c.name) AS nome,
          COALESCE(tcont.translated_name, cont.name, 'Outros') AS continente,
-         COUNT(DISTINCT vc.city_id) FILTER (WHERE vc.city_id IS NOT NULL AND ${cidadeEncerradaOuManual}) AS cidades
-       FROM identity.user_visited_countries v
-       JOIN geography.countries c ON c.id = v.country_id
+         COALESCE(cpp.n, 0) AS cidades
+       FROM paises_base pb
+       JOIN geography.countries c ON c.id = pb.country_id
        LEFT JOIN geography.continents cont ON cont.id = c.continent_id
        LEFT JOIN geography.geographic_translations tr
          ON tr.entity_type = 'country' AND tr.entity_id = c.id AND tr.locale = $2
        LEFT JOIN geography.geographic_translations tcont
          ON tcont.entity_type = 'continent' AND tcont.entity_id = cont.id AND tcont.locale = $2
-       LEFT JOIN identity.user_visited_cities vc ON vc.user_id = $1 AND vc.country_id = c.id
-       WHERE v.user_id = $1 AND ${encerradaOuManual}
-       GROUP BY c.id, c.iso2, c.name, tr.translated_name, cont.id, cont.name, tcont.translated_name
+       LEFT JOIN cidades_por_pais cpp ON cpp.country_id = pb.country_id
        ORDER BY continente, nome`,
       [userId, locale],
     );
