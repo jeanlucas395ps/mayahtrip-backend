@@ -52,6 +52,16 @@ export function enderecoCitaCidade(endereco: string | null | undefined, c: { nam
   });
 }
 
+/**
+ * KAN-179 (QA 10579): texto com o município do lugar (cidade do Nominatim,
+ * displayName, endereço) para usar como dica em escolherCidadeDoLugar. Sem
+ * dica, um lugar perto da divisa cai na cidade vizinha cujo centro está mais perto.
+ */
+export function dicaDeCidade(...partes: (string | null | undefined)[]): string | null {
+  const textos = partes.map((p) => (p ?? '').trim()).filter((p) => p.length > 0);
+  return textos.length > 0 ? textos.join(', ') : null;
+}
+
 /** Distância equiretangular ao quadrado (graus²), a mesma do SQL. */
 export function distancia2(lat: number, lng: number, c: { latitude: number; longitude: number }): number {
   const dLat = c.latitude - lat;

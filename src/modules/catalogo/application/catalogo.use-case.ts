@@ -1,4 +1,4 @@
-import { nomeCidadeLocalizado } from '../domain/cidade-do-lugar';
+import { dicaDeCidade, nomeCidadeLocalizado } from '../domain/cidade-do-lugar';
 import { createHash } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigType } from '@nestjs/config';
@@ -373,7 +373,10 @@ export class CatalogoUseCase {
     if (lugar.cityId || lugar.latitude == null || lugar.longitude == null || !this.catalogo.cidadeMaisProxima) return lugar;
     let cidade: { id: string; name: string } | null = null;
     try {
-      cidade = await this.catalogo.cidadeMaisProxima(lugar.latitude, lugar.longitude, idioma);
+      const dica = dicaDeCidade(...(lugar.addresses ?? []).flatMap((e) => [e.line1, e.neighborhood, e.postalCode]));
+      cidade = dica
+        ? await this.catalogo.cidadeMaisProxima(lugar.latitude, lugar.longitude, idioma, dica)
+        : await this.catalogo.cidadeMaisProxima(lugar.latitude, lugar.longitude, idioma);
     } catch (erro) {
       this.log.warn(`cidadeMaisProxima falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
     }
@@ -995,7 +998,8 @@ export class CatalogoUseCase {
       const catMeta = categoriaPorSlug(categorySlug);
       const categoryId = idEstavelCategoria(categorySlug);
       const dist = distanciaKm(ctx.lat, ctx.lng, hit.lat, hit.lng);
-      const cidade = await this.resolverCidade(hit.lat, hit.lng, ctx.idioma);
+      // KAN-179 (QA 10579): o município do Nominatim decide entre cidades vizinhas.
+      const cidade = await this.resolverCidade(hit.lat, hit.lng, ctx.idioma, dicaDeCidade(hit.cityName, hit.displayName));
       const cityName = cidade?.name ?? hit.cityName ?? null;
 
       const item: LugarBuscado = {

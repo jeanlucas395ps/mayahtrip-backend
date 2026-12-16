@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { escolherCidadeDoLugar, fallbackNomeCidadeSql } from '../../domain/cidade-do-lugar';
+import { dicaDeCidade, escolherCidadeDoLugar, fallbackNomeCidadeSql } from '../../domain/cidade-do-lugar';
 import { DataSource } from 'typeorm';
 import { CATEGORIAS_LUGAR, idEstavelCategoria, idEstavelGoogle } from '../../domain/categoria-lugar';
 import {
@@ -253,7 +253,12 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
     // KAN-359: se city_id ainda é nulo após o upsert, geocodifica pelas coordenadas.
     if (!payload.cityId) {
       try {
-        const cidade = await this.cidadeMaisProxima(payload.lat, payload.lng, 'pt-BR');
+        const cidade = await this.cidadeMaisProxima(
+          payload.lat,
+          payload.lng,
+          'pt-BR',
+          dicaDeCidade(payload.cityName, payload.displayName, payload.line1),
+        );
         if (cidade) {
           await this.dados.query(
             `UPDATE catalog.places SET city_id = $1 WHERE id = $2 AND city_id IS NULL`,
