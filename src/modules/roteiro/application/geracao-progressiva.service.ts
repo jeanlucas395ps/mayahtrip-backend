@@ -57,6 +57,7 @@ import {
   variantesDeCidade,
 } from '../domain/normalizacao-dia';
 import { cidadeLongeDosDestinos, comTimeout } from '../domain/resolucao-lugar';
+import { completarComCatalogoDaCidade, restringirACidadeDoDia, type LugarDoCatalogo } from '../domain/cidade-planejada-dia';
 
 export type { EventoGeracao, StatsGeracao } from '../domain/progresso-geracao';
 
@@ -611,13 +612,20 @@ export class GeracaoProgressivaService {
   private async gerarDiasCorridos(jobId: string, viagemId: string, itineraryId: string): Promise<void> {
     const iniciado = Date.now();
     try {
-      const dias = await this.dados.query<{ id: string; day_number: number; date: string | null; title: string | null }[]>(
-        `SELECT id, day_number, date::text AS date, title
-         FROM itinerary.itinerary_days
-         WHERE itinerary_id = $1
-         ORDER BY day_number, sort_order, id`,
+      // KAN-282 (QA 11139): a cidade planejada do dia (trip_destination_id) manda nas paradas do dia.
+      const dias = await this.dados.query<
+        { id: string; day_number: number; date: string | null; title: string | null; cidade_planejada?: string | null; cidade_planejada_id?: string | null }[]
+      >(
+        `SELECT dia.id, dia.day_number, dia.date::text AS date, dia.title,
+                COALESCE(gc.name, tdd.custom_name) AS cidade_planejada, tdd.city_id AS cidade_planejada_id
+         FROM itinerary.itinerary_days dia
+         LEFT JOIN travel.trip_destinations tdd ON tdd.id = dia.trip_destination_id
+         LEFT JOIN geography.cities gc ON gc.id = tdd.city_id
+         WHERE dia.itinerary_id = $1
+         ORDER BY dia.day_number, dia.sort_order, dia.id`,
         [itineraryId],
       );
+      const catalogoPorCidade = new Map<string, LugarDoCatalogo[]>();
       if (dias.length === 0) {
         const stats = { days: 0, stops: 0, placesResolved: 0, placesNotFound: 0, tokens: 0 };
         await this.finalizarJob(jobId, 'failed', stats, 'invalid_ai_response', 'A viagem não tem dias de roteiro.');
@@ -673,6 +681,7 @@ export class GeracaoProgressivaService {
 
         this.emitir(jobId, { type: 'day_started', jobId, dayNumber, date: dia.date });
         const cityFallback = contexto.trip.destinations[0] || 'o destino';
+        const planejada = (dia.cidade_planejada ?? '').trim() || null;
         let atividades: AtividadeValida[] = [];
         let erroDoDia: string | null = null;
         let codigoDoDia: ReturnType<typeof codigoDeErroGeracao> | null = null;
@@ -685,6 +694,7 @@ export class GeracaoProgressivaService {
               isFirstDay: dayNumber === 1,
               isLastDay: dayNumber === dias.length,
               startingCity: cidadeAtual,
+              plannedCity: planejada,
             },
             totalDays: dias.length,
             previousDaysSummary: previous,
@@ -716,10 +726,10 @@ export class GeracaoProgressivaService {
           tokensSaida += resposta.tokensSaida ?? 0;
           const lido = parseRespostaDia(resposta.conteudo);
           atividades = lido.activities
-            .map((item) => validarAtividade(item, lido.city || cityAtualOuPadrao(cidadeAtual, cityFallback)))
+            .map((item) => validarAtividade(item, planejada || lido.city || cityAtualOuPadrao(cidadeAtual, cityFallback)))
             .filter((item): item is AtividadeValida => !!item);
           atividades = filtrarTitulosRepetidos(atividades, titulosAnteriores);
-          const cidadeDoDia = lido.city || cityAtualOuPadrao(cidadeAtual, cityFallback);
+          const cidadeDoDia = planejada || lido.city || cityAtualOuPadrao(cidadeAtual, cityFallback);
           // KAN-189: cidade coerente, transição só quando a cidade muda, horários sem sobreposição.
           const normalizar = async (listaBruta: AtividadeValida[]) => {
             const fora = [
@@ -737,7 +747,7 @@ export class GeracaoProgressivaService {
             }
             const r = normalizarDia(lista, {
               cidadeInicial: cidadeAtual,
-              cidadeDoDia: lido.city,
+              cidadeDoDia: planejada || lido.city,
               destinos: contexto.trip.destinations,
               teto: tetoParadasPorDia(normalizarRitmo(contexto.pace)),
               cidadesLonge: cidades.longe,
@@ -828,7 +838,7 @@ export class GeracaoProgressivaService {
           }
           // KAN-282: bate-volta só a partir da cidade onde o dia está. Lisboa perto de Sintra
           // não entra num dia que começa no Porto.
-          const aqui = cidadeAtual ?? contexto.trip.destinations[0] ?? '';
+          const aqui = planejada ?? cidadeAtual ?? contexto.trip.destinations[0] ?? '';
           const bateVoltaDaqui = (nome: string | null | undefined) => {
             if (!nome || ehCidadeDoDestino(nome, contexto.trip.destinations)) return true;
             const chave = Object.keys(cidades.pertoDe).find((k) => mesmaCidade(k, nome));
@@ -850,6 +860,35 @@ export class GeracaoProgressivaService {
           if (bv.inseridas > 0) {
             this.log.log(JSON.stringify({ jobId, dia: dayNumber, transicoesBateVolta: bv.inseridas }));
             atividades = ajustarHorarios(bv.atividades);
+          }
+        }
+        if (planejada && !codigoDoDia) {
+          // KAN-282 (QA 11139): só paradas da cidade do dia (inclusive no dia de troca, com a transição antes)
+          // e o dia completado até o teto do ritmo com o catálogo dessa cidade, nunca de outra.
+          const restrito = restringirACidadeDoDia(atividades, {
+            cidadeDoDia: planejada,
+            cidadeInicial: cidadeAtual,
+            destinos: contexto.trip.destinations,
+          });
+          if (restrito.removidas.length > 0) {
+            this.log.log(JSON.stringify({ jobId, dia: dayNumber, cidadeDoDia: planejada, foraDaCidadeDoDia: restrito.removidas }));
+          }
+          const catalogo = await this.catalogoDaCidade(dia.cidade_planejada_id ?? null, planejada, catalogoPorCidade);
+          const completo = completarComCatalogoDaCidade(restrito.atividades, {
+            cidadeDoDia: planejada,
+            teto: tetoParadasPorDia(normalizarRitmo(contexto.pace)),
+            catalogo,
+            titulosUsados: titulosAnteriores,
+            diasRestantesNaCidade: dias.filter(
+              (d) => Number(d.day_number) >= dayNumber && mesmaCidade((d.cidade_planejada ?? '').trim(), planejada),
+            ).length,
+          });
+          if (completo.adicionadas.length > 0) {
+            this.log.log(JSON.stringify({ jobId, dia: dayNumber, cidadeDoDia: planejada, doCatalogo: completo.adicionadas.length }));
+          }
+          atividades = ajustarHorarios(completo.atividades);
+          if (contarAtividadesReais(atividades) === 0) {
+            atividades = [...atividades.filter((a) => a.transition), ...fallbackDiaLivre(planejada, cityFallback)];
           }
         }
         {
@@ -975,6 +1014,29 @@ export class GeracaoProgressivaService {
       await this.finalizarJob(jobId, 'failed', stats, code, msg);
       this.emitir(jobId, { type: 'error', jobId, code, message: msg });
     }
+  }
+
+  /** KAN-282 (QA 11139): lugares ativos do catálogo da cidade do dia (cache por cidade dentro do job). */
+  private async catalogoDaCidade(
+    cityId: string | null,
+    nome: string,
+    cache: Map<string, LugarDoCatalogo[]>,
+  ): Promise<LugarDoCatalogo[]> {
+    if (!cityId) return [];
+    const emCache = cache.get(cityId);
+    if (emCache) return emCache;
+    const linhas = await this.dados
+      .query<{ name: string }[]>(
+        `SELECT p.name FROM catalog.places p
+         WHERE p.status = 'active' AND p.city_id = $1
+         ORDER BY p.name
+         LIMIT 120`,
+        [cityId],
+      )
+      .catch(() => [] as { name: string }[]);
+    const lista = (Array.isArray(linhas) ? linhas : []).map((l) => ({ title: l.name, cityName: nome }));
+    cache.set(cityId, lista);
+    return lista;
   }
 
   /** Coordenadas das cidades dos destinos da viagem (destino sem cidade do catálogo não entra). */
