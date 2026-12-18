@@ -363,7 +363,7 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
     });
   }
 
-  async remover(userId: string, viagemId: string, participanteId: string): Promise<'ok' | 'ausente' | 'remover' | 'saida' | 'sumido'> {
+  async remover(userId: string, viagemId: string, participanteId: string): Promise<'ok' | 'ausente' | 'remover' | 'saida' | 'saldo' | 'sumido'> {
     return this.dados.transaction(async (tx) => {
       const papelDeQuem = await papelDe(tx, viagemId, userId, true);
       if (papelDeQuem === 'ausente') return 'ausente';

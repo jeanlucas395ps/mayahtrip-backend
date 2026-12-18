@@ -80,6 +80,7 @@ describe('KAN-251 transporte com datas próprias', () => {
       '2026-12-28T08:00:00.000Z',
       '2026-12-28T09:30:00.000Z',
       '12A',
+      null,
       DOC,
       null,
       null,

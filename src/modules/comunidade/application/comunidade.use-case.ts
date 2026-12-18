@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
+import { ConfigType } from '@nestjs/config';
+import Redis from 'ioredis';
+import { redisConfig } from '../../../config/redis.config';
 import sharp from 'sharp';
 import { CatalogoUseCase } from '../../catalogo/application/catalogo.use-case';
 import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
@@ -68,17 +71,26 @@ export interface ReferenciaMidia {
 
 const LEGENDA_MAX = 500;
 
+const MIDIA_TTL = 86_400; // 24h
+
 @Injectable()
-export class ComunidadeUseCase {
+export class ComunidadeUseCase implements OnModuleDestroy {
   private readonly log = new Logger(ComunidadeUseCase.name);
+  private readonly redis: Redis | null;
 
   constructor(
     @Inject(COMUNIDADE) private readonly comunidade: ComunidadeRepositorio,
     @Inject(ARMAZENAMENTO) private readonly arquivos: ArmazenamentoDeArquivo,
     @Inject(NotificacaoUseCase) private readonly avisos: NotificacaoUseCase,
     @Inject(CatalogoUseCase) private readonly catalogo: CatalogoUseCase,
+    @Inject(redisConfig.KEY) redisCfg: ConfigType<typeof redisConfig>,
     private readonly moderacao = new ModeracaoTextoService(),
-  ) {}
+  ) {
+    this.redis = redisCfg?.url ? new Redis(redisCfg.url, { maxRetriesPerRequest: 1, enableOfflineQueue: false }) : null;
+    this.redis?.on('error', () => undefined);
+  }
+
+  onModuleDestroy(): void { this.redis?.disconnect(); }
 
   feed(userId: string | null, aba: AbaDoFeed, page?: string | number, pageSize?: string | number): Promise<FeedResposta> {
     return this.comunidade.feed(userId, aba, paginacaoDe(page, pageSize));
@@ -200,6 +212,14 @@ export class ComunidadeUseCase {
 
   buscarPessoas(userId: string | null, q: string, page?: string, pageSize?: string) {
     return this.comunidade.buscarPessoas(userId, q, paginacaoDe(page, pageSize));
+  }
+
+  listarSeguidores(userId: string, page?: string, pageSize?: string) {
+    return this.comunidade.listarSeguidores(userId, paginacaoDe(page, pageSize));
+  }
+
+  listarSeguindo(userId: string, page?: string, pageSize?: string) {
+    return this.comunidade.listarSeguindo(userId, paginacaoDe(page, pageSize));
   }
 
   curtirComentario(userId: string, commentId: string, ativo: boolean): Promise<'ok' | FalhaComunidade> {
@@ -467,7 +487,7 @@ export class ComunidadeUseCase {
     return this.comunidade.denunciar(userId, entrada);
   }
 
-  /** KAN-322: bytes da mídia do post (thumb 400 / full 1080 para foto). */
+  /** KAN-322: bytes da mídia do post (thumb 400 / full 1080 para foto). KAN-399: Redis cache. */
   async lerMidiaPublicacao(
     userId: string | null,
     postId: string,
@@ -476,10 +496,36 @@ export class ComunidadeUseCase {
   ): Promise<{ bytes: Buffer; mime: string } | 'ausente'> {
     const ref = await this.comunidade.lerMidia(postId, mediaId, userId);
     if (ref === 'ausente') return 'ausente';
+    if (ref.mediaType === 'photo') {
+      const cacheKey = `${ref.storageKey}:${variante}`;
+      const cached = await this.lerMidiaCache(cacheKey);
+      if (cached) return cached;
+      const arquivo = await this.arquivos.ler(ref.storageKey);
+      if (!arquivo) return 'ausente';
+      const resultado = await varianteDeFoto(arquivo.bytes, arquivo.mime, variante);
+      await this.gravarMidiaCache(cacheKey, resultado);
+      return resultado;
+    }
     const arquivo = await this.arquivos.ler(ref.storageKey);
     if (!arquivo) return 'ausente';
-    if (ref.mediaType === 'photo') return varianteDeFoto(arquivo.bytes, arquivo.mime, variante);
     return { bytes: arquivo.bytes, mime: arquivo.mime || 'video/mp4' };
+  }
+
+  private async lerMidiaCache(storageKey: string): Promise<{ bytes: Buffer; mime: string } | null> {
+    if (!this.redis) return null;
+    try {
+      const raw = await this.redis.get(`midia:v1:${storageKey}`);
+      if (!raw) return null;
+      const { b64, mime } = JSON.parse(raw) as { b64: string; mime: string };
+      return { bytes: Buffer.from(b64, 'base64'), mime };
+    } catch { return null; }
+  }
+
+  private async gravarMidiaCache(storageKey: string, arquivo: { bytes: Buffer; mime: string }): Promise<void> {
+    if (!this.redis) return;
+    try {
+      await this.redis.set(`midia:v1:${storageKey}`, JSON.stringify({ b64: arquivo.bytes.toString('base64'), mime: arquivo.mime }), 'EX', MIDIA_TTL);
+    } catch { /* Redis offline: serve sem cache */ }
   }
 }
 

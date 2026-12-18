@@ -14,20 +14,26 @@ const atual: PerfilGravado = {
 };
 
 describe('aplicarEdicao', () => {
-  it('mantém o valor anterior quando o campo vem vazio e tira o @ inicial', () => {
-    const editado = aplicarEdicao(atual, {
+  it('string vazia limpa campos opcionais; undefined mantém; tira @ do username', () => {
+    // string vazia → campo opcional limpo (null)
+    const limpos = aplicarEdicao(atual, {
       displayName: '  ',
       username: '@Ana.Silva',
       homeCity: '',
       bio: '',
       websiteUrl: '',
     });
+    expect(limpos.displayName).toBe('Ana');
+    expect(limpos.username).toBe('Ana.Silva');
+    expect(limpos.homeCity).toBeNull();
+    expect(limpos.bio).toBeNull();
+    expect(limpos.websiteUrl).toBeNull();
 
-    expect(editado.displayName).toBe('Ana');
-    expect(editado.username).toBe('Ana.Silva');
-    expect(editado.homeCity).toBe('Lisboa');
-    expect(editado.bio).toBe('Olá');
-    expect(editado.websiteUrl).toBe('https://ana.example');
+    // undefined → campo não alterado
+    const intactos = aplicarEdicao(atual, { username: 'Ana.Silva' });
+    expect(intactos.homeCity).toBe('Lisboa');
+    expect(intactos.bio).toBe('Olá');
+    expect(intactos.websiteUrl).toBe('https://ana.example');
   });
 
   it('rejeita username fora do conjunto, bio acima de 150 e nome acima de 120', () => {

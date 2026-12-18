@@ -51,4 +51,39 @@ describe('CatalogoUseCase — cidade no detalhe do lugar (KAN-179)', () => {
     catalogo.cidadeMaisProxima.mockRejectedValue(new Error('db'));
     expect((await uc.lugar(ID, 'pt-BR')).cityName).toBeNull();
   });
+
+  it('KAN-179 (QA 11157): Praça Venâncio José Lisboa usa displayName de externalReferences quando endereço só tem bairro', async () => {
+    const atualizar = vi.fn().mockResolvedValue(undefined);
+    const ucComPersist = new CatalogoUseCase(
+      { ...catalogo, atualizarCidadeSeVazia: atualizar } as never,
+      {} as never, {} as never, {} as never, {} as never, { topicPlaceUpsert: 't' } as never, dados as never,
+    );
+    catalogo.lugar.mockResolvedValue({
+      ...base,
+      latitude: -23.5018,
+      longitude: -46.5141,
+      cityId: null,
+      cityName: null,
+      addresses: [{ id: 'a1', line1: null, neighborhood: 'Vila Buenos Aires', postalCode: null, cityId: null }],
+      externalReferences: [{
+        id: 'r1',
+        provider: 'osm',
+        externalId: 'way/123',
+        externalUrl: null,
+        providerMetadata: { displayName: 'Praça Venâncio José Lisboa, Vila Buenos Aires, Penha, São Paulo, Brasil' },
+        lastSyncedAt: null,
+      }],
+    });
+    catalogo.cidadeMaisProxima.mockResolvedValue(SP);
+    const f = await ucComPersist.lugar(ID, 'pt-BR');
+    expect(catalogo.cidadeMaisProxima).toHaveBeenCalledWith(
+      -23.5018,
+      -46.5141,
+      'pt-BR',
+      'Vila Buenos Aires, Praça Venâncio José Lisboa, Vila Buenos Aires, Penha, São Paulo, Brasil',
+    );
+    expect(f.cityId).toBe('c-sp');
+    expect(f.cityName).toBe('São Paulo');
+    expect(atualizar).toHaveBeenCalledWith(ID, 'c-sp');
+  });
 });

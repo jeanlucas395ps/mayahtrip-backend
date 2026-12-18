@@ -240,6 +240,8 @@ export interface CatalogoRepositorio {
    * no idioma pedido; `null` se não houver. Usada quando o lugar não tem `city_id`.
    */
   cidadeMaisProxima?(lat: number, lng: number, idioma: IdiomaCatalogo, enderecoGoogle?: string | null): Promise<{ id: string; name: string } | null>;
+  /** KAN-179: persiste city_id resolvido quando o lugar está com city_id NULL no banco. */
+  atualizarCidadeSeVazia?(placeId: string, cityId: string): Promise<void>;
   /** KAN-357: dos ids/place_ids externos dados, os arquivados ou não listados no catálogo. */
   ocultos?(ids: string[], externos: string[]): Promise<{ ids: Set<string>; externos: Set<string> }>;
   /** KAN-358: salva ou remove o lugar dos favoritos do usuário. */

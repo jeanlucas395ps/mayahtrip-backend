@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, OnModuleDestroy } from '@nestjs/common';
 import { ConfigType } from '@nestjs/config';
+import Redis from 'ioredis';
+import { redisConfig } from '../../../../config/redis.config';
 import { storageConfig } from '../../../../config/storage.config';
 import {
   CAPAS_PADRAO,
@@ -80,15 +82,27 @@ export class CapaPadraoInvalidaError extends Error {
   }
 }
 
+const FOTO_TTL = 86_400; // 24h
+
 @Injectable()
-export class PerfilUseCase {
+export class PerfilUseCase implements OnModuleDestroy {
+  private readonly redis: Redis | null;
+
   constructor(
     @Inject(PERFIL_REPOSITORIO) private readonly perfis: PerfilRepositorio,
     @Inject(ARMAZENAMENTO) private readonly armazenamento: ArmazenamentoDeArquivo,
     @Inject(PREPARADOR_DE_AVATAR) private readonly preparador: PreparadorDeAvatar,
     @Inject(storageConfig.KEY) private readonly storage: ConfigType<typeof storageConfig>,
+    @Inject(redisConfig.KEY) redisCfg: ConfigType<typeof redisConfig>,
     private readonly visitas: VisitasUseCase,
-  ) {}
+  ) {
+    this.redis = redisCfg?.url ? new Redis(redisCfg.url, { maxRetriesPerRequest: 1, enableOfflineQueue: false }) : null;
+    this.redis?.on('error', () => undefined);
+  }
+
+  onModuleDestroy(): void {
+    this.redis?.disconnect();
+  }
 
   async meu(userId: string): Promise<PerfilVisivel> {
     const perfil = await this.exigir(userId);
@@ -182,8 +196,11 @@ export class PerfilUseCase {
     const relacao = await this.relacaoDeBloqueio(perfil, espectadorId);
     if (relacao === 'bloqueou') throw new PerfilAusenteError();
     if (relacao === 'nenhum' && !(await this.podeVerConteudo(perfil, espectadorId))) throw new PerfilAusenteError();
+    const cached = await this.lerFotoCache(perfil.avatarStorageKey);
+    if (cached) return cached;
     const arquivo = await this.armazenamento.ler(perfil.avatarStorageKey, this.opcoesUsers());
     if (!arquivo) throw new PerfilAusenteError();
+    await this.gravarFotoCache(perfil.avatarStorageKey, arquivo);
     return arquivo;
   }
 
@@ -233,8 +250,11 @@ export class PerfilUseCase {
     const perfil = await this.perfis.buscarPorUsername(username.replace(/^@+/, ''));
     if (!perfil?.coverStorageKey) throw new PerfilAusenteError();
     if (!(await this.podeVerConteudo(perfil, espectadorId))) throw new PerfilAusenteError();
+    const cached = await this.lerFotoCache(perfil.coverStorageKey);
+    if (cached) return cached;
     const arquivo = await this.armazenamento.ler(perfil.coverStorageKey, this.opcoesDaCapa(perfil.coverStorageKey));
     if (!arquivo) throw new PerfilAusenteError();
+    await this.gravarFotoCache(perfil.coverStorageKey, arquivo);
     return arquivo;
   }
 
@@ -274,6 +294,27 @@ export class PerfilUseCase {
     if (perfil.visibility === 'public' || espectadorId === perfil.userId) return true;
     if (!espectadorId) return false;
     return this.perfis.segue(espectadorId, perfil.userId);
+  }
+
+  private async lerFotoCache(storageKey: string): Promise<{ bytes: Buffer; mime: string } | null> {
+    if (!this.redis) return null;
+    try {
+      const raw = await this.redis.get(`foto:v1:${storageKey}`);
+      if (!raw) return null;
+      const { b64, mime } = JSON.parse(raw) as { b64: string; mime: string };
+      return { bytes: Buffer.from(b64, 'base64'), mime };
+    } catch {
+      return null;
+    }
+  }
+
+  private async gravarFotoCache(storageKey: string, arquivo: { bytes: Buffer; mime: string }): Promise<void> {
+    if (!this.redis) return;
+    try {
+      await this.redis.set(`foto:v1:${storageKey}`, JSON.stringify({ b64: arquivo.bytes.toString('base64'), mime: arquivo.mime }), 'EX', FOTO_TTL);
+    } catch {
+      /* Redis offline: serve sem cache */
+    }
   }
 }
 

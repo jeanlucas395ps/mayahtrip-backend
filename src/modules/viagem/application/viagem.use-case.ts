@@ -1,5 +1,8 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, OnModuleDestroy } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import Redis from 'ioredis';
+import { ConfigType } from '@nestjs/config';
+import { redisConfig } from '../../../config/redis.config';
 import { currentLocale } from '../../../common/i18n/locale-context';
 import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
 import { REMETENTE_DE_EMAIL, RemetenteDeEmail } from '../../identidade/domain/ports/remetente-de-email.port';
@@ -54,8 +57,12 @@ export interface NovaViagemAtualizacao {
   destinations?: { cityId?: string | null; customName?: string | null }[];
 }
 
+const FOTO_TTL = 86_400; // 24h
+
 @Injectable()
-export class ViagemUseCase {
+export class ViagemUseCase implements OnModuleDestroy {
+  private readonly redis: Redis | null;
+
   constructor(
     @Inject(VIAGEM) private readonly viagens: ViagemRepositorio,
     @Inject(VisitasUseCase) private readonly visitas: VisitasUseCase,
@@ -63,7 +70,15 @@ export class ViagemUseCase {
     @Inject(REMETENTE_DE_EMAIL) private readonly remetente: RemetenteDeEmail,
     @Inject(UNSPLASH) private readonly unsplash: UnsplashCliente,
     @Inject(NotificacaoUseCase) private readonly notificacoes: NotificacaoUseCase,
-  ) {}
+    @Inject(redisConfig.KEY) redisCfg: ConfigType<typeof redisConfig>,
+  ) {
+    this.redis = redisCfg?.url ? new Redis(redisCfg.url, { maxRetriesPerRequest: 1, enableOfflineQueue: false }) : null;
+    this.redis?.on('error', () => undefined);
+  }
+
+  onModuleDestroy(): void {
+    this.redis?.disconnect();
+  }
 
   async criar(donoId: string, entrada: NovaViagem): Promise<ViagemLida | FalhaViagem> {
     const pronta = await this.normalizar(entrada, donoId);
@@ -253,8 +268,13 @@ export class ViagemUseCase {
     const chave = await this.viagens.chaveDaCapa(donoId, viagemId);
     if (chave === 'ausente') return 'ausente';
     if (chave) {
+      const cached = await this.lerFotoCache(chave);
+      if (cached) return cached;
       const arquivo = await this.arquivos.ler(chave);
-      if (arquivo) return arquivo;
+      if (arquivo) {
+        await this.gravarFotoCache(chave, arquivo);
+        return arquivo;
+      }
     }
     const ficha = await this.viagens.ficha(donoId, viagemId, idiomaDaRequisicao());
     if (!ficha) return 'ausente';
@@ -364,6 +384,27 @@ export class ViagemUseCase {
     if (fim < hoje && entrada.startMode !== 'from_scratch') return 'modo';
     if (dias > DIAS_SEM_ROTEIRO && entrada.startMode !== 'from_scratch') return 'modo';
     return { startDate: inicio, endDate: fim, durationDays: null };
+  }
+
+  private async lerFotoCache(storageKey: string): Promise<{ bytes: Buffer; mime: string } | null> {
+    if (!this.redis) return null;
+    try {
+      const raw = await this.redis.get(`foto:v1:${storageKey}`);
+      if (!raw) return null;
+      const { b64, mime } = JSON.parse(raw) as { b64: string; mime: string };
+      return { bytes: Buffer.from(b64, 'base64'), mime };
+    } catch {
+      return null;
+    }
+  }
+
+  private async gravarFotoCache(storageKey: string, arquivo: { bytes: Buffer; mime: string }): Promise<void> {
+    if (!this.redis) return;
+    try {
+      await this.redis.set(`foto:v1:${storageKey}`, JSON.stringify({ b64: arquivo.bytes.toString('base64'), mime: arquivo.mime }), 'EX', FOTO_TTL);
+    } catch {
+      /* Redis offline: serve sem cache */
+    }
   }
 }
 

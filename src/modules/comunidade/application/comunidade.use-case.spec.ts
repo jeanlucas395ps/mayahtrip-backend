@@ -29,7 +29,7 @@ describe('ComunidadeUseCase', () => {
     // Sem o token explícito o Nest injeta undefined em runtime e avaliar() quebra com
     // "Cannot read properties of undefined (reading 'garantirNoBanco')" → 500.
     const explicitos = (Reflect.getMetadata('self:paramtypes', ComunidadeUseCase) ?? []) as { index: number; param: unknown }[];
-    expect(explicitos.map((p) => p.index).sort()).toEqual([0, 1, 2, 3]);
+    expect(explicitos.map((p) => p.index).sort()).toEqual([0, 1, 2, 3, 4]);
     expect(explicitos.find((p) => p.index === 3)?.param).toBe(CatalogoUseCase);
   });
 
