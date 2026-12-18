@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { dicaDeCidade, escolherCidadeDoLugar, fallbackNomeCidadeSql } from '../../domain/cidade-do-lugar';
+import { dicaDeCidade, dicaDeCidadeDeReferencias, escolherCidadeDoLugar, fallbackNomeCidadeSql } from '../../domain/cidade-do-lugar';
 import { DataSource } from 'typeorm';
 import { CATEGORIAS_LUGAR, idEstavelCategoria, idEstavelGoogle } from '../../domain/categoria-lugar';
 import {
@@ -134,6 +134,8 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
       this.resumos(ids),
       this.contagemMidias(ids),
     ]);
+    // KAN-179 (QA 11157): lista local sem city_id usa a mesma resolução de cidade do detalhe.
+    await this.preencherCidadesDaLista(linhas, idioma);
     return {
       items: linhas.map((linha) => {
         const item = paraBusca(linha, categorias.get(linha.id) ?? [], resumos.get(linha.id), midias.get(linha.id));
@@ -679,6 +681,70 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
       enderecoGoogle,
     );
     return escolhida ? { id: escolhida.id, name: escolhida.name } : null;
+  }
+
+  /** KAN-179 (QA 11157): persiste city_id resolvido quando o registro estava NULL no banco. */
+  async atualizarCidadeSeVazia(placeId: string, cityId: string): Promise<void> {
+    await this.dados.query(
+      "UPDATE catalog.places SET city_id = $1 WHERE id = $2 AND city_id IS NULL",
+      [cityId, placeId],
+    );
+    await this.dados.query(
+      "UPDATE catalog.place_addresses SET city_id = $1 WHERE place_id = $2 AND city_id IS NULL",
+      [cityId, placeId],
+    );
+  }
+
+  /** KAN-179 (QA 11157): mesma resolução de cidade do detalhe para itens locais sem city_id na lista. */
+  private async preencherCidadesDaLista(linhas: LinhaLugar[], idioma: IdiomaCatalogo): Promise<void> {
+    const semCidade = linhas.filter(
+      (l) => !l.city_id && numero(l.latitude) != null && numero(l.longitude) != null,
+    );
+    if (semCidade.length === 0) return;
+    const semIds = semCidade.map((l) => l.id);
+    const [enderecosLinhas, refsLinhas] = await Promise.all([
+      this.dados.query<
+        { place_id: string; line1: string | null; neighborhood: string | null; postal_code: string | null }[]
+      >(
+        "SELECT place_id, line1, neighborhood, postal_code FROM catalog.place_addresses WHERE place_id = ANY($1::uuid[]) ORDER BY id",
+        [semIds],
+      ),
+      this.dados.query<{ place_id: string; provider_metadata: unknown }[]>(
+        "SELECT place_id, provider_metadata FROM catalog.place_external_references WHERE place_id = ANY($1::uuid[]) ORDER BY id",
+        [semIds],
+      ),
+    ]);
+    const endPorLugar = new Map<string, string[]>();
+    for (const e of enderecosLinhas) {
+      const lista = endPorLugar.get(e.place_id) ?? [];
+      if (e.line1) lista.push(e.line1);
+      if (e.neighborhood) lista.push(e.neighborhood);
+      if (e.postal_code) lista.push(e.postal_code);
+      endPorLugar.set(e.place_id, lista);
+    }
+    const refPorLugar = new Map<string, { providerMetadata: Record<string, unknown> | null }[]>();
+    for (const r of refsLinhas) {
+      const lista = refPorLugar.get(r.place_id) ?? [];
+      lista.push({ providerMetadata: objeto(r.provider_metadata) });
+      refPorLugar.set(r.place_id, lista);
+    }
+    for (const linha of semCidade) {
+      const lat = numero(linha.latitude);
+      const lng = numero(linha.longitude);
+      if (lat == null || lng == null) continue;
+      const dica = dicaDeCidade(
+        ...(endPorLugar.get(linha.id) ?? []),
+        ...dicaDeCidadeDeReferencias(refPorLugar.get(linha.id)),
+      );
+      try {
+        const cidade = await this.cidadeMaisProxima(lat, lng, idioma, dica);
+        if (cidade) {
+          linha.city_id = cidade.id;
+          linha.city_name = cidade.name;
+          try { await this.atualizarCidadeSeVazia(linha.id, cidade.id); } catch {}
+        }
+      } catch {}
+    }
   }
 
   /** KAN-357: arquivados (status <> active) ou não listados, por id ou por place_id externo. */

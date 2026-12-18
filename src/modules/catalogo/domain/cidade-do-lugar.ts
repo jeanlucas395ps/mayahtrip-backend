@@ -62,6 +62,34 @@ export function dicaDeCidade(...partes: (string | null | undefined)[]): string |
   return textos.length > 0 ? textos.join(', ') : null;
 }
 
+/**
+ * KAN-179 (QA 11157): extrai displayName / endereço do provider_metadata das
+ * referências externas (OSM/Google) para usar como dica de município quando o
+ * endereço local só tem bairro (ex.: Vila Buenos Aires sem «São Paulo»).
+ */
+export function dicaDeCidadeDeReferencias(
+  refs?: { providerMetadata?: Record<string, unknown> | null }[] | null,
+): string[] {
+  const out: string[] = [];
+  for (const r of refs ?? []) {
+    const meta = r?.providerMetadata;
+    if (!meta || typeof meta !== 'object') continue;
+    for (const chave of ['displayName', 'cityName', 'formattedAddress', 'address']) {
+      const v = meta[chave];
+      if (typeof v === 'string' && v.trim().length > 0) out.push(v.trim());
+    }
+    const detalhe = meta['detalhe'];
+    if (detalhe && typeof detalhe === 'object') {
+      const d = detalhe as Record<string, unknown>;
+      for (const chave of ['formattedAddress', 'shortFormattedAddress', 'address']) {
+        const v = d[chave];
+        if (typeof v === 'string' && v.trim().length > 0) out.push(v.trim());
+      }
+    }
+  }
+  return out;
+}
+
 /** Distância equiretangular ao quadrado (graus²), a mesma do SQL. */
 export function distancia2(lat: number, lng: number, c: { latitude: number; longitude: number }): number {
   const dLat = c.latitude - lat;

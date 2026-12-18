@@ -1,4 +1,4 @@
-import { dicaDeCidade, nomeCidadeLocalizado } from '../domain/cidade-do-lugar';
+import { dicaDeCidade, dicaDeCidadeDeReferencias, nomeCidadeLocalizado } from '../domain/cidade-do-lugar';
 import { createHash } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigType } from '@nestjs/config';
@@ -373,7 +373,11 @@ export class CatalogoUseCase {
     if (lugar.cityId || lugar.latitude == null || lugar.longitude == null || !this.catalogo.cidadeMaisProxima) return lugar;
     let cidade: { id: string; name: string } | null = null;
     try {
-      const dica = dicaDeCidade(...(lugar.addresses ?? []).flatMap((e) => [e.line1, e.neighborhood, e.postalCode]));
+      // KAN-179 (QA 11157): combina endereço local + displayName do provider_metadata (OSM/Google).
+      const dica = dicaDeCidade(
+        ...(lugar.addresses ?? []).flatMap((e) => [e.line1, e.neighborhood, e.postalCode]),
+        ...dicaDeCidadeDeReferencias(lugar.externalReferences),
+      );
       cidade = dica
         ? await this.catalogo.cidadeMaisProxima(lugar.latitude, lugar.longitude, idioma, dica)
         : await this.catalogo.cidadeMaisProxima(lugar.latitude, lugar.longitude, idioma);
@@ -381,6 +385,13 @@ export class CatalogoUseCase {
       this.log.warn(`cidadeMaisProxima falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
     }
     if (!cidade) return lugar;
+    if (this.catalogo.atualizarCidadeSeVazia) {
+      try {
+        await this.catalogo.atualizarCidadeSeVazia(lugar.id, cidade.id);
+      } catch {
+        // persistência opcional
+      }
+    }
     return {
       ...lugar,
       cityId: cidade.id,
@@ -983,13 +994,28 @@ export class CatalogoUseCase {
 
     const externalIds = osmHits.map((h) => `${h.osmType}/${h.osmId}`);
     const jaNoBanco = await this.catalogo.idsPorOsm(externalIds);
-    const idsLocais = new Set(local.items.map((i) => i.id));
+    const itensLocais = local.items.map((i) => ({ ...i }));
+    const porIdLocal = new Map(itensLocais.map((i) => [i.id, i]));
+    const idsLocais = new Set(porIdLocal.keys());
 
     const extras: LugarBuscado[] = [];
     for (const hit of osmHits) {
       const externalId = `${hit.osmType}/${hit.osmId}`;
       const placeIdExistente = jaNoBanco.get(externalId);
-      if (placeIdExistente && idsLocais.has(placeIdExistente)) continue;
+      if (placeIdExistente && idsLocais.has(placeIdExistente)) {
+        const existente = porIdLocal.get(placeIdExistente);
+        if (existente && !existente.cityId) {
+          const cidade = await this.resolverCidade(hit.lat, hit.lng, ctx.idioma, dicaDeCidade(hit.cityName, hit.displayName));
+          if (cidade) {
+            existente.cityId = cidade.id;
+            existente.cityName = cidade.name;
+            if (this.catalogo.atualizarCidadeSeVazia) {
+              try { await this.catalogo.atualizarCidadeSeVazia(existente.id, cidade.id); } catch {}
+            }
+          }
+        }
+        continue;
+      }
 
       const placeId = placeIdExistente ?? idEstavelOsm(hit.osmType, hit.osmId);
       if (idsLocais.has(placeId) || extras.some((e) => e.id === placeId)) continue;
