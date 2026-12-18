@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   HttpException,
   HttpStatus,
   Inject,
@@ -84,6 +85,7 @@ export class MeuPerfilController {
   }
 
   @Get('avatar')
+  @Header('Cache-Control', 'private, max-age=300')
   async baixarMeu(@Req() request: RequestComConta, @Query('idioma') idioma?: string): Promise<StreamableFile> {
     const meu = await executar(() => this.perfil.meu(request.contaId), localeDe(idioma));
     return this.enviarAvatar(meu.usuario, request.contaId, localeDe(idioma));
@@ -122,6 +124,7 @@ export class MeuPerfilController {
   }
 
   @Get('cover')
+  @Header('Cache-Control', 'private, max-age=300')
   async baixarCapa(@Req() request: RequestComConta, @Query('idioma') idioma?: string): Promise<StreamableFile> {
     const meu = await executar(() => this.perfil.meu(request.contaId), localeDe(idioma));
     return this.enviarCapa(meu.usuario, request.contaId, localeDe(idioma));
@@ -149,6 +152,7 @@ export class PerfilPublicoController {
   }
 
   @Get('covers/defaults/:id')
+  @Header('Cache-Control', 'public, max-age=3600')
   async capaPadrao(@Param('id') id: string, @Query('idioma') idioma?: string): Promise<StreamableFile> {
     const arquivo = await executar(() => this.perfil.lerCapaPadrao(id), localeDe(idioma));
     return new StreamableFile(arquivo.bytes, { type: arquivo.mime });
@@ -164,6 +168,7 @@ export class PerfilPublicoController {
   }
 
   @Get(':username/avatar')
+  @Header('Cache-Control', 'private, max-age=300')
   async avatar(
     @Param('username') username: string,
     @Req() request: RequestComContaOpcional,
@@ -183,6 +188,7 @@ export class PerfilPublicoController {
   }
 
   @Get(':username/cover')
+  @Header('Cache-Control', 'private, max-age=300')
   async capa(
     @Param('username') username: string,
     @Req() request: RequestComContaOpcional,
