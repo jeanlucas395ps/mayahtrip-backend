@@ -99,7 +99,10 @@ export class NotificacaoUseCase {
               to_char(t.end_date, 'YYYY-MM-DD') AS end_date,
               (SELECT count(*) FROM travel.trip_participants p
                 WHERE p.trip_id = t.id AND p.removed_at IS NULL
-                AND (p.joined_at IS NOT NULL OR p.role = 'owner')) AS participants
+                AND NOT EXISTS (
+                  SELECT 1 FROM travel.trip_invitations i
+                  WHERE i.participant_id = p.id AND i.status = 'pending'
+                )) AS participants
          FROM travel.trips t
         WHERE t.id = $1`,
       [tripId],
