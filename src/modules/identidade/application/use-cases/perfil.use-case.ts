@@ -192,13 +192,19 @@ export class PerfilUseCase implements OnModuleDestroy {
 
   async lerAvatar(username: string, espectadorId: string | null): Promise<{ bytes: Buffer; mime: string }> {
     const perfil = await this.perfis.buscarPorUsername(username.replace(/^@+/, ''));
-    if (!perfil?.avatarStorageKey) throw new PerfilAusenteError();
+    const chaveAvatar = perfil?.avatarStorageKey?.trim();
+    if (!perfil || !chaveAvatar) throw new PerfilAusenteError();
     const relacao = await this.relacaoDeBloqueio(perfil, espectadorId);
     if (relacao === 'bloqueou') throw new PerfilAusenteError();
     if (relacao === 'nenhum' && !(await this.podeVerConteudo(perfil, espectadorId))) throw new PerfilAusenteError();
-    const cached = await this.lerFotoCache(perfil.avatarStorageKey);
+    const cached = await this.lerFotoCache(chaveAvatar);
     if (cached) return cached;
-    const arquivo = await this.armazenamento.ler(perfil.avatarStorageKey, this.opcoesUsers());
+    let arquivo: { bytes: Buffer; mime: string } | null = null;
+    try {
+      arquivo = await this.armazenamento.ler(chaveAvatar, this.opcoesUsers());
+    } catch {
+      throw new PerfilAusenteError();
+    }
     if (!arquivo) throw new PerfilAusenteError();
     await this.gravarFotoCache(perfil.avatarStorageKey, arquivo);
     return arquivo;
@@ -248,11 +254,17 @@ export class PerfilUseCase implements OnModuleDestroy {
 
   async lerCapa(username: string, espectadorId: string | null): Promise<{ bytes: Buffer; mime: string }> {
     const perfil = await this.perfis.buscarPorUsername(username.replace(/^@+/, ''));
-    if (!perfil?.coverStorageKey) throw new PerfilAusenteError();
+    const chaveCapa = perfil?.coverStorageKey?.trim();
+    if (!perfil || !chaveCapa) throw new PerfilAusenteError();
     if (!(await this.podeVerConteudo(perfil, espectadorId))) throw new PerfilAusenteError();
-    const cached = await this.lerFotoCache(perfil.coverStorageKey);
+    const cached = await this.lerFotoCache(chaveCapa);
     if (cached) return cached;
-    const arquivo = await this.armazenamento.ler(perfil.coverStorageKey, this.opcoesDaCapa(perfil.coverStorageKey));
+    let arquivo: { bytes: Buffer; mime: string } | null = null;
+    try {
+      arquivo = await this.armazenamento.ler(chaveCapa, this.opcoesDaCapa(chaveCapa));
+    } catch {
+      throw new PerfilAusenteError();
+    }
     if (!arquivo) throw new PerfilAusenteError();
     await this.gravarFotoCache(perfil.coverStorageKey, arquivo);
     return arquivo;
