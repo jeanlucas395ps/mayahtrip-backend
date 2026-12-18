@@ -152,4 +152,21 @@ describe('controllers de perfil (HTTP)', () => {
       expect((await http().get('/v1/profiles/covers/defaults/x')).status).toBe(400);
     });
   });
+
+  describe('KAN-280: Cache-Control nas imagens de perfil e capas', () => {
+    it('envia private, max-age=300 em /me/profile/avatar, /me/profile/cover e /profiles/:u/avatar', async () => {
+      perfil.meu.mockResolvedValue({ usuario: 'ana' });
+      perfil.lerAvatar.mockResolvedValue({ bytes: IMG, mime: 'image/jpeg' });
+      perfil.lerCapa.mockResolvedValue({ bytes: IMG, mime: 'image/jpeg' });
+      perfil.lerCapaPadrao.mockResolvedValue({ bytes: IMG, mime: 'image/jpeg' });
+      const r1 = await http().get('/v1/me/profile/avatar');
+      const r2 = await http().get('/v1/me/profile/cover');
+      const r3 = await http().get('/v1/profiles/ana/avatar');
+      const r4 = await http().get('/v1/profiles/covers/defaults/roma');
+      expect(r1.headers['cache-control']).toBe('private, max-age=300');
+      expect(r2.headers['cache-control']).toBe('private, max-age=300');
+      expect(r3.headers['cache-control']).toBe('private, max-age=300');
+      expect(r4.headers['cache-control']).toBe('public, max-age=3600');
+    });
+  });
 });
