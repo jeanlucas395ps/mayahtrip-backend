@@ -277,3 +277,55 @@ describe('NotificacaoUseCase', () => {
     });
   });
 });
+
+describe('NotificacaoUseCase — KAN-290 payload com ator (username + avatarUrl)', () => {
+  it('publicar comment.created com actorUserId resolve username e avatarUrl do autor', async () => {
+    const query = vi.fn().mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM identity.user_profiles')) return [{ username: 'bruno_qa', display_name: 'Bruno' }];
+      if (sql.includes('FROM identity.user_preferences')) return [{ locale: 'pt-BR', notification_channels: {} }];
+      if (sql.includes('FROM notification.notification_templates')) return [{ title_template: 'Novo comentário', body_template: '{{nome}} comentou na sua publicação' }];
+      if (sql.includes('INSERT INTO notification.notifications')) return [{ id: 'n-1' }];
+      return [];
+    });
+    const uc = new NotificacaoUseCase({ query } as never);
+    await uc.publicar('ana', 'comment.created', { nome: 'Bruno' }, { postId: 'p-1', actorUserId: 'u-bruno' });
+    const insertCall = query.mock.calls.find(([s]) => String(s).includes('INSERT INTO notification.notifications'));
+    expect(insertCall).toBeTruthy();
+    const payload = JSON.parse(insertCall![1][4]);
+    expect(payload).toMatchObject({
+      postId: 'p-1',
+      actorUserId: 'u-bruno',
+      nome: 'Bruno',
+      username: 'bruno_qa',
+      avatarUrl: '/v1/profiles/bruno_qa/avatar',
+    });
+  });
+
+  it('listar preenche username e avatarUrl para trip.invite.accepted antigo com inviteeUserId', async () => {
+    const query = vi.fn().mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM notification.notifications')) {
+        return [{
+          id: 'n-acc',
+          event_type: 'trip.invite.accepted',
+          title: 'Convite aceito',
+          message: 'Carla entrou na viagem Lisboa',
+          read_at: null,
+          created_at: '2026-12-18T12:00:00Z',
+          payload: { tripId: 't-1', inviteeUserId: 'u-carla' },
+        }];
+      }
+      if (sql.includes('FROM identity.user_profiles')) {
+        return [{ user_id: 'u-carla', username: 'carla_qa', display_name: 'Carla' }];
+      }
+      return [];
+    });
+    const uc = new NotificacaoUseCase({ query } as never);
+    const res = await uc.listar('ana');
+    expect(res.items[0].payload).toMatchObject({
+      tripId: 't-1',
+      username: 'carla_qa',
+      avatarUrl: '/v1/profiles/carla_qa/avatar',
+      nome: 'Carla',
+    });
+  });
+});
