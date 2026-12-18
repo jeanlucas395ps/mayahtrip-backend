@@ -324,4 +324,8 @@ export class RotaDto {
   @ValidateNested({ each: true })
   @Type(() => PontoRotaDto)
   points!: PontoRotaDto[];
+
+  @IsOptional()
+  @IsIn(['WALK', 'DRIVE'])
+  travelMode?: 'WALK' | 'DRIVE';
 }

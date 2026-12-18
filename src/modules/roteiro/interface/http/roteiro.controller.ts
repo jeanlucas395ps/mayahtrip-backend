@@ -220,10 +220,9 @@ export class RoteiroController {
     if (dto.points.length < 2) {
       throw new HttpException({ message: 'A rota precisa de pelo menos dois pontos.' }, HttpStatus.BAD_REQUEST);
     }
-    const rota = await calcularRotaGoogle(dto.points);
-    // KAN-337: Google indisponível → estimativa haversine (a pé 5 km/h) com fallback=true.
-    // O app mostra os pinos e um aviso em vez de tela vazia.
-    return rota ?? estimativaRotaFallback(dto.points);
+    const rota = await calcularRotaGoogle(dto.points, undefined, undefined, dto.travelMode);
+    // KAN-337 / KAN-285: Google indisponível → estimativa haversine por distância com fallback=true.
+    return rota ?? estimativaRotaFallback(dto.points, dto.travelMode);
   }
 
   @Post('stops/:stopId/done')
