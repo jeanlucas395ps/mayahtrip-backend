@@ -1019,6 +1019,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
       origin: 'user' | 'review';
       liked: boolean;
       saved: boolean;
+      following: boolean;
       likes: string;
       comments: string;
       views: string;
@@ -1029,6 +1030,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
               p.content, p.visibility::text AS visibility, p.origin::text AS origin,
               EXISTS (SELECT 1 FROM community.post_likes curtida WHERE curtida.post_id = p.id AND curtida.user_id = $1) AS liked,
               EXISTS (SELECT 1 FROM community.saved_posts salvo WHERE salvo.post_id = p.id AND salvo.user_id = $1) AS saved,
+              EXISTS (SELECT 1 FROM community.user_follows segue WHERE segue.follower_user_id = $1 AND segue.followed_user_id = p.user_id) AS following,
               (SELECT count(*) FROM community.post_likes curtida WHERE curtida.post_id = p.id)::text AS likes,
               (SELECT count(*) FROM community.comments comentario WHERE comentario.post_id = p.id AND comentario.deleted_at IS NULL)::text AS comments,
               (SELECT count(*) FROM community.post_views visualizacao WHERE visualizacao.post_id = p.id)::text AS views
@@ -1052,6 +1054,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
       origin: 'user' | 'review';
       liked: boolean;
       saved: boolean;
+      following: boolean;
       likes: string;
       comments: string;
       views: string;
@@ -1084,6 +1087,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
       origin: 'user' | 'review';
       liked: boolean;
       saved: boolean;
+      following: boolean;
       likes: string;
       comments: string;
       views: string;
@@ -1160,6 +1164,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
       origin: linha.origin,
       liked: linha.liked,
       saved: linha.saved,
+      following: Boolean(linha.following),
       likeCount: Number(linha.likes),
       commentCount: Number(linha.comments),
       viewCount: Number(linha.views),

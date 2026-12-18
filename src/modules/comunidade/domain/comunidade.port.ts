@@ -17,6 +17,8 @@ export interface PublicacaoLida {
   origin: 'user' | 'review';
   liked: boolean;
   saved: boolean;
+  /** KAN-314: true quando o leitor segue o autor do post. */
+  following?: boolean;
   likeCount: number;
   commentCount: number;
   /** Contador vitalício de views (KAN-147). */
