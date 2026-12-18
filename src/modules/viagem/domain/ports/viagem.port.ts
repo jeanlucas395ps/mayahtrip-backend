@@ -113,6 +113,7 @@ export interface DestinoLido {
 export interface ParticipanteLido {
   id: string;
   userId: string | null;
+  username?: string | null;
   displayName: string;
   partyKind: 'adult' | 'child';
   role: Papel | null;

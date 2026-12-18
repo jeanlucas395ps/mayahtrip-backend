@@ -157,7 +157,7 @@ describe('NotificacaoUseCase', () => {
     it('KAN-174 retrabalho: a consulta de participantes exige joined_at (exclui convite pendente)', async () => {
       rotasConvite([{ start_date: '2027-05-03', end_date: '2027-05-07', participants: '3' }]);
       await uc.publicarConviteViagem(convite);
-      expect(banco.executadas('FROM travel.trips')[0].sql).toMatch(/joined_at IS NOT NULL/i);
+      expect(banco.executadas('FROM travel.trips')[0].sql).toMatch(/trip_invitations.*pending/is);
       const parametros = banco.executadas('INSERT INTO notification.notifications')[0].parametros;
       expect(JSON.parse(parametros[4] as string).participantCount).toBe('3');
     });
@@ -327,5 +327,26 @@ describe('NotificacaoUseCase — KAN-290 payload com ator (username + avatarUrl)
       avatarUrl: '/v1/profiles/carla_qa/avatar',
       nome: 'Carla',
     });
+  });
+
+  it('KAN-362 AC-O5: resumoDaViagem conta todos os participantes ativos da viagem (não apenas joined_at/owner)', async () => {
+    const dados = { query: vi.fn() };
+    dados.query
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ start_date: '2027-02-10', end_date: '2027-02-12', participants: '3' }])
+      .mockResolvedValueOnce([{ locale: 'pt-BR', notification_channels: {} }])
+      .mockResolvedValueOnce([{ title_template: 'Convite', body_template: '{nome} convidou para {viagem}' }])
+      .mockResolvedValueOnce([{ id: 'n-1' }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
+    const uc = new NotificacaoUseCase(dados as never);
+    await uc.publicarConviteViagem({ inviteId: 'inv-1', tripId: 't-1', tripTitle: 'Lisboa', inviterName: 'Ana', invitedUserId: 'u-dest' });
+    const callResumo = dados.query.mock.calls.find((c) => String(c[0]).includes('FROM travel.trips'));
+    const sqlResumo = String(callResumo?.[0] ?? '');
+    expect(sqlResumo).toContain('FROM travel.trip_participants');
+    expect(sqlResumo).not.toContain('joined_at IS NOT NULL');
+    const insertCall = dados.query.mock.calls.find((c) => String(c[0]).includes('INSERT INTO notification.notifications'));
+    expect(JSON.parse(String(insertCall?.[1]?.[4]))).toMatchObject({ participantCount: '3' });
   });
 });

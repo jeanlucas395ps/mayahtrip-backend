@@ -53,6 +53,7 @@ interface LinhaParticipante {
   id: string;
   trip_id: string;
   user_id: string | null;
+  username: string | null;
   display_name: string;
   party_kind: 'adult' | 'child';
   role: Papel | null;
@@ -713,11 +714,12 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
       porViagem.set(destino.trip_id, lista);
     }
     const participantes = await this.dados.query<LinhaParticipante[]>(
-      `SELECT id, trip_id, user_id, display_name, party_kind::text AS party_kind, role::text AS role,
-              (joined_at IS NOT NULL) AS joined
-       FROM travel.trip_participants
-       WHERE trip_id = ANY($1::uuid[]) AND removed_at IS NULL
-       ORDER BY CASE WHEN role = 'owner' THEN 0 WHEN party_kind = 'child' THEN 2 ELSE 1 END, created_at, id`,
+      `SELECT p.id, p.trip_id, p.user_id, up.username, p.display_name, p.party_kind::text AS party_kind, p.role::text AS role,
+              (p.joined_at IS NOT NULL) AS joined
+       FROM travel.trip_participants p
+       LEFT JOIN identity.user_profiles up ON up.user_id = p.user_id
+       WHERE p.trip_id = ANY($1::uuid[]) AND p.removed_at IS NULL
+       ORDER BY CASE WHEN p.role = 'owner' THEN 0 WHEN p.party_kind = 'child' THEN 2 ELSE 1 END, p.created_at, p.id`,
       [linhas.map((linha) => linha.id)],
     );
     const pessoas = new Map<string, ParticipanteLido[]>();
@@ -726,6 +728,7 @@ export class ViagemPgRepositorio implements ViagemRepositorio {
       lista.push({
         id: pessoa.id,
         userId: pessoa.user_id,
+        username: pessoa.username ?? null,
         displayName: pessoa.display_name,
         partyKind: pessoa.party_kind,
         role: pessoa.role,
