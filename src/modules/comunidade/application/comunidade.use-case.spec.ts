@@ -125,7 +125,7 @@ describe('ComunidadeUseCase', () => {
   it('curtir avisa o autor só ao ativar e quando não é o próprio usuário', async () => {
     repo.curtir.mockResolvedValue({ authorId: 'autor' });
     await uc.curtir('u', 'p', true);
-    expect(avisos.publicar).toHaveBeenCalledWith('autor', 'post.liked', { nome: 'Ana' }, { postId: 'p' });
+    expect(avisos.publicar).toHaveBeenCalledWith('autor', 'post.liked', { nome: 'Ana' }, { postId: 'p', actorUserId: 'u', nome: 'Ana' });
     avisos.publicar.mockClear();
     await uc.curtir('u', 'p', false);
     repo.curtir.mockResolvedValue({ authorId: 'u' });
@@ -163,10 +163,10 @@ describe('ComunidadeUseCase', () => {
     repo.autorDaPublicacao.mockResolvedValue('dono');
     await uc.comentar('u', 'p', ' oi ', null);
     expect(repo.comentar).toHaveBeenCalledWith('u', 'p', 'oi', null);
-    expect(avisos.publicar).toHaveBeenLastCalledWith('dono', 'comment.created', { nome: 'Ana' }, { postId: 'p' });
+    expect(avisos.publicar).toHaveBeenLastCalledWith('dono', 'comment.created', { nome: 'Ana' }, { postId: 'p', actorUserId: 'u', nome: 'Ana' });
     repo.autorDoComentario.mockResolvedValue('pai');
     await uc.comentar('u', 'p', 'oi', 'c0');
-    expect(avisos.publicar).toHaveBeenLastCalledWith('pai', 'comment.reply', { nome: 'Ana' }, { postId: 'p' });
+    expect(avisos.publicar).toHaveBeenLastCalledWith('pai', 'comment.reply', { nome: 'Ana' }, { postId: 'p', actorUserId: 'u', nome: 'Ana' });
     avisos.publicar.mockClear();
     repo.autorDaPublicacao.mockResolvedValue('u');
     await uc.comentar('u', 'p', 'oi', null);

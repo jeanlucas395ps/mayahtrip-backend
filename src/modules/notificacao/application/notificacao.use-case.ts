@@ -87,7 +87,7 @@ export class NotificacaoUseCase {
       ownerId,
       'trip.invite.accepted',
       { nome: entrada.nome, viagem: entrada.viagem },
-      { tripId: entrada.tripId, inviteeUserId: entrada.inviteeUserId },
+      { tripId: entrada.tripId, inviteeUserId: entrada.inviteeUserId, actorUserId: entrada.inviteeUserId, nome: entrada.nome, viagem: entrada.viagem },
     );
   }
 
@@ -117,6 +117,7 @@ export class NotificacaoUseCase {
   }
 
   async publicar(userId: string, evento: EventoDeAviso, vars: Record<string, string>, payload: Record<string, string> = {}): Promise<void> {
+    const payloadEnriquecido = await this.enriquecerPayloadComAtor(payload, vars);
     const locais = await this.dados.query<{ locale: string; notification_channels: unknown }[]>(
       `SELECT locale, notification_channels FROM identity.user_preferences WHERE user_id = $1`,
       [userId],
@@ -138,7 +139,7 @@ export class NotificacaoUseCase {
       `INSERT INTO notification.notifications (user_id, event_type, title, message, payload)
        VALUES ($1, $2, $3, $4, $5::jsonb)
        RETURNING id`,
-      [userId, evento, title, message, JSON.stringify(payload)],
+      [userId, evento, title, message, JSON.stringify(payloadEnriquecido)],
     );
     const id = criadas[0].id;
     await this.dados.query(
@@ -171,6 +172,71 @@ export class NotificacaoUseCase {
     );
   }
 
+
+  /** KAN-290: inclui username e avatarUrl do ator (comentário, curtida, aceite de convite). */
+  private async enriquecerPayloadComAtor(
+    payload: Record<string, string>,
+    vars: Record<string, string>,
+  ): Promise<Record<string, string>> {
+    const out: Record<string, string> = { ...payload };
+    const atorId = (out.actorUserId || out.inviteeUserId || '').trim();
+    if (atorId && !out.nome && vars.nome) out.nome = vars.nome;
+    if (!out.username && atorId) {
+      try {
+        const linhas = await this.dados.query<{ username: string | null; display_name: string | null }[]>(
+          "SELECT username, display_name FROM identity.user_profiles WHERE user_id = $1 LIMIT 1",
+          [atorId],
+        );
+        const perfil = linhas?.[0];
+        if (perfil?.username) out.username = perfil.username.trim();
+        if (!out.nome && perfil?.display_name) out.nome = perfil.display_name.trim();
+      } catch {
+        // lookup opcional; não derruba a criação da notificação
+      }
+    }
+    if (out.username && !out.avatarUrl) {
+      out.avatarUrl = `/v1/profiles/${encodeURIComponent(out.username)}/avatar`;
+    }
+    return out;
+  }
+
+  /** KAN-290: retrocompatibilidade na listagem para notificações antigas com actorUserId/inviteeUserId sem username. */
+  private async enriquecerListaComAtores(items: AvisoLido[]): Promise<void> {
+    const idsFaltando = new Set<string>();
+    for (const item of items) {
+      const u = (item.payload.username || '').trim();
+      if (u && !item.payload.avatarUrl) {
+        item.payload.avatarUrl = `/v1/profiles/${encodeURIComponent(u)}/avatar`;
+      }
+      if (!u) {
+        const atorId = (item.payload.actorUserId || item.payload.inviteeUserId || '').trim();
+        if (atorId) idsFaltando.add(atorId);
+      }
+    }
+    if (idsFaltando.size === 0) return;
+    try {
+      const linhas = await this.dados.query<{ user_id: string; username: string | null; display_name: string | null }[]>(
+        "SELECT user_id, username, display_name FROM identity.user_profiles WHERE user_id = ANY($1::uuid[])",
+        [[...idsFaltando]],
+      );
+      const porId = new Map((linhas ?? []).map((l) => [l.user_id, l]));
+      for (const item of items) {
+        if (item.payload.username) continue;
+        const atorId = (item.payload.actorUserId || item.payload.inviteeUserId || '').trim();
+        const perfil = atorId ? porId.get(atorId) : undefined;
+        if (perfil?.username) {
+          item.payload.username = perfil.username.trim();
+          item.payload.avatarUrl = `/v1/profiles/${encodeURIComponent(item.payload.username)}/avatar`;
+        }
+        if (!item.payload.nome && perfil?.display_name) {
+          item.payload.nome = perfil.display_name.trim();
+        }
+      }
+    } catch {
+      // lookup opcional
+    }
+  }
+
   async listar(userId: string): Promise<ListaDeAvisos> {
     const linhas = await this.dados.query<
       {
@@ -199,6 +265,7 @@ export class NotificacaoUseCase {
       createdAt: new Date(linha.created_at).toISOString(),
       payload: normalizarPayload(linha.payload),
     }));
+    await this.enriquecerListaComAtores(items);
     const unreadCount = items.filter((i) => !i.read).length;
     return { items, unreadCount };
   }

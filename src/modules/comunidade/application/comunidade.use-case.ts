@@ -152,7 +152,8 @@ export class ComunidadeUseCase implements OnModuleDestroy {
   async curtir(userId: string, postId: string, ativo: boolean): Promise<PublicacaoLida | FalhaComunidade> {
     const curtida = await this.comunidade.curtir(userId, postId, ativo);
     if (ativo && typeof curtida !== 'string' && curtida.authorId !== userId) {
-      await this.avisos.publicar(curtida.authorId, 'post.liked', { nome: await this.comunidade.nomeDe(userId) }, { postId });
+      const nomeAtor = await this.comunidade.nomeDe(userId);
+      await this.avisos.publicar(curtida.authorId, 'post.liked', { nome: nomeAtor }, { postId, actorUserId: userId, nome: nomeAtor });
     }
     return curtida;
   }
@@ -185,7 +186,7 @@ export class ComunidadeUseCase implements OnModuleDestroy {
       const nome = await this.comunidade.nomeDe(userId);
       const destino = parentId ? await this.comunidade.autorDoComentario(parentId) : await this.comunidade.autorDaPublicacao(postId);
       if (destino && destino !== userId) {
-        await this.avisos.publicar(destino, parentId ? 'comment.reply' : 'comment.created', { nome }, { postId });
+        await this.avisos.publicar(destino, parentId ? 'comment.reply' : 'comment.created', { nome }, { postId, actorUserId: userId, nome });
       }
     }
     return lista;
