@@ -632,25 +632,37 @@ describe('MayaUseCase', () => {
     });
   });
 
-  describe('KAN-363: prompt padrão e título locale-aware', () => {
-    it('prompt padrão permite explicar criação de viagem (não usa NÃO crie viagem)', async () => {
+  describe('KAN-363: prompt sem recusa em ajuda do app e título pela pergunta do usuário', () => {
+    it('AC-O1/AC-O5: agente legado com "NÃO crie viagem" é normalizado e recebe orientação de ajuda do app', async () => {
       process.env.OPENAI_API_KEY = 'sk';
-      banco.quando('FROM maya.maya_model_configs WHERE is_active', [{ model_name: 'gpt-4o', configuration: null }]);
-      fetchFalso.mockResolvedValue(respostaOpenAi('Para criar uma viagem, toque no botão "+" na tela inicial.'));
+      banco.quando('FROM maya.maya_model_configs WHERE is_active', [
+        {
+          model_name: 'gpt-4o-mini',
+          configuration: {
+            prompts:
+              'Você é Maya.\nLIMITES: você só conversa. NÃO crie viagem, NÃO lance gasto e NÃO altere roteiro, mala nem documentos.',
+            maxTokens: 800,
+            temperature: 0.2,
+          },
+        },
+      ]);
+      fetchFalso.mockResolvedValue(respostaOpenAi('Para criar uma viagem, toque em "+ Criar viagem agora".'));
       await uc.conversar(USER, null, 'Como crio uma viagem?');
       const system = JSON.parse(fetchFalso.mock.calls[0][1].body).messages[0].content as string;
       expect(system).toContain('Você é Maya');
       expect(system).not.toMatch(/NÃO crie viagem/);
-      expect(system).toContain('pode explicar como fazer qualquer uma dessas coisas no app');
+      expect(system).toContain('NUNCA recuse');
+      expect(system).toContain('+ Criar viagem agora');
     });
 
-    it('título da conversa nova é gerado da resposta da IA, não da pergunta do usuário', async () => {
+    it('AC-O4/AC-O5: título da conversa nova reflete a pergunta do usuário e nunca é sobrescrito pela resposta da IA', async () => {
       process.env.OPENAI_API_KEY = 'sk';
-      fetchFalso.mockResolvedValue(respostaOpenAi('Para criar uma viagem, toque no botão + na tela inicial.'));
-      await uc.conversar(USER, null, 'How do I create a trip?');
-      const updateTitulo = banco.executadas('SET title = $2 WHERE id');
-      expect(updateTitulo).toHaveLength(1);
-      expect(updateTitulo[0].parametros[1]).toBe('Para criar uma viagem, toque no botão + na tela inicial.');
+      fetchFalso.mockResolvedValue(respostaOpenAi('Desculpe, texto longo da resposta da IA...'));
+      await uc.conversar(USER, null, 'Como crio uma viagem?');
+      const insertConv = banco.executadas('INSERT INTO maya.maya_conversations');
+      expect(insertConv).toHaveLength(1);
+      expect(insertConv[0].parametros[2]).toBe('Como crio uma viagem?');
+      expect(banco.executadas('SET title = $2 WHERE id')).toHaveLength(0);
     });
 
     it('conversa existente não sofre update de título', async () => {
