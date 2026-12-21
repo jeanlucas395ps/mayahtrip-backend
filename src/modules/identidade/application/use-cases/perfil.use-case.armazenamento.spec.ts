@@ -32,7 +32,7 @@ describe('PerfilUseCase — armazenamento', () => {
 
   it('trocar o avatar segue em frente mesmo se apagar o antigo falhar', async () => {
     perfis.buscarPorUsuario.mockResolvedValue(perfil({ avatarStorageKey: 'avatars/u1/antigo' }));
-    await expect(montar({ bucket: 'users', bucketPlaces: 'places' }).definirAvatar('u1', Buffer.from('x'), 'image/png')).resolves.toBeUndefined();
+    await expect(montar({ bucket: 'users', bucketPlaces: 'places' }).definirAvatar('u1', Buffer.from('x'), 'image/png')).resolves.toMatchObject({ avatarVersao: expect.any(String) });
     expect(armazenamento.apagar).toHaveBeenCalledWith('avatars/u1/antigo', { bucket: 'users' });
   });
 
@@ -67,5 +67,22 @@ describe('PerfilUseCase — armazenamento', () => {
     await expect(uc.lerCapaPadrao('roma_coliseu')).rejects.toBeInstanceOf(CapaPadraoInvalidaError);
     armazenamento.ler.mockResolvedValueOnce({ bytes: Buffer.from('ok'), mime: 'image/jpeg' });
     expect(await uc.lerCapaPadrao('roma_coliseu')).toEqual({ bytes: Buffer.from('ok'), mime: 'image/jpeg' });
+  });
+
+  it('KAN-411: definirAvatar retorna avatarVersao unico por upload e meu() expoe a mesma versao', async () => {
+    let salvo = perfil({ avatarStorageKey: null });
+    perfis.buscarPorUsuario.mockImplementation(async () => salvo);
+    perfis.salvar.mockImplementation(async (novo) => {
+      salvo = novo;
+    });
+    const uc = montar({ bucket: 'users', bucketPlaces: 'places' });
+
+    expect((await uc.meu('u1')).avatarVersao).toBeNull();
+    const r1 = await uc.definirAvatar('u1', Buffer.from('a'), 'image/jpeg');
+    const r2 = await uc.definirAvatar('u1', Buffer.from('b'), 'image/jpeg');
+    expect(r1.avatarVersao).toBeTruthy();
+    expect(r2.avatarVersao).toBeTruthy();
+    expect(r2.avatarVersao).not.toBe(r1.avatarVersao);
+    expect((await uc.meu('u1')).avatarVersao).toBe(r2.avatarVersao);
   });
 });

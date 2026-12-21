@@ -29,6 +29,7 @@ export interface PerfilVisivel {
   bio: string | null;
   visibilidade: 'publico' | 'privado';
   temAvatar: boolean;
+  avatarVersao: string | null;
   temCapa: boolean;
   capaPadraoId: string | null;
   conteudoVisivel: boolean;
@@ -166,7 +167,7 @@ export class PerfilUseCase implements OnModuleDestroy {
     return CAPAS_PADRAO.map(({ id, rotulo }) => ({ id, rotulo }));
   }
 
-  async definirAvatar(userId: string, bytes: Buffer, mime: string): Promise<void> {
+  async definirAvatar(userId: string, bytes: Buffer, mime: string): Promise<{ avatarVersao: string }> {
     if (bytes.length > LIMITE_AVATAR_BYTES) throw new AvatarInvalidoError('tamanho');
     const atual = await this.exigir(userId);
     let pronto: { bytes: Buffer; mime: string };
@@ -188,6 +189,7 @@ export class PerfilUseCase implements OnModuleDestroy {
     if (atual.avatarStorageKey && atual.avatarStorageKey !== chave) {
       await this.armazenamento.apagar(atual.avatarStorageKey, bucketUsers).catch(() => undefined);
     }
+    return { avatarVersao: extrairVersaoChave(chave)! };
   }
 
   async lerAvatar(username: string, espectadorId: string | null): Promise<{ bytes: Buffer; mime: string }> {
@@ -342,6 +344,7 @@ function visao(perfil: PerfilGravado, conteudoVisivel: boolean): PerfilVisivel {
       bio: null,
       visibilidade,
       temAvatar: false,
+      avatarVersao: null,
       temCapa: false,
       capaPadraoId: null,
       conteudoVisivel: false,
@@ -357,6 +360,7 @@ function visao(perfil: PerfilGravado, conteudoVisivel: boolean): PerfilVisivel {
     bio: perfil.bio,
     visibilidade,
     temAvatar: perfil.avatarStorageKey !== null,
+    avatarVersao: extrairVersaoChave(perfil.avatarStorageKey),
     temCapa: perfil.coverStorageKey !== null,
     capaPadraoId: idCapaPadraoDeChave(perfil.coverStorageKey ?? ''),
     conteudoVisivel: true,
@@ -368,4 +372,12 @@ export function visibilidadeDe(valor: 'publico' | 'privado' | undefined): Visibi
   if (valor === 'publico') return 'public';
   if (valor === 'privado') return 'private';
   return undefined;
+}
+
+function extrairVersaoChave(chave: string | null | undefined): string | null {
+  const limpa = chave?.trim();
+  if (!limpa) return null;
+  const partes = limpa.split('/');
+  const ultima = partes[partes.length - 1]?.trim();
+  return ultima && ultima.length > 0 ? ultima : null;
 }
