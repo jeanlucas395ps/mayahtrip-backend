@@ -139,7 +139,7 @@ export class ViagemUseCase implements OnModuleDestroy {
 
     const resultado = await this.viagens.atualizar(userId, viagemId, patch);
     if (resultado !== 'ok') return resultado;
-    await this.visitas.registrarDaViagem(viagemId);
+    await this.visitas.reconciliarViagem(viagemId);
     return (await this.viagens.ficha(userId, viagemId, idiomaDaRequisicao())) ?? 'ausente';
   }
 
@@ -196,16 +196,25 @@ export class ViagemUseCase implements OnModuleDestroy {
   async remover(userId: string, viagemId: string, participanteId: string): Promise<ViagemLida | FalhaViagem> {
     const resultado = await this.viagens.remover(userId, viagemId, participanteId);
     if (resultado !== 'ok') return resultado;
+    await this.visitas.reconciliarViagem(viagemId);
     return (await this.viagens.ficha(userId, viagemId, idiomaDaRequisicao())) ?? 'ausente';
   }
 
-  /** Soft-delete — só o dono (KAN-203). */
+  /** Soft-delete — só o dono (KAN-203). KAN-407: reconcilia mapa/números do perfil. */
   async excluir(userId: string, viagemId: string): Promise<'ok' | FalhaViagem> {
-    return this.viagens.excluir(userId, viagemId);
+    const resultado = await this.viagens.excluir(userId, viagemId);
+    if (resultado === 'ok') {
+      await this.visitas.reconciliarViagem(viagemId);
+    }
+    return resultado;
   }
 
   async sair(userId: string, viagemId: string): Promise<'ok' | FalhaViagem> {
-    return this.viagens.sair(userId, viagemId);
+    const resultado = await this.viagens.sair(userId, viagemId);
+    if (resultado === 'ok') {
+      await this.visitas.sincronizarViagensEncerradas(userId);
+    }
+    return resultado;
   }
 
   async publicar(userId: string, viagemId: string, visibility: 'private' | 'public'): Promise<ViagemLida | FalhaViagem> {

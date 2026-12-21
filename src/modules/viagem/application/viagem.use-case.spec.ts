@@ -30,7 +30,7 @@ describe('ViagemUseCase', () => {
     chaveDaCapa: vi.fn(),
     fichaPublica: vi.fn(),
   };
-  const visitas = { registrarDaViagem: vi.fn() };
+  const visitas = { registrarDaViagem: vi.fn(), reconciliarViagem: vi.fn(), sincronizarViagensEncerradas: vi.fn() };
   const arquivos = { guardar: vi.fn(), apagar: vi.fn(), ler: vi.fn() };
   const remetente = { enviarConvite: vi.fn() };
   const unsplash = { fotoExata: vi.fn() };
@@ -38,7 +38,7 @@ describe('ViagemUseCase', () => {
   let uc: ViagemUseCase;
 
   beforeEach(() => {
-    for (const mock of [...Object.values(viagens), ...Object.values(arquivos), visitas.registrarDaViagem, remetente.enviarConvite, unsplash.fotoExata, notificacoes.publicarConviteAceito]) mock.mockReset();
+    for (const mock of [...Object.values(viagens), ...Object.values(arquivos), visitas.registrarDaViagem, visitas.reconciliarViagem, visitas.sincronizarViagensEncerradas, remetente.enviarConvite, unsplash.fotoExata, notificacoes.publicarConviteAceito]) mock.mockReset();
     notificacoes.publicarConviteAceito.mockResolvedValue(undefined);
     viagens.nomesDasCidades.mockResolvedValue(new Map([['c1', 'Lisboa'], ['c2', 'Porto']]));
     viagens.teto.mockResolvedValue(null);
@@ -240,7 +240,7 @@ describe('ViagemUseCase', () => {
         durationDays: null,
         destinations: [{ cityId: 'c1', customName: null }, { cityId: null, customName: 'Sintra' }],
       });
-      expect(visitas.registrarDaViagem).toHaveBeenCalledWith('v');
+      expect(visitas.reconciliarViagem).toHaveBeenCalledWith('v');
     });
 
     it('KAN-176: só customName (Lisbon) e só cityId passam; destino vazio é destino', async () => {

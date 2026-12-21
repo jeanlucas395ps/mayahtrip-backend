@@ -143,6 +143,7 @@ export class VisitaTypeOrmRepositorio implements VisitaRepositorio {
       `SELECT t.id
        FROM travel.trips t
        WHERE t.deleted_at IS NULL
+         AND t.is_active
          AND t.end_date IS NOT NULL
          AND t.end_date < CURRENT_DATE
          AND (
@@ -177,16 +178,82 @@ export class VisitaTypeOrmRepositorio implements VisitaRepositorio {
     return this.remover('identity.user_visited_cities', 'city_id', userId, cidadeId);
   }
 
+  async removerVisitasDaViagem(tripId: string): Promise<string[]> {
+    return this.dados.transaction(async (tx) => {
+      const paises = await tx.query<{ user_id: string }[]>(
+        `DELETE FROM identity.user_visited_countries
+         WHERE visit_source = 'trip' AND trip_id = $1
+         RETURNING user_id`,
+        [tripId],
+      );
+      const cidades = await tx.query<{ user_id: string }[]>(
+        `DELETE FROM identity.user_visited_cities
+         WHERE visit_source = 'trip' AND trip_id = $1
+         RETURNING user_id`,
+        [tripId],
+      );
+      return [...new Set([...paises, ...cidades].map((linha) => linha.user_id))];
+    });
+  }
+
+  async limparVisitasOrfasDoUsuario(userId: string): Promise<void> {
+    const acessoEncerrado = `t.deleted_at IS NULL
+      AND t.is_active
+      AND t.end_date IS NOT NULL
+      AND t.end_date < CURRENT_DATE
+      AND (
+        t.owner_user_id = $1
+        OR EXISTS (
+          SELECT 1 FROM travel.trip_participants p
+          WHERE p.trip_id = t.id
+            AND p.user_id = $1
+            AND p.joined_at IS NOT NULL
+            AND p.removed_at IS NULL
+        )
+      )`;
+    await this.dados.transaction(async (tx) => {
+      await tx.query(
+        `DELETE FROM identity.user_visited_countries v
+         WHERE v.user_id = $1
+           AND v.visit_source = 'trip'
+           AND NOT EXISTS (
+             SELECT 1
+             FROM travel.trips t
+             JOIN travel.trip_destinations d ON d.trip_id = t.id
+             JOIN geography.cities ci ON ci.id = d.city_id
+             WHERE t.id = v.trip_id
+               AND ci.country_id = v.country_id
+               AND ${acessoEncerrado}
+           )`,
+        [userId],
+      );
+      await tx.query(
+        `DELETE FROM identity.user_visited_cities v
+         WHERE v.user_id = $1
+           AND v.visit_source = 'trip'
+           AND NOT EXISTS (
+             SELECT 1
+             FROM travel.trips t
+             JOIN travel.trip_destinations d ON d.trip_id = t.id
+             WHERE t.id = v.trip_id
+               AND d.city_id = v.city_id
+               AND ${acessoEncerrado}
+           )`,
+        [userId],
+      );
+    });
+  }
+
   async viagem(tripId: string): Promise<ViagemParaMapa | null> {
     const viagens = await this.dados.query<
-      { id: string; owner_user_id: string; encerrada: boolean; quando: string | null; deleted_at: string | null }[]
+      { id: string; owner_user_id: string; encerrada: boolean; quando: string | null; deleted_at: string | null; is_active: boolean }[]
     >(
-      `SELECT id, owner_user_id, (end_date < CURRENT_DATE) AS encerrada, end_date::text AS quando, deleted_at
+      `SELECT id, owner_user_id, (end_date < CURRENT_DATE) AS encerrada, end_date::text AS quando, deleted_at, is_active
        FROM travel.trips WHERE id = $1`,
       [tripId],
     );
     const viagem = viagens[0];
-    if (!viagem || viagem.deleted_at) return null;
+    if (!viagem || viagem.deleted_at || !viagem.is_active) return null;
     const destinos = await this.dados.query<{ city_id: string; country_id: string }[]>(
       `SELECT d.city_id, ci.country_id
        FROM travel.trip_destinations d
@@ -294,6 +361,7 @@ function chaveUnica(erro: unknown): boolean {
 /** $1 = userId. Países de viagens com fim ≥ hoje (próximas ou em curso), ainda não visitados. */
 function sqlFiltroPlanejado(): string {
   return `t.deleted_at IS NULL
+         AND t.is_active
          AND t.end_date IS NOT NULL
          AND t.end_date >= CURRENT_DATE
          AND (

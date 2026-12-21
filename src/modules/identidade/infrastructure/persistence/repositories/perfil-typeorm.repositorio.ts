@@ -110,9 +110,9 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
   async jornada(userId: string): Promise<JornadaDoPerfil> {
     const acesso = `(t.owner_user_id = $1 OR EXISTS (
       SELECT 1 FROM travel.trip_participants p
-      WHERE p.trip_id = t.id AND p.user_id = $1 AND p.removed_at IS NULL
+      WHERE p.trip_id = t.id AND p.user_id = $1 AND p.joined_at IS NOT NULL AND p.removed_at IS NULL
     ))`;
-    const encerrada = `t.deleted_at IS NULL AND t.is_active AND t.start_date IS NOT NULL AND CURRENT_DATE > t.end_date AND ${acesso}`;
+    const encerrada = `t.deleted_at IS NULL AND t.is_active AND t.end_date IS NOT NULL AND CURRENT_DATE > t.end_date AND ${acesso}`;
     const linhas = await this.dados.query<
       { seguidores: string; seguindo: string; posts: string; viagens: string; cidades: string; lugares: string; metros: string | null }[]
     >(
@@ -122,9 +122,20 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
          (SELECT count(*) FROM community.posts post
            WHERE post.user_id = $1 AND post.deleted_at IS NULL AND post.status = 'published') AS posts,
          (SELECT count(*) FROM travel.trips t WHERE t.deleted_at IS NULL AND t.is_active AND ${acesso}) AS viagens,
-         (SELECT count(DISTINCT d.city_id) FROM travel.trip_destinations d
+         (SELECT count(DISTINCT city_id) FROM (
+           SELECT vc.city_id
+           FROM identity.user_visited_cities vc
+           WHERE vc.user_id = $1
+             AND (
+               vc.visit_source = 'manual'
+               OR EXISTS (SELECT 1 FROM travel.trips t WHERE t.id = vc.trip_id AND ${encerrada})
+             )
+           UNION
+           SELECT d.city_id
+           FROM travel.trip_destinations d
            JOIN travel.trips t ON t.id = d.trip_id
-           WHERE d.city_id IS NOT NULL AND ${encerrada}) AS cidades,
+           WHERE d.city_id IS NOT NULL AND ${encerrada}
+         ) cidades_unificadas) AS cidades,
          (SELECT count(DISTINCT s.place_id)
            FROM itinerary.itinerary_stops s
            JOIN itinerary.itinerary_days dia ON dia.id = s.itinerary_day_id
@@ -152,11 +163,17 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
     };
   }
 
-  async jornadaPublica(userId: string, locale: string): Promise<JornadaPublica> {
+  async jornadaPublica(
+    userId: string,
+    locale: string,
+    opcoes?: { apenasPublicas?: boolean },
+  ): Promise<JornadaPublica> {
     // CTE `acesso`: viagens encerradas do usuário (dono ou participante).
+    // KAN-407: quando consultada por terceiros (apenasPublicas=true), exclui viagens privadas.
     // CTE `paises_base`: UNION de user_visited_countries (manual + sync) com
     //   trip_destinations direto — garante que viagens sem sync ainda aparecem.
     // CTE `cidades_por_pais`: mesmo padrão para a contagem de cidades.
+    const filtroVisibilidade = opcoes?.apenasPublicas ? "AND t.visibility = 'public'" : '';
     const linhas = await this.dados.query<
       { pais_id: string; iso2: string | null; nome: string; continente: string; cidades: string }[]
     >(
@@ -165,6 +182,7 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
          FROM travel.trips t
          WHERE t.deleted_at IS NULL
            AND t.is_active
+           ${filtroVisibilidade}
            AND t.end_date IS NOT NULL
            AND CURRENT_DATE > t.end_date
            AND (
