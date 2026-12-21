@@ -229,6 +229,8 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
          WHERE post_id = $1 AND deleted_at IS NULL`,
         [postId],
       );
+      await tx.query(`DELETE FROM community.post_likes WHERE post_id = $1`, [postId]);
+      await tx.query(`DELETE FROM community.saved_posts WHERE post_id = $1`, [postId]);
     });
     return 'ok';
   }
