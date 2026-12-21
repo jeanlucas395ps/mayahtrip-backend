@@ -187,9 +187,21 @@ export class AuthController {
   @Post('google')
   @HttpCode(HttpStatus.OK)
   async google(@Body(corpo(EntrarComGoogleDto)) dto: EntrarComGoogleDto): Promise<ParDeTokens> {
-    const resultado = await this.entrarComGoogle.executar(dto.token, dto.manterConectado !== false);
+    const manter = dto.manterConectado !== false;
+    const resultado = dto.tipoToken
+      ? await this.entrarComGoogle.executar(dto.token, manter, dto.tipoToken)
+      : await this.entrarComGoogle.executar(dto.token, manter);
     if (resultado.tipo === 'recusado') {
       throw new HttpException({ message: mensagem('entrarRecusado', 'pt-BR') }, HttpStatus.UNAUTHORIZED);
+    }
+
+    if (resultado.userId && resultado.email) {
+      try {
+        const avisos = this.moduleRef.get(NotificacaoUseCase, { strict: false });
+        await avisos.vincularConvitesPendentesDoEmail(resultado.userId, resultado.email);
+      } catch (erro) {
+        this.log.warn('Google: falha ao vincular convites pendentes: ' + (erro instanceof Error ? erro.message : String(erro)));
+      }
     }
 
     return resultado.tokens;

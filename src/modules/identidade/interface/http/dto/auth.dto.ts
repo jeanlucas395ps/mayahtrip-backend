@@ -59,6 +59,10 @@ export class EntrarComGoogleDto {
   token!: string;
 
   @IsOptional()
+  @IsIn(['id_token', 'access_token'])
+  tipoToken?: 'id_token' | 'access_token';
+
+  @IsOptional()
   @IsBoolean()
   manterConectado?: boolean;
 }
