@@ -4,11 +4,17 @@ import { Conta } from '../../domain/entities/conta.entity';
 import { CONTA_REPOSITORIO, ContaRepositorio } from '../../domain/ports/conta-repositorio.port';
 import { HASH_DE_SENHA, HashDeSenha } from '../../domain/ports/hash-de-senha.port';
 import { RELOGIO, Relogio } from '../../domain/ports/relogio.port';
-import { VALIDADOR_TOKEN_GOOGLE, ValidadorTokenGoogle } from '../../domain/ports/validador-token-google.port';
+import {
+  TipoTokenGoogle,
+  VALIDADOR_TOKEN_GOOGLE,
+  ValidadorTokenGoogle,
+} from '../../domain/ports/validador-token-google.port';
 import { Email } from '../../domain/value-objects/email.vo';
 import { ParDeTokens, SessaoDeAcesso } from '../sessao-de-acesso';
 
-export type ResultadoEntrar = { tipo: 'ok'; tokens: ParDeTokens } | { tipo: 'recusado' };
+export type ResultadoEntrar =
+  | { tipo: 'ok'; tokens: ParDeTokens; userId?: string; email?: string }
+  | { tipo: 'recusado' };
 
 @Injectable()
 export class EntrarComSenhaUseCase {
@@ -45,22 +51,29 @@ export class EntrarComGoogleUseCase {
     @Inject(SessaoDeAcesso) private readonly sessao: SessaoDeAcesso,
   ) {}
 
-  async executar(token: string, manterConectado: boolean): Promise<ResultadoEntrar> {
-    // Grill: Google só se flag/env habilitada (client id presente).
+  async executar(
+    token: string,
+    manterConectado: boolean,
+    tipoToken?: TipoTokenGoogle,
+  ): Promise<ResultadoEntrar> {
     const flag = (process.env.GOOGLE_SIGN_IN_ENABLED ?? '').trim().toLowerCase();
     const habilitado =
       flag === '1' ||
       flag === 'true' ||
       !!(process.env.GOOGLE_CLIENT_ID ?? '').trim() ||
+      !!(process.env.GOOGLE_WEB_CLIENT_ID ?? '').trim() ||
       !!(process.env.GOOGLE_IOS_CLIENT_ID ?? '').trim() ||
       !!(process.env.GOOGLE_ANDROID_CLIENT_ID ?? '').trim();
     if (!habilitado || flag === '0' || flag === 'false') {
-      this.logger.warn('Google recusado: sign-in desabilitado no ambiente');
+      this.logger.warn('Google recusado: reason=sign_in_disabled');
       return { tipo: 'recusado' };
     }
-    const perfil = await this.validador.validar(token);
+    const perfil =
+      tipoToken === 'access_token'
+        ? await this.validador.validar(token, 'access_token')
+        : await this.validador.validar(token);
     if (!perfil) {
-      this.logger.warn('Google recusado: token inválido ou audiência/e-mail não conferem');
+      this.logger.warn('Google recusado: reason=invalid_token');
       return { tipo: 'recusado' };
     }
 
@@ -70,7 +83,6 @@ export class EntrarComGoogleUseCase {
 
     let conta = porEmail;
     if (!conta) {
-      // Conta nova: sem senha, já confirmada (Google provou o e-mail).
       conta = Conta.criarPorGoogle({
         id: randomUUID(),
         nome: perfil.nome,
@@ -78,13 +90,18 @@ export class EntrarComGoogleUseCase {
         googleSub: perfil.sub,
         criadaEm: this.relogio.agora(),
       });
-      this.logger.log(`Google: criando conta confirmada para ${perfil.email}`);
+      this.logger.log('Google: criando conta confirmada');
     } else {
       conta.confirmarPorGoogle(perfil.sub);
-      this.logger.log(`Google: vinculando/confirmando conta existente ${perfil.email}`);
+      this.logger.log('Google: vinculando/confirmando conta existente');
     }
 
     await this.repositorio.salvar(conta);
-    return { tipo: 'ok', tokens: await this.sessao.emitir(conta.id, manterConectado) };
+    return {
+      tipo: 'ok',
+      tokens: await this.sessao.emitir(conta.id, manterConectado),
+      userId: conta.id,
+      email: conta.email.valor,
+    };
   }
 }
