@@ -1,8 +1,10 @@
 import { BadRequestException } from '@nestjs/common';
 import type { MulterOptions } from '@nestjs/platform-express/multer/interfaces/multer-options.interface';
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { memoryStorage } = require('multer') as { memoryStorage: () => MulterOptions['storage'] };
+import multer from 'multer';
+
+/** KAN-416 (rework): import ESM default — o projeto é "type": "module" (sem require). */
+const memoryStorage = () => multer.memoryStorage();
 
 /** Limite máximo de áudio para rascunho por voz: 2 MB (KAN-416 AC-O1/AC-O3). */
 export const LIMITE_AUDIO_VOZ_BYTES = 2 * 1024 * 1024;
