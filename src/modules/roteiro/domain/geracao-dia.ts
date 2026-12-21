@@ -18,6 +18,11 @@ export type AtividadeValida = {
   fromCity: string | null;
   toCity: string | null;
   transportMode: string | null;
+  /** KAN-332: campos de cartão de transporte/transfer. */
+  kind?: string | null;
+  endTime?: string | null;
+  originLabel?: string | null;
+  destinationLabel?: string | null;
 };
 
 export type DiaParseado = {
