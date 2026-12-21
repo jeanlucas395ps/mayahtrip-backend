@@ -1,5 +1,5 @@
 import type { AtividadeValida } from './geracao-dia';
-import { ajustarHorarios, ehCidadeDoDestino, mesmaCidade, paraMinutos } from './normalizacao-dia';
+import { ajustarHorarios, ehCidadeDoDestino, mesmaCidade, normalizarNomeCidadePtBr, paraMinutos } from './normalizacao-dia';
 
 /**
  * KAN-282 (QA 11139): o dia pertence à cidade planejada (itinerary_days.trip_destination_id).
@@ -33,7 +33,7 @@ export function restringirACidadeDoDia(
   if (muda && !transicao) {
     transicao = {
       time: '08:00',
-      title: `Transição para ${cidadeDoDia}`,
+      title: `Transição para ${normalizarNomeCidadePtBr(cidadeDoDia)}`,
       description: `Deslocamento de ${cidadeInicial} para ${cidadeDoDia}.`,
       city: cidadeInicial!,
       style: 'transporte',

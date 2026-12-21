@@ -1,3 +1,4 @@
+import { normalizarNomeCidadePtBr, normalizarTituloPtBr } from './normalizacao-dia';
 import { normalizarRitmo, tetoParadasPorDia } from './distribuicao-roteiro';
 import { cidadeNoHorario, mesmaCidade } from './normalizacao-dia';
 
@@ -122,9 +123,9 @@ export function validarAtividade(bruta: unknown, cityDoDia: string | null): Ativ
   const transition = eTransicao(item) || eParadaTransicao({ style, from_city: fromCity, to_city: toCity });
   return {
     time,
-    title: title.slice(0, 255),
+    title: normalizarTituloPtBr(title).slice(0, 255),
     description: texto(item.description),
-    city,
+    city: normalizarNomeCidadePtBr(city),
     style: transition ? 'transporte' : style,
     durationMinutes: duracaoEmMinutos(item.duration) ?? 90,
     estimatedCost: cost,
@@ -134,8 +135,8 @@ export function validarAtividade(bruta: unknown, cityDoDia: string | null): Ativ
     locationLat: coords?.lat ?? null,
     locationLng: coords?.lng ?? null,
     transition,
-    fromCity,
-    toCity,
+    fromCity: fromCity ? normalizarNomeCidadePtBr(fromCity) : null,
+    toCity: toCity ? normalizarNomeCidadePtBr(toCity) : null,
     transportMode: texto(item.mode ?? item.transport_mode ?? item.transportMode),
   };
 }
@@ -428,7 +429,7 @@ export function completarAteMinimo(
     if (horas.has(time)) continue;
     horas.add(time);
     // KAN-189: o bloco livre fica na cidade em que o viajante está naquele horário.
-    const cidadeDoBloco = cidadeNoHorario(resultado, time, cidade);
+    const cidadeDoBloco = normalizarNomeCidadePtBr(cidadeNoHorario(resultado, time, cidade));
     resultado.push({
       ...fallbackDiaLivre(cidadeDoBloco, cidadeDoBloco)[0],
       time,

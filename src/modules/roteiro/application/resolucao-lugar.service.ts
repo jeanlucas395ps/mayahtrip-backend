@@ -18,6 +18,7 @@ import {
   chaveCacheRoteiroLugar,
   comTimeout,
   consultasDoLugar,
+  contarTokensExtras,
   DISTANCIA_BATE_VOLTA_MAX_KM,
   distanciaMetros,
   ehCacheNegativo,
@@ -208,7 +209,7 @@ export class ResolucaoLugarService {
     if (doBd) {
       await this.gravarCache(chave, { placeId: doBd.placeId, googlePlaceId: doBd.googlePlaceId }, this.ttlPositivoSegundos);
       this.loggar(parada.id, 'catalog', 0, false);
-      await this.atualizarParada(parada.id, doBd.placeId, 'ready');
+      await this.atualizarParada(parada.id, doBd.placeId, 'ready', lat == null || lng == null ? { lat: doBd.lat, lng: doBd.lng } : null);
       return { stopId: parada.id, placeId: doBd.placeId, fonte: 'catalog', buscasGoogle: 0 };
     }
 
@@ -238,16 +239,23 @@ export class ResolucaoLugarService {
         const placeId = await this.persistirDoGoogle(google.lugar, cidade?.id ?? null);
         await this.gravarCache(chave, { placeId, googlePlaceId: google.lugar.placeId }, this.ttlPositivoSegundos);
         this.loggar(parada.id, 'google', google.buscas, false);
-        await this.atualizarParada(parada.id, placeId, 'ready');
+        await this.atualizarParada(parada.id, placeId, 'ready', lat == null || lng == null ? { lat: google.lugar.lat ?? null, lng: google.lugar.lng ?? null } : null);
         return { stopId: parada.id, placeId, fonte: 'google', buscasGoogle: google.buscas };
       } catch (erro) {
         this.log.warn(`Upsert lugar ${parada.id}: ${erro instanceof Error ? erro.message : String(erro)}`);
       }
     }
 
+    const coordsArea =
+      google.coordsFallback ??
+      (lat == null || lng == null
+        ? cidade && cidade.lat != null && cidade.lng != null
+          ? { lat: cidade.lat, lng: cidade.lng }
+          : null
+        : null);
     await this.gravarCache(chave, { notFound: true }, TTL_CACHE_NEGATIVO_SEGUNDOS);
     this.loggar(parada.id, 'not_found', google.buscas, false);
-    await this.atualizarParada(parada.id, null, 'not_found');
+    await this.atualizarParada(parada.id, null, 'not_found', coordsArea);
     return { stopId: parada.id, placeId: null, fonte: 'not_found', buscasGoogle: google.buscas };
   }
 
@@ -281,16 +289,19 @@ export class ResolucaoLugarService {
     lng: number | null,
     referencia: { lat: number | null; lng: number | null } | null = null,
     nomeCidade: string | null = null,
-  ): Promise<{ placeId: string; googlePlaceId: string | null } | null> {
+  ): Promise<{ placeId: string; googlePlaceId: string | null; lat: number | null; lng: number | null } | null> {
     const chaveNome = normalizarChaveLugar(nome);
     if (!chaveNome) return null;
     const linhas = await this.listarCandidatosCatalogo(nome, cityId, nomeCidade);
-    // KAN-192 (QA 10545): nome igual OU relevante («Café Majestic» ≈ «Majestic Café»); igualdade exata
-    // deixava lugares já no BD irem de novo ao Google. Nome idêntico tem prioridade.
+    // KAN-192 (QA 10545) + KAN-335: nome exato > menos tokens extras > proximidade.
     const equivalentes = linhas
       .filter((l) => lugarERelevante(nome, l.name, nomeCidade))
       .filter((l) => lugarPertoDaCidade(referencia, { lat: numero(l.latitude), lng: numero(l.longitude) }))
-      .sort((a, b) => Number(normalizarChaveLugar(b.name) === chaveNome) - Number(normalizarChaveLugar(a.name) === chaveNome));
+      .sort((a, b) => {
+        const ex = Number(normalizarChaveLugar(b.name) === chaveNome) - Number(normalizarChaveLugar(a.name) === chaveNome);
+        if (ex !== 0) return ex;
+        return contarTokensExtras(nome, a.name, nomeCidade) - contarTokensExtras(nome, b.name, nomeCidade);
+      });
     const comDistancia = equivalentes.filter((l) => {
       if (lat == null || lng == null) return true;
       const plat = numero(l.latitude);
@@ -303,11 +314,20 @@ export class ResolucaoLugarService {
       ? [...comDistancia].sort((a, b) => {
           const da = distanciaOpcional(lat, lng, a.latitude, a.longitude);
           const db = distanciaOpcional(lat, lng, b.latitude, b.longitude);
-          return Number(exato(b)) - Number(exato(a)) || da - db;
+          return (
+            Number(exato(b)) - Number(exato(a)) ||
+            contarTokensExtras(nome, a.name, nomeCidade) - contarTokensExtras(nome, b.name, nomeCidade) ||
+            da - db
+          );
         })
       : comDistancia)[0];
     if (!escolhido) return null;
-    return { placeId: escolhido.id, googlePlaceId: escolhido.google_place_id };
+    return {
+      placeId: escolhido.id,
+      googlePlaceId: escolhido.google_place_id,
+      lat: numero(escolhido.latitude),
+      lng: numero(escolhido.longitude),
+    };
   }
 
   private async listarCandidatosCatalogo(
@@ -380,7 +400,7 @@ export class ResolucaoLugarService {
     cidade: CidadeRef | null,
     cidadeDaParada: string | null,
     referencia: { lat: number | null; lng: number | null } | null = null,
-  ): Promise<{ lugar: ResultadoGooglePlace | null; buscas: number; soLonge?: boolean }> {
+  ): Promise<{ lugar: ResultadoGooglePlace | null; buscas: number; soLonge?: boolean; coordsFallback?: { lat: number; lng: number } | null }> {
     if (!this.google || consultas.length === 0) return { lugar: null, buscas: 0 };
     const biasLat = lat ?? cidade?.lat ?? null;
     const biasLng = lng ?? cidade?.lng ?? null;
@@ -403,8 +423,19 @@ export class ResolucaoLugarService {
         if (longe) relevantesLonge += 1;
         else relevantesNaoLonge += 1;
       }
-      return relevantes.find((item) => item.photoReference) ?? relevantes[0] ?? null;
+      if (relevantes.length === 0) return null;
+      const ordenados = [...relevantes].sort((a, b) => {
+        const ea = Math.min(...alvos.map((alvo) => contarTokensExtras(alvo, a.name, nomeCidade)));
+        const eb = Math.min(...alvos.map((alvo) => contarTokensExtras(alvo, b.name, nomeCidade)));
+        if (ea !== eb) return ea - eb;
+        const fa = a.photoReference ? 1 : 0;
+        const fb = b.photoReference ? 1 : 0;
+        if (fa !== fb) return fb - fa;
+        return (b.userRatingsTotal ?? 0) - (a.userRatingsTotal ?? 0);
+      });
+      return ordenados[0] ?? null;
     };
+    let coordsFallback: { lat: number; lng: number } | null = null;
 
     let buscas = 0;
     for (const [indice, query] of consultas.entries()) {
@@ -421,6 +452,17 @@ export class ResolucaoLugarService {
         TIMEOUT_BUSCA_MS,
       );
       const items = (texto?.items ?? []) as ResultadoGooglePlace[];
+      if (!coordsFallback) {
+        const geoNaCidade = items.find(
+          (item) =>
+            item.lat != null &&
+            item.lng != null &&
+            lugarPertoDaCidade(referencia, { lat: item.lat, lng: item.lng }),
+        );
+        if (geoNaCidade && geoNaCidade.lat != null && geoNaCidade.lng != null) {
+          coordsFallback = { lat: geoNaCidade.lat, lng: geoNaCidade.lng };
+        }
+      }
       const achado = escolher(items);
       if (achado) return { lugar: achado, buscas };
       if (indice === 0 && items.length === 0) {
@@ -440,7 +482,7 @@ export class ResolucaoLugarService {
         if (pertoAchado) return { lugar: pertoAchado, buscas };
       }
     }
-    return { lugar: null, buscas, soLonge: relevantesLonge > 0 && relevantesNaoLonge === 0 };
+    return { lugar: null, buscas, soLonge: relevantesLonge > 0 && relevantesNaoLonge === 0, coordsFallback };
   }
 
   /** KAN-153 (QA 10564): apaga a parada e as transferências que a referenciam. */
@@ -527,7 +569,24 @@ export class ResolucaoLugarService {
     return { id: hit.id, name: hit.name, lat: numero(hit.latitude), lng: numero(hit.longitude) };
   }
 
-  private async atualizarParada(id: string, placeId: string | null, status: 'ready' | 'not_found'): Promise<void> {
+  private async atualizarParada(
+    id: string,
+    placeId: string | null,
+    status: 'ready' | 'not_found',
+    coords?: { lat: number | null; lng: number | null } | null,
+  ): Promise<void> {
+    if (coords && coords.lat != null && coords.lng != null) {
+      await this.dados.query(
+        `UPDATE itinerary.itinerary_stops
+            SET place_id = $2,
+                enrichment_status = $3,
+                location_lat = COALESCE(location_lat, $4),
+                location_lng = COALESCE(location_lng, $5)
+          WHERE id = $1`,
+        [id, placeId, status, coords.lat, coords.lng],
+      );
+      return;
+    }
     await this.dados.query(
       `UPDATE itinerary.itinerary_stops
           SET place_id = $2, enrichment_status = $3
