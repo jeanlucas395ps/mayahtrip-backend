@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   LIMITE_AUDIO_VOZ_BYTES,
@@ -33,5 +35,10 @@ describe('audio-voz.multer (AC-O2 / AC-O3)', () => {
     // memoryStorage do multer tem _handleFile e _removeFile e não possui getDestination em disco
     expect(typeof (opts.storage as { _handleFile?: unknown })._handleFile).toBe('function');
     expect((opts.storage as { getDestination?: unknown }).getDestination).toBeUndefined();
+  });
+
+  it('KAN-416 rework: não usa require() (projeto ESM)', () => {
+    const fonte = readFileSync(resolve(__dirname, 'audio-voz.multer.ts'), 'utf8');
+    expect(fonte).not.toMatch(/\brequire\(/);
   });
 });
