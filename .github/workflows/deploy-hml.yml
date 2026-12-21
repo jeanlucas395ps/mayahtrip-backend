@@ -59,6 +59,12 @@ jobs:
       GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
       GOOGLE_PLACES_API_KEY: ${{ secrets.GOOGLE_PLACES_API_KEY }}
       GOOGLE_PLACES_CACHE_TTL_SECONDS: ${{ secrets.GOOGLE_PLACES_CACHE_TTL_SECONDS }}
+      # KAN-405: Sign in with Apple (secret vazio = omitido no .env)
+      APPLE_SIGN_IN_ENABLED: ${{ secrets.APPLE_SIGN_IN_ENABLED }}
+      APPLE_CLIENT_ID: ${{ secrets.APPLE_CLIENT_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_KEY_ID: ${{ secrets.APPLE_KEY_ID }}
+      APPLE_PRIVATE_KEY: ${{ secrets.APPLE_PRIVATE_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       LOG_GPT_ENABLED: "true"
       LOG_GOOGLE_ENABLED: "true"
@@ -137,4 +143,6 @@ jobs:
       - name: Deploy (mesmo script do manual)
         env:
           DEPLOY_ENV_FILE: ${{ github.workspace }}/.env.hml
+          # Vazio = mantém o REDIS_URL já presente no .env do servidor.
+          DEPLOY_REDIS_URL: ${{ secrets.DEPLOY_REDIS_URL }}
         run: ./scripts/deploy-teste.sh

@@ -207,6 +207,15 @@ info "3/7 Garantindo .env partilhado em $API_DIR/.env"
 # Manual: se não existir .env no servidor, copia local/.env.example; depois overlays.
 # .env fica FORA das releases e é symlinkado para cada release.
 TMP_ENV="$(mktemp)"
+# Redis: a URL (com senha) vem SÓ do ambiente — DEPLOY_REDIS_URL (secret no CI).
+# Sem ela, o REDIS_URL que já existe no .env do servidor é mantido (nunca hardcoded aqui).
+REDIS_URL_OVERRIDE="${DEPLOY_REDIS_URL:-}"
+REDIS_URL_B64=""
+if [[ -n "$REDIS_URL_OVERRIDE" ]]; then
+  REDIS_URL_B64="$(printf '%s' "$REDIS_URL_OVERRIDE" | base64 | tr -d '\n')"
+else
+  info "DEPLOY_REDIS_URL não definido: mantendo REDIS_URL do .env do servidor"
+fi
 if [[ -n "${DEPLOY_ENV_FILE:-}" ]]; then
   if [[ ! -f "$DEPLOY_ENV_FILE" ]]; then
     echo "DEPLOY_ENV_FILE=$DEPLOY_ENV_FILE não encontrado" >&2
@@ -226,8 +235,8 @@ else
 fi
 
 if [[ "$UPLOAD_ENV" == "1" ]]; then
-  python3 - "$TMP_ENV" <<'PY'
-import re, sys
+  DEPLOY_REDIS_URL="$REDIS_URL_OVERRIDE" python3 - "$TMP_ENV" <<'PY'
+import os, re, sys
 path = sys.argv[1]
 text = open(path).read()
 repl = {
@@ -238,7 +247,6 @@ repl = {
   "DB_USERNAME": "mayahtrip",
   "DB_PASSWORD": "mayahtrip",
   "DB_NAME": "mayahtrip",
-  "REDIS_URL": "redis://mayahtrip:M%40yahtr1pRed1s@127.0.0.1:6379",
   "PANEL_ORIGIN": "https://web.mayahtrip.com,https://admin-painel.mayahtrip.com,https://painel.mayahtrip.com",
   "CORS_ALLOWED_ORIGINS": "https://web.mayahtrip.com,https://admin-painel.mayahtrip.com,https://painel.mayahtrip.com",
   "KAFKA_BROKERS": "127.0.0.1:9092",
@@ -246,6 +254,9 @@ repl = {
   "KAFKA_GROUP_ID": "mayahtrip-notification",
   "KAFKA_TOPIC_TRIP_INVITE": "notification.trip_invite",
 }
+redis_url = os.environ.get("DEPLOY_REDIS_URL", "")
+if redis_url:
+    repl["REDIS_URL"] = redis_url
 for k, v in repl.items():
     if re.search(rf"^{k}=", text, flags=re.M):
         text = re.sub(rf"^{k}=.*$", f"{k}={v}", text, flags=re.M)
@@ -268,7 +279,18 @@ grep -q '^DB_HOST=' .env && sed -i 's/^DB_HOST=.*/DB_HOST=127.0.0.1/' .env || ec
 grep -q '^DB_NAME=' .env && sed -i 's/^DB_NAME=.*/DB_NAME=mayahtrip/' .env || echo 'DB_NAME=mayahtrip' >> .env
 grep -q '^DB_USERNAME=' .env && sed -i 's/^DB_USERNAME=.*/DB_USERNAME=mayahtrip/' .env || echo 'DB_USERNAME=mayahtrip' >> .env
 grep -q '^DB_PASSWORD=' .env && sed -i 's/^DB_PASSWORD=.*/DB_PASSWORD=mayahtrip/' .env || echo 'DB_PASSWORD=mayahtrip' >> .env
-grep -q '^REDIS_URL=' .env && sed -i 's|^REDIS_URL=.*|REDIS_URL=redis://mayahtrip:M%40yahtr1pRed1s@127.0.0.1:6379|' .env || echo 'REDIS_URL=redis://mayahtrip:M%40yahtr1pRed1s@127.0.0.1:6379' >> .env
+if [[ -n "$REDIS_URL_B64" ]]; then
+  REDIS_URL_B64="$REDIS_URL_B64" python3 - <<'PYR'
+import base64, os, re
+v = base64.b64decode(os.environ["REDIS_URL_B64"]).decode()
+t = open(".env").read()
+if re.search(r"^REDIS_URL=", t, flags=re.M):
+    t = re.sub(r"^REDIS_URL=.*$", lambda _m: "REDIS_URL=" + v, t, flags=re.M)
+else:
+    t = t.rstrip() + "\\nREDIS_URL=" + v + "\\n"
+open(".env", "w").write(t)
+PYR
+fi
 grep -q '^KAFKA_BROKERS=' .env && sed -i 's|^KAFKA_BROKERS=.*|KAFKA_BROKERS=127.0.0.1:9092|' .env || echo 'KAFKA_BROKERS=127.0.0.1:9092' >> .env
 grep -q '^KAFKA_CLIENT_ID=' .env && sed -i 's|^KAFKA_CLIENT_ID=.*|KAFKA_CLIENT_ID=mayahtrip-api|' .env || echo 'KAFKA_CLIENT_ID=mayahtrip-api' >> .env
 grep -q '^KAFKA_GROUP_ID=' .env && sed -i 's|^KAFKA_GROUP_ID=.*|KAFKA_GROUP_ID=mayahtrip-notification|' .env || echo 'KAFKA_GROUP_ID=mayahtrip-notification' >> .env

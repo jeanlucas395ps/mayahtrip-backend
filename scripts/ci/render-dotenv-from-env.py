@@ -43,6 +43,12 @@ KEYS = [
     "GOOGLE_MAPS_API_KEY",
     "GOOGLE_PLACES_API_KEY",
     "GOOGLE_PLACES_CACHE_TTL_SECONDS",
+    # KAN-405: Sign in with Apple. Vazios são omitidos (deploy não quebra sem secret).
+    "APPLE_SIGN_IN_ENABLED",
+    "APPLE_CLIENT_ID",
+    "APPLE_TEAM_ID",
+    "APPLE_KEY_ID",
+    "APPLE_PRIVATE_KEY",
     "OPENAI_API_KEY",
     # KAN-287: liga o log de chamadas (só o valor "true" grava no banco).
     "LOG_GPT_ENABLED",
@@ -106,6 +112,14 @@ KEYS = [
 ]
 
 
+def normalize_value(key: str, raw: str) -> str:
+    # KAN-405: chave PEM colada no secret com \n literal vira quebra real,
+    # para o dotenv não gerar barras extras ("\\n") dentro das aspas duplas.
+    if key.endswith("PRIVATE_KEY") and "\n" not in raw and "\\n" in raw:
+        return raw.replace("\\n", "\n")
+    return raw
+
+
 def format_value(raw: str) -> str:
     # Asaas e similares começam com $ — aspas simples evitam expansão.
     if raw.startswith("$") or "'" not in raw:
@@ -132,9 +146,12 @@ def main() -> int:
             continue
         val = os.environ[key]
         # GitHub às vezes injeta string vazia para secret ausente em alguns contextos
-        if val == "" and key.endswith(("_KEY", "_SECRET", "_PASSWORD", "_TOKEN", "PRIVATE_KEY")):
+        if val == "" and (
+            key.endswith(("_KEY", "_SECRET", "_PASSWORD", "_TOKEN", "PRIVATE_KEY"))
+            or key.startswith("APPLE_")
+        ):
             continue
-        lines.append(f"{key}={format_value(val)}")
+        lines.append(f"{key}={format_value(normalize_value(key, val))}")
         wrote += 1
     sys.stdout.write("\n".join(lines) + "\n")
     sys.stderr.write(f"render-dotenv: {wrote} keys\n")
