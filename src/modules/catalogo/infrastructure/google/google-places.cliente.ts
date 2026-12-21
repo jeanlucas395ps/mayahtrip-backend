@@ -307,6 +307,21 @@ export class GooglePlacesHttpCliente implements GooglePlacesCliente {
     return h;
   }
 
+  async buscarLocalidade(opcoes: {
+    query: string;
+    lat: number;
+    lng: number;
+    idioma: string;
+  }): Promise<ResultadoGooglePlace[]> {
+    if (!this.cfg.apiKey || !opcoes.query.trim()) return [];
+    return this.buscarBrutoIncluindoLocalidade({
+      query: opcoes.query.trim(),
+      lat: opcoes.lat,
+      lng: opcoes.lng,
+      idioma: opcoes.idioma || this.cfg.language,
+    });
+  }
+
   /** Uma página de text search sem filtrar locality (capa de cidade). */
   private async buscarBrutoIncluindoLocalidade(opcoes: {
     query: string;

@@ -85,4 +85,14 @@ export interface GooglePlacesCliente {
     lng: number | null;
     idioma: string;
   }): Promise<{ bytes: Buffer; mime: string } | null>;
+
+  /**
+   * KAN-430: Text Search que mantém locality. O `textSearch` do roteiro descarta cidade.
+   */
+  buscarLocalidade(opcoes: {
+    query: string;
+    lat: number;
+    lng: number;
+    idioma: string;
+  }): Promise<ResultadoGooglePlace[]>;
 }

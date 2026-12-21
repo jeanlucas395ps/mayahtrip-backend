@@ -101,17 +101,15 @@ export class GeografiaUseCase {
     const query = [cidade.cityName, cidade.countryName].filter(Boolean).join(', ');
     if (!query) return base;
     try {
-      const busca = await this.google.textSearch({
+      const hits = await this.google.buscarLocalidade({
         query,
         lat: cidade.latitude ?? 0,
         lng: cidade.longitude ?? 0,
         idioma: idiomaEfetivo,
-        page: 1,
-        pageSize: 5,
       });
       const hit =
-        busca.items.find((item) => item.types.includes('locality') || item.primaryType === 'locality') ??
-        busca.items[0];
+        hits.find((item) => item.types.includes('locality') || item.primaryType === 'locality') ??
+        hits[0];
       if (!hit) return base;
       const detalhe = await this.google.detalhes(hit.placeId, idiomaEfetivo);
       const fonte = detalhe ?? hit;
