@@ -866,6 +866,26 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
         }),
       );
     }
+    const placeIds = [...new Set(paradas.map((p) => p.place_id).filter((id): id is string => !!id))];
+    const horariosPorLugar = new Map<string, { weekday: number; open: string | null; close: string | null; closed: boolean }[]>();
+    if (placeIds.length > 0) {
+      const linhasHorario = await tx
+        .query<{ place_id: string; weekday: number; opening_time: string | null; closing_time: string | null; is_closed: boolean }[]>(
+          'SELECT place_id, weekday, opening_time::text AS opening_time, closing_time::text AS closing_time, is_closed FROM catalog.place_opening_hours WHERE place_id = ANY($1::uuid[]) ORDER BY place_id, weekday, id',
+          [placeIds],
+        )
+        .catch(() => []);
+      for (const h of linhasHorario ?? []) {
+        const lista = horariosPorLugar.get(h.place_id) ?? [];
+        lista.push({
+          weekday: Number(h.weekday),
+          open: h.opening_time ? String(h.opening_time).slice(0, 5) : null,
+          close: h.closing_time ? String(h.closing_time).slice(0, 5) : null,
+          closed: Boolean(h.is_closed),
+        });
+        horariosPorLugar.set(h.place_id, lista);
+      }
+    }
     const days: DiaLido[] = dias.map((dia) => ({
       id: dia.id,
       dayNumber: dia.day_number,
@@ -882,6 +902,10 @@ export class RoteiroPgRepositorio implements RoteiroRepositorio {
           const lida = paradaDe(parada);
           const lodging = hospedagemPorParada.get(parada.id);
           if (lodging) lida.lodging = lodging;
+          if (parada.place_id) {
+            const oh = horariosPorLugar.get(parada.place_id);
+            if (oh && oh.length > 0) lida.openingHours = oh;
+          }
           return lida;
         }),
       transfers: deslocamentos.filter((item) => item.itinerary_day_id === dia.id).map(deslocamentoDe),
