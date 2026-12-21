@@ -38,8 +38,13 @@ describe('MalaUseCase', () => {
       expect(repo.adicionar).toHaveBeenCalledWith('u', 'v', 'p', { name: 'Meia', quantity: 4, notes: null });
     });
 
-    it('KAN-345: lote apara nomes e descarta item vazio', async () => {
-      await uc.adicionarLote('u', 'v', 'p', [{ name: '  Guarda-chuva ' }, { name: '   ' }, { name: 'Garrafa', notes: '  ' }]);
+    it('KAN-345: lote apara nomes, descarta item vazio e deduplica sem diferenciar caixa', async () => {
+      await uc.adicionarLote('u', 'v', 'p', [
+        { name: '  Guarda-chuva ' },
+        { name: 'guarda-chuva' },
+        { name: '   ' },
+        { name: 'Garrafa', notes: '  ' },
+      ]);
       expect(repo.adicionarLote).toHaveBeenCalledWith('u', 'v', 'p', [
         { name: 'Guarda-chuva', quantity: 1, notes: null },
         { name: 'Garrafa', quantity: 1, notes: null },
@@ -61,6 +66,14 @@ describe('MalaUseCase', () => {
       repo.lerCacheSugestoes.mockResolvedValue({ fingerprint: impressaoDaMala(porto), items });
       await expect(uc.sugerir('u', 'v')).resolves.toEqual({ items });
       expect(repo.gravarCacheSugestoes).not.toHaveBeenCalled();
+    });
+
+    it('KAN-345: regenera sugestões se o cache com mesma impressão estiver vazio', async () => {
+      repo.contexto.mockResolvedValue(porto);
+      repo.lerCacheSugestoes.mockResolvedValue({ fingerprint: impressaoDaMala(porto), items: [] });
+      const resposta = await uc.sugerir('u', 'v');
+      expect(resposta).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ name: 'Guarda-chuva compacto' })]) });
+      expect(repo.gravarCacheSugestoes).toHaveBeenCalled();
     });
 
     it('regenera quando o destino muda a impressão', async () => {
