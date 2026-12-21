@@ -153,7 +153,17 @@ export class MalaPgRepositorio implements MalaRepositorio {
     );
     if (grupos.length === 0) return 'categoria';
     await this.dados.transaction(async (tx) => {
+      const existentes = await tx.query<{ nome: string }[]>(
+        `SELECT LOWER(TRIM(name)) AS nome
+         FROM organization.trip_packing_items
+         WHERE trip_id = $1 AND participant_id = $2 AND deleted_at IS NULL`,
+        [viagemId, participanteId],
+      );
+      const jaNaMala = new Set(existentes.map((linha) => linha.nome));
       for (const item of itens) {
+        const chave = item.name.trim().toLowerCase();
+        if (jaNaMala.has(chave)) continue;
+        jaNaMala.add(chave);
         await tx.query(
           `INSERT INTO organization.trip_packing_items (trip_id, participant_id, category_id, name, quantity, notes)
            VALUES ($1, $2, $3, $4, $5, $6)`,

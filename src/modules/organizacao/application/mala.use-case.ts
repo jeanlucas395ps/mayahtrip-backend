@@ -22,7 +22,9 @@ export class MalaUseCase {
     if (contexto === 'ausente') return 'ausente';
     const impressao = impressaoDaMala(contexto);
     const cache = await this.malas.lerCacheSugestoes(viagemId);
-    if (cache?.fingerprint === impressao) return { items: cache.items };
+    if (cache?.fingerprint === impressao && Array.isArray(cache.items) && cache.items.length > 0) {
+      return { items: cache.items };
+    }
     const items = sugerirMala(contexto);
     await this.malas.gravarCacheSugestoes(viagemId, impressao, items);
     return { items };
@@ -39,7 +41,16 @@ export class MalaUseCase {
   }
 
   adicionarLote(userId: string, viagemId: string, participanteId: string, entradas: EntradaDeItem[]): Promise<MalasLidas | FalhaMala> {
-    const itens = entradas.map(itemNovo).filter((item): item is ItemMalaNovo => item !== null);
+    const vistos = new Set<string>();
+    const itens: ItemMalaNovo[] = [];
+    for (const entrada of entradas) {
+      const item = itemNovo(entrada);
+      if (!item) continue;
+      const chave = item.name.toLowerCase();
+      if (vistos.has(chave)) continue;
+      vistos.add(chave);
+      itens.push(item);
+    }
     if (itens.length === 0) return Promise.resolve('sumido');
     return this.malas.adicionarLote(userId, viagemId, participanteId, itens);
   }
