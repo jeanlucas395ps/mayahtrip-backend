@@ -63,6 +63,10 @@ export interface LugarBuscado {
   skeleton?: boolean;
   /** `place_id` Google (quando source = google_places). */
   googlePlaceId?: string | null;
+  /** KAN-408: tipo hierárquico de entidade na pesquisa. */
+  entityType?: 'pais' | 'estado' | 'cidade' | 'ponto_turistico' | 'experiencia_estabelecimento';
+  /** KAN-408: rótulo legível do tipo (ex.: País, Estado, Cidade, Ponto turístico, Restaurante). */
+  entityTypeLabel?: string;
   /** Referência da 1ª foto Google (capa via proxy). */
   googlePhotoReference?: string | null;
 }
@@ -244,6 +248,8 @@ export interface CatalogoRepositorio {
   atualizarCidadeSeVazia?(placeId: string, cityId: string): Promise<void>;
   /** KAN-357: dos ids/place_ids externos dados, os arquivados ou não listados no catálogo. */
   ocultos?(ids: string[], externos: string[]): Promise<{ ids: Set<string>; externos: Set<string> }>;
+  /** KAN-408: busca países, estados/regiões e cidades no schema geography para ordenação hierárquica. */
+  buscarEntidadesGeograficas?(termo: string, idioma: IdiomaCatalogo): Promise<LugarBuscado[]>;
   /** KAN-358: salva ou remove o lugar dos favoritos do usuário. */
   salvarLugar(userId: string, placeId: string, salvar: boolean): Promise<void>;
   /** KAN-358: retorna true se o usuário já salvou este lugar. */
