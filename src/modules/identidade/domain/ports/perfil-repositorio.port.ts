@@ -31,6 +31,7 @@ export interface ResumoPaisJornada {
   bandeira: string;
   continente: string;
   cidades: number;
+  nomesCidades: string[];
 }
 
 /** KAN-383. Dados do cartão de jornada público (somente viagens encerradas). */

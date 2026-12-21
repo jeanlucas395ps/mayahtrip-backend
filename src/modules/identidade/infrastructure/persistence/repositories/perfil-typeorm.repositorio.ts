@@ -175,7 +175,7 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
     // CTE `cidades_por_pais`: mesmo padrão para a contagem de cidades.
     const filtroVisibilidade = opcoes?.apenasPublicas ? "AND t.visibility = 'public'" : '';
     const linhas = await this.dados.query<
-      { pais_id: string; iso2: string | null; nome: string; continente: string; cidades: string }[]
+      { pais_id: string; iso2: string | null; nome: string; continente: string; cidades: string; nomes_cidades: string[] | null }[]
     >(
       `WITH acesso AS (
          SELECT t.id AS trip_id
@@ -212,7 +212,16 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
          WHERE td.city_id IS NOT NULL
        ),
        cidades_por_pais AS (
-         SELECT country_id, COUNT(DISTINCT city_id) AS n
+         SELECT
+           x.country_id,
+           COUNT(DISTINCT x.city_id) AS n,
+           COALESCE(
+             ARRAY_AGG(
+               DISTINCT COALESCE(trc.translated_name, ci.name)
+               ORDER BY COALESCE(trc.translated_name, ci.name)
+             ),
+             ARRAY[]::text[]
+           ) AS nomes_cidades
          FROM (
            SELECT ci.country_id, vc.city_id
            FROM identity.user_visited_cities vc
@@ -229,14 +238,18 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
            JOIN geography.cities ci ON ci.id = td.city_id
            WHERE td.city_id IS NOT NULL
          ) x
-         GROUP BY country_id
+         JOIN geography.cities ci ON ci.id = x.city_id
+         LEFT JOIN geography.geographic_translations trc
+           ON trc.entity_type = 'city' AND trc.entity_id = ci.id AND trc.locale = $2
+         GROUP BY x.country_id
        )
        SELECT
          pb.country_id AS pais_id,
          c.iso2,
          COALESCE(tr.translated_name, c.name) AS nome,
          COALESCE(tcont.translated_name, cont.name, 'Outros') AS continente,
-         COALESCE(cpp.n, 0) AS cidades
+         COALESCE(cpp.n, 0) AS cidades,
+         COALESCE(cpp.nomes_cidades, ARRAY[]::text[]) AS nomes_cidades
        FROM paises_base pb
        JOIN geography.countries c ON c.id = pb.country_id
        LEFT JOIN geography.continents cont ON cont.id = c.continent_id
@@ -256,6 +269,7 @@ export class PerfilTypeOrmRepositorio implements PerfilRepositorio {
       bandeira: bandeiraDe(l.iso2),
       continente: l.continente,
       cidades: Number(l.cidades),
+      nomesCidades: Array.isArray(l.nomes_cidades) ? l.nomes_cidades : [],
     }));
 
     const continentes = new Set(resumoPaises.map((p) => p.continente)).size;
