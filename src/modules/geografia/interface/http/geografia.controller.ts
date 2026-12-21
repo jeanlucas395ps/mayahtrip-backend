@@ -53,6 +53,11 @@ export class GeografiaController {
     return this.geografia.destinos(q, idioma, page, pageSize);
   }
 
+  @Get('cities/:id/google')
+  googleDaCidade(@Param('id') id: string, @Query('idioma') idioma?: string) {
+    return executar(() => this.geografia.googleDaCidade(id, idioma));
+  }
+
   @Get('cities/:id/cover')
   async capaCidade(
     @Param('id') id: string,
