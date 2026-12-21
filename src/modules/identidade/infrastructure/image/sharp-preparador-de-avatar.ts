@@ -33,11 +33,12 @@ export class SharpPreparadorDeAvatar implements PreparadorDeAvatar {
   }
 }
 
-async function resolverFormato(bytes: Buffer, mime: string): Promise<'jpeg' | 'png' | 'webp' | null> {
+async function resolverFormato(bytes: Buffer, mime: string): Promise<'jpeg' | 'png' | 'webp' | 'heif' | null> {
   const m = (mime || '').toLowerCase().trim();
   if (m === 'image/png') return 'png';
   if (m === 'image/jpeg' || m === 'image/jpg') return 'jpeg';
   if (m === 'image/webp') return 'webp';
+  if (m === 'image/heic' || m === 'image/heif') return 'heif';
 
   // Flutter web / alguns pickers mandam application/octet-stream — sniff pelo buffer.
   try {
@@ -45,6 +46,7 @@ async function resolverFormato(bytes: Buffer, mime: string): Promise<'jpeg' | 'p
     if (meta.format === 'png') return 'png';
     if (meta.format === 'jpeg') return 'jpeg';
     if (meta.format === 'webp') return 'webp';
+    if (meta.format === 'heif') return 'heif';
   } catch {
     return null;
   }

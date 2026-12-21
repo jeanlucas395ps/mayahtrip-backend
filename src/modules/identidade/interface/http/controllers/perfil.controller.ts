@@ -77,14 +77,20 @@ export class MeuPerfilController {
     @Req() request: RequestComConta,
     @UploadedFile() arquivo: { buffer?: Buffer; mimetype?: string; size?: number; originalname?: string } | undefined,
     @Query('idioma') idioma?: string,
-  ): Promise<{ mensagem: string }> {
+  ): Promise<{ mensagem: string; avatarVersao?: string }> {
     const locale = localeDe(idioma);
     if (!arquivo?.buffer?.length) {
       throw new HttpException({ message: mensagemPerfil('avatarTipo', locale) }, HttpStatus.BAD_REQUEST);
     }
     const mime = mimeDeUpload(arquivo);
-    await executar(() => this.perfil.definirAvatar(request.contaId, arquivo.buffer as Buffer, mime), locale);
-    return { mensagem: mensagemPerfil('fotoAtualizada', locale) };
+    const resultado = await executar(
+      () => this.perfil.definirAvatar(request.contaId, arquivo.buffer as Buffer, mime),
+      locale,
+    );
+    return {
+      mensagem: mensagemPerfil('fotoAtualizada', locale),
+      ...(resultado?.avatarVersao ? { avatarVersao: resultado.avatarVersao } : {}),
+    };
   }
 
   @Get('avatar')
