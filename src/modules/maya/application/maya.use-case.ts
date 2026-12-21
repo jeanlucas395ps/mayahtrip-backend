@@ -14,7 +14,7 @@ import {
   temPlaceholders,
 } from '../domain/contexto-maya';
 import { normalizarRitmo } from '../../roteiro/domain/distribuicao-roteiro';
-import { TIMEOUT_MAYA_DRAWER_S } from '../../admin/infrastructure/persistence/seeds/agente-maya-drawer';
+import { PROMPT_MAYA_DRAWER_LEGADO_LIMITES, PROMPT_MAYA_DRAWER_LIMITES_ATUAL, TIMEOUT_MAYA_DRAWER_S } from '../../admin/infrastructure/persistence/seeds/agente-maya-drawer';
 import { BlocoMaya, formatarRespostaMaya, textoPlano, tituloAutomatico } from './maya-format';
 
 export interface Agente {
@@ -74,6 +74,21 @@ Sua função é aconselhar, responder perguntas sobre o app e sugerir destinos, 
 Você não executa ações no app diretamente: não cria viagens, não lança gastos, não altera roteiros, malas nem documentos — mas pode explicar como fazer qualquer uma dessas coisas no app.
 Responda no idioma de quem pergunta. Tom amigável e prático.
 Se faltar contexto da viagem, peça um esclarecimento curto.`;
+
+/** KAN-363: orientação explícita sobre recursos do app para evitar recusas em perguntas de ajuda. */
+const PROMPT_AJUDA_APP = `ORIENTAÇÃO SOBRE O APP MAYAHTRIP
+- Quando o usuário perguntar como usar qualquer recurso do app (ex.: "Como crio uma viagem?", "Como divido os gastos?", "Como convido amigos?"), responda de forma acolhedora, clara e passo a passo.
+- NUNCA recuse nem diga "Desculpe, não posso ajudar a criar uma viagem". Você não executa a ação automaticamente pelo chat, mas SEMPRE explica como o usuário faz no app:
+  • Criar viagem: tocar em "+ Criar viagem agora" (ou no botão "+" na tela inicial/Viagens), escolher destino(s), datas, número de viajantes, ritmo e orçamento para gerar o roteiro dia a dia.
+  • Dividir gastos: abrir a viagem → aba Gastos → adicionar despesa com valor, moeda e participantes.
+  • Convidar pessoas: abrir a viagem → "Quem planeja junto" / Compartilhar para enviar o convite.`;
+
+function normalizarPromptAgente(prompt: string): string {
+  if (prompt.includes(PROMPT_MAYA_DRAWER_LEGADO_LIMITES)) {
+    return prompt.replace(PROMPT_MAYA_DRAWER_LEGADO_LIMITES, PROMPT_MAYA_DRAWER_LIMITES_ATUAL);
+  }
+  return prompt;
+}
 
 const PROMPT_FORMATO = `FORMATO DA RESPOSTA
 - Responda no idioma do usuário.
@@ -236,7 +251,6 @@ export class MayaUseCase {
     const plano = await this.planoDe(userId);
     if (!(await this.dentroDaCota(userId, plano))) return 'cota';
     let conversa = conversationId;
-    let novaConversa = false;
     let tripDaConversa: string | null = tripId;
     if (!conversa) {
       // KAN-197 AC-O5: viagem alheia → 404 sem gravar nada.
@@ -252,7 +266,6 @@ export class MayaUseCase {
           [userId, tripId, tituloAutomatico(content)],
         );
         conversa = criadas[0].id;
-        novaConversa = true;
       }
     } else {
       const donas = await this.dados.query<{ trip_id: string | null }[]>(
@@ -288,8 +301,8 @@ export class MayaUseCase {
     );
 
     const dadosViagem = tripDaConversa ? await this.contextoDaViagem(userId, tripDaConversa) : null;
-    const promptAgente = agente.prompts?.trim() || PROMPT_DRAWER;
-    const system = [montarSystemPrompt(promptAgente, dadosViagem, historico, locale), PROMPT_FORMATO].join('\n\n');
+    const promptAgente = normalizarPromptAgente(agente.prompts?.trim() || PROMPT_DRAWER);
+    const system = [montarSystemPrompt(promptAgente, dadosViagem, historico, locale), PROMPT_AJUDA_APP, PROMPT_FORMATO].join('\n\n');
     const recente = historicoNoTeto(system, historico, content);
     const mensagensOpenAi = [{ role: 'system', content: system }, ...recente, { role: 'user', content }];
     this.registarContexto(conversa, dadosViagem, promptAgente, historico.length, recente.length, locale);
@@ -304,14 +317,6 @@ export class MayaUseCase {
     }
     const resposta = formatada.content;
     const blocks = await this.enriquecerBlocos(formatada.blocks);
-
-    // KAN-363: título vem da resposta da IA (já no locale do usuário), não da pergunta.
-    if (novaConversa) {
-      await this.dados.query(`UPDATE maya.maya_conversations SET title = $2 WHERE id = $1`, [
-        conversa,
-        tituloAutomatico(textoPlano(resposta)),
-      ]);
-    }
 
     const assistente = await this.dados.query<{ id: string }[]>(
       `INSERT INTO maya.maya_messages (conversation_id, role, content, model, blocks) VALUES ($1, 'assistant', $2, $3, $4::jsonb) RETURNING id`,
