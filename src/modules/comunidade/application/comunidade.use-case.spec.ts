@@ -1,10 +1,12 @@
 import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CatalogoUseCase } from '../../catalogo/application/catalogo.use-case';
+import { CACHE_CONTROL_MIDIA_IMUTAVEL } from '../../identidade/domain/ports/armazenamento.port';
 import { ComunidadeUseCase } from './comunidade.use-case';
 import { usarLojaIdempotencia, type LojaIdempotencia } from './idempotencia-review';
 
-const foto = (extra: Record<string, unknown> = {}) => ({ bytes: Buffer.from('x'), mime: 'image/png', width: 100, height: 100, ...extra });
+const PNG_1X1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+const foto = (extra: Record<string, unknown> = {}) => ({ bytes: PNG_1X1, mime: 'image/png', width: 1, height: 1, ...extra });
 
 describe('ComunidadeUseCase', () => {
   const repo = {
@@ -41,7 +43,7 @@ describe('ComunidadeUseCase', () => {
     expect(thumb).not.toBe('ausente');
     if (thumb === 'ausente') return;
     const meta = await sharp(thumb.bytes).metadata();
-    expect(thumb.mime).toBe('image/jpeg');
+    expect(thumb.mime).toBe('image/webp');
     expect(Math.max(meta.width ?? 0, meta.height ?? 0)).toBeLessThanOrEqual(400);
     repo.lerMidia.mockResolvedValue('ausente');
     expect(await uc.lerMidiaPublicacao(null, 'p', 'm', 'full')).toBe('ausente');
@@ -94,7 +96,8 @@ describe('ComunidadeUseCase', () => {
     it.each([
       ['mime inválido', foto({ mime: 'text/plain' })],
       ['vazio', foto({ bytes: Buffer.alloc(0) })],
-      ['grande demais', foto({ bytes: Buffer.alloc(10 * 1024 * 1024 + 1) })],
+      ['grande demais', foto({ bytes: Buffer.alloc(15 * 1024 * 1024 + 1) })],
+      ['bytes corrompidos', foto({ bytes: Buffer.from('nao-e-imagem') })],
     ])('recusa foto com %s', async (_nome, entrada) => {
       expect(await uc.anexar('u', 'p', entrada as never)).toBe('midia');
       expect(arquivos.guardar).not.toHaveBeenCalled();
@@ -109,7 +112,7 @@ describe('ComunidadeUseCase', () => {
     it('limita a dimensão declarada a 1920 px em vez de recusar', async () => {
       repo.anexar.mockResolvedValue({ id: 'p' });
       await uc.anexar('u', 'p', foto({ width: 5000, height: 100 }) as never);
-      expect(repo.anexar).toHaveBeenCalledWith('u', 'p', expect.objectContaining({ width: 1920, height: 100 }));
+      expect(repo.anexar).toHaveBeenCalledWith('u', 'p', expect.objectContaining({ width: 1, height: 1, mime: 'image/webp' }));
     });
 
     it('guarda a foto e apaga se o repositório recusa', async () => {
@@ -272,8 +275,7 @@ describe('ComunidadeUseCase', () => {
       repo.avaliar.mockResolvedValue({ id: 'p' });
       await uc.avaliar('u', 'l', 5, null, [foto({ bytes: png, width: Number.NaN, height: Number.NaN })]);
       expect(repo.avaliar.mock.lastCall![2].midias[0]).toMatchObject({ width: 40, height: 30 });
-      await uc.avaliar('u', 'l', 5, null, [foto({ bytes: Buffer.from('não é imagem'), width: 0, height: 0 })]);
-      expect(repo.avaliar.mock.lastCall![2].midias[0]).toMatchObject({ width: 1080, height: 1080 });
+      expect(await uc.avaliar('u', 'l', 5, null, [foto({ bytes: Buffer.from('nao-e-imagem'), width: 0, height: 0 })])).toBe('midia');
     });
 
     it('recusa a legenda ofensiva antes de gravar arquivo', async () => {
@@ -287,7 +289,7 @@ describe('ComunidadeUseCase', () => {
     it('foto acima de 1920 px é limitada a 1920', async () => {
       repo.avaliar.mockResolvedValue({ id: 'p' });
       await uc.avaliar('u', 'l', 5, null, [foto({ width: 5000, height: 4000 })]);
-      expect(repo.avaliar.mock.lastCall![2].midias[0]).toMatchObject({ width: 1920, height: 1920 });
+      expect(repo.avaliar.mock.lastCall![2].midias[0]).toMatchObject({ width: 1, height: 1, mime: 'image/webp' });
     });
 
     it('KAN-320: foto larga real é gravada em JPEG ≤ 1920', async () => {
@@ -297,7 +299,7 @@ describe('ComunidadeUseCase', () => {
       const midia = repo.avaliar.mock.lastCall![2].midias[0];
       expect(midia.width).toBeLessThanOrEqual(1920);
       expect(midia.height).toBeLessThanOrEqual(1920);
-      expect(midia.mime).toBe('image/jpeg');
+      expect(midia.mime).toBe('image/webp');
       expect(midia.byteSize).toBeLessThanOrEqual(1024 * 1024);
     });
   });
@@ -317,7 +319,7 @@ describe('ComunidadeUseCase', () => {
     it('guarda JPEG pequeno e a review só referencia o token', async () => {
       const jpeg = await sharp({ create: { width: 20, height: 10, channels: 3, background: '#abc' } }).jpeg().toBuffer();
       const guardada = await uc.guardarMidiaAvulsa('user-1', { bytes: jpeg, mime: 'image/jpeg', width: 20, height: 10 });
-      expect(guardada).toMatchObject({ mime: 'image/jpeg', mediaType: 'photo', width: 20, height: 10 });
+      expect(guardada).toMatchObject({ mime: 'image/webp', mediaType: 'photo', width: 20, height: 10 });
       if (typeof guardada === 'string') throw new Error(guardada);
       expect(guardada.byteSize).toBeLessThanOrEqual(1024 * 1024);
       expect(arquivos.guardar).toHaveBeenCalledOnce();
@@ -327,7 +329,7 @@ describe('ComunidadeUseCase', () => {
       expect(arquivos.guardar).toHaveBeenCalledOnce();
       expect(repo.avaliar.mock.lastCall![2].midias[0]).toMatchObject({
         mediaType: 'photo',
-        mime: 'image/jpeg',
+        mime: 'image/webp',
         width: 20,
         height: 10,
         storageKey: expect.stringContaining(`comunidade/pendentes/user-1/${guardada.id}.`),
@@ -388,7 +390,7 @@ describe('ComunidadeUseCase', () => {
       expect(guardada.width).toBeLessThanOrEqual(1920);
       expect(guardada.height).toBeLessThanOrEqual(1920);
       expect(guardada.byteSize).toBeLessThanOrEqual(1024 * 1024);
-      expect(guardada.mime).toBe('image/jpeg');
+      expect(guardada.mime).toBe('image/webp');
     });
   });
 
@@ -406,5 +408,61 @@ describe('ComunidadeUseCase', () => {
     expect(repo.meusPosts).toHaveBeenCalledWith('u', { page: 1, pageSize: 10 });
     expect(await uc.mencoes('u')).toEqual([{ id: 'm' }]);
     expect(await uc.apagar('u', 'p')).toBe('ok');
+  });
+
+  describe('KAN-420: normalizacao HEIC/WebP, remocao de EXIF GPS, limites e Cache-Control', () => {
+    it('AC-O1 & AC-D1: guardarMidiaAvulsa converte JPEG/HEIC com EXIF GPS para WebP limpo e grava com Cache-Control imutavel', async () => {
+      const heifComGps = await sharp({ create: { width: 160, height: 90, channels: 3, background: '#114488' } })
+        .withExif({ IFD3: { GPSLatitudeRef: 'N', GPSLatitude: '38/1 43/1 0/1', GPSLongitudeRef: 'W', GPSLongitude: '9/1 8/1 0/1' } })
+        .heif({ compression: 'av1' })
+        .toBuffer();
+      const res = await uc.guardarMidiaAvulsa('user-1', { bytes: heifComGps, mime: 'image/heic', width: 160, height: 90 });
+      expect(typeof res).not.toBe('string');
+      if (typeof res === 'string') return;
+      expect(res.mime).toBe('image/webp');
+      expect(arquivos.guardar).toHaveBeenCalledOnce();
+      const [chave, bytesSalvos, mimeSalvo, opcoes] = arquivos.guardar.mock.calls[0];
+      expect(chave).toMatch(/.webp$/);
+      expect(mimeSalvo).toBe('image/webp');
+      expect(opcoes).toEqual({ cacheControl: CACHE_CONTROL_MIDIA_IMUTAVEL });
+      const meta = await sharp(bytesSalvos).metadata();
+      expect(meta.format).toBe('webp');
+      expect(meta.exif).toBeUndefined();
+    });
+
+    it('AC-O1 & AC-D1: anexar remove EXIF GPS, aplica orientacao, salva WebP e aplica Cache-Control no GCS', async () => {
+      repo.anexar.mockResolvedValue({ id: 'post-1' });
+      const jpegComGps = await sharp({ create: { width: 120, height: 60, channels: 3, background: '#993322' } })
+        .withExif({ IFD3: { GPSLatitudeRef: 'S', GPSLatitude: '23/1 33/1 0/1' } })
+        .withMetadata({ orientation: 6 })
+        .jpeg()
+        .toBuffer();
+      const res = await uc.anexar('u', 'post-1', { bytes: jpegComGps, mime: 'image/jpeg', width: 120, height: 60 });
+      expect(res).toEqual({ id: 'post-1' });
+      const [, bytesSalvos, mimeSalvo, opcoes] = arquivos.guardar.mock.calls[0];
+      expect(mimeSalvo).toBe('image/webp');
+      expect(opcoes).toEqual({ cacheControl: CACHE_CONTROL_MIDIA_IMUTAVEL });
+      const meta = await sharp(bytesSalvos).metadata();
+      expect(meta.format).toBe('webp');
+      expect(meta.width).toBe(60);
+      expect(meta.height).toBe(120);
+      expect(meta.exif).toBeUndefined();
+    });
+
+    it('AC-O2: avaliar rejeita lote com foto corrompida ou excedendo limite SEM gravar arquivos parciais no GCS', async () => {
+      const valida = await sharp({ create: { width: 40, height: 40, channels: 3, background: '#0a0' } }).jpeg().toBuffer();
+      const invalida = Buffer.from('nao-e-heic-valido');
+      expect(await uc.avaliar('u', 'l', 5, null, [
+        { bytes: valida, mime: 'image/jpeg', width: 40, height: 40 },
+        { bytes: invalida, mime: 'image/heic', width: 40, height: 40 },
+      ])).toBe('midia');
+      expect(arquivos.guardar).not.toHaveBeenCalled();
+
+      expect(await uc.avaliar('u', 'l', 5, null, [
+        { bytes: valida, mime: 'image/jpeg', width: 40, height: 40 },
+        { bytes: Buffer.alloc(15 * 1024 * 1024 + 1), mime: 'image/jpeg', width: 40, height: 40 },
+      ])).toBe('midia');
+      expect(arquivos.guardar).not.toHaveBeenCalled();
+    });
   });
 });

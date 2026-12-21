@@ -5,10 +5,10 @@ import Redis from 'ioredis';
 import { redisConfig } from '../../../config/redis.config';
 import sharp from 'sharp';
 import { CatalogoUseCase } from '../../catalogo/application/catalogo.use-case';
-import { ARMAZENAMENTO, ArmazenamentoDeArquivo } from '../../identidade/domain/ports/armazenamento.port';
+import { ARMAZENAMENTO, ArmazenamentoDeArquivo, CACHE_CONTROL_MIDIA_IMUTAVEL } from '../../identidade/domain/ports/armazenamento.port';
 import { NotificacaoUseCase } from '../../notificacao/application/notificacao.use-case';
 import { chaveDoVisualizador } from '../domain/em-alta';
-import { encolherFotoSePrecisar, LIMITE_ENTRADA_FOTO, MAX_BYTES_FOTO_ENVIO } from './comprimir-foto-review';
+import { normalizarFotoUpload, LIMITE_ENTRADA_FOTO, MAX_BYTES_FOTO_ENVIO } from './comprimir-foto-review';
 import { varianteDeFoto } from './variante-midia';
 import { chaveIdempotenciaValida, executarIdempotente, lojaIdempotencia } from './idempotencia-review';
 import { assinarMidiaPendente, lerMidiaPendente, segredoMidiaPendente } from './midia-pendente.token';
@@ -128,12 +128,16 @@ export class ComunidadeUseCase implements OnModuleDestroy {
   }
 
   async anexar(userId: string, postId: string, foto: FotoRecebida): Promise<PublicacaoLida | FalhaComunidade> {
-    const normalizada = await normalizarMidia(foto);
+    if (foto.bytes.length === 0 || foto.bytes.length > LIMITE_ENTRADA_FOTO) return 'midia';
+    const mimeEntrada = normalizarMime(foto.mime);
+    if (!FOTOS.has(mimeEntrada) && !HEIC.has(mimeEntrada)) return 'midia';
+    const normalizada = await normalizarFotoUpload({ ...foto, mime: mimeEntrada });
+    if (!normalizada) return 'midia';
     const midia = fotoValida(normalizada);
     if (midia !== 'ok') return midia;
     const mime = normalizarMime(normalizada.mime);
-    const chave = `comunidade/${postId}/midia-${randomUUID()}`;
-    await this.arquivos.guardar(chave, normalizada.bytes, mime);
+    const chave = `comunidade/${postId}/midia-${randomUUID()}.webp`;
+    await this.arquivos.guardar(chave, normalizada.bytes, mime, { cacheControl: CACHE_CONTROL_MIDIA_IMUTAVEL });
     const resultado = await this.comunidade.anexar(userId, postId, {
       storageKey: chave,
       mime,
@@ -285,9 +289,10 @@ export class ComunidadeUseCase implements OnModuleDestroy {
       if (!foto && !VIDEOS.has(mime)) return 'midia';
       if (foto && bruto.bytes.length > LIMITE_ENTRADA_FOTO) return 'midia';
       if (VIDEOS.has(mime) && bruto.bytes.length > TETO_VIDEO) return 'midia';
-      const encolhida = foto ? await encolherFotoSePrecisar(bruto) : bruto;
+      const encolhida = foto ? await normalizarFotoUpload({ ...bruto, mime }) : bruto;
+      if (!encolhida) return 'midia';
       const mimeFinal = normalizarMime(encolhida.mime);
-      if (FOTOS.has(mimeFinal) && encolhida.bytes.length > TETO) return 'midia';
+      if (FOTOS.has(mimeFinal) && encolhida.bytes.length > MAX_BYTES_FOTO_ENVIO) return 'midia';
       if (HEIC.has(mimeFinal)) return 'midia';
       preparados.push(encolhida);
     }
@@ -308,7 +313,7 @@ export class ComunidadeUseCase implements OnModuleDestroy {
         const tipo = VIDEOS.has(mime) ? 'video' : 'photo';
         const chave = `comunidade/avaliacoes/${placeId}-${randomUUID()}`;
         try {
-          await this.arquivos.guardar(chave, arquivo.bytes, mime);
+          await this.arquivos.guardar(chave, arquivo.bytes, mime, { cacheControl: CACHE_CONTROL_MIDIA_IMUTAVEL });
         } catch (erroStorage) {
           const causa = erroStorage instanceof Error ? erroStorage.message : String(erroStorage);
           this.log.error(`review upload storage failed placeId=${placeId}: ${causa}`);
@@ -372,7 +377,8 @@ export class ComunidadeUseCase implements OnModuleDestroy {
     let kind: 'photo' | 'video' = 'photo';
 
     if (foto) {
-      const encolhida = await encolherFotoSePrecisar(arquivo);
+      const encolhida = await normalizarFotoUpload({ ...arquivo, mime });
+      if (!encolhida) return 'midia';
       mimeFinal = normalizarMime(encolhida.mime);
       if (!FOTOS.has(mimeFinal) || encolhida.bytes.length === 0 || encolhida.bytes.length > MAX_BYTES_FOTO_ENVIO) return 'midia';
       bytes = encolhida.bytes;
@@ -387,10 +393,10 @@ export class ComunidadeUseCase implements OnModuleDestroy {
     }
 
     const id = randomUUID();
-    const ext = kind === 'photo' ? 'jpg' : mimeFinal === 'video/webm' ? 'webm' : mimeFinal === 'video/quicktime' ? 'mov' : 'mp4';
+    const ext = kind === 'photo' ? 'webp' : mimeFinal === 'video/webm' ? 'webm' : mimeFinal === 'video/quicktime' ? 'mov' : 'mp4';
     const key = `comunidade/pendentes/${userId}/${id}.${ext}`;
     try {
-      await this.arquivos.guardar(key, bytes, mimeFinal === 'image/jpg' ? 'image/jpeg' : mimeFinal);
+      await this.arquivos.guardar(key, bytes, mimeFinal === 'image/jpg' ? 'image/jpeg' : mimeFinal, { cacheControl: CACHE_CONTROL_MIDIA_IMUTAVEL });
     } catch (erroStorage) {
       const causa = erroStorage instanceof Error ? erroStorage.message : String(erroStorage);
       this.log.error(`media upload storage failed userId=${userId}: ${causa}`);

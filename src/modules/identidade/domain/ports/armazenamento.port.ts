@@ -1,8 +1,13 @@
 export const ARMAZENAMENTO = Symbol('ARMAZENAMENTO');
 
+/** Mídias gravadas com chave UUID imutável podem ser cacheadas agressivamente por CDN/navegador (KAN-420). */
+export const CACHE_CONTROL_MIDIA_IMUTAVEL = 'public, max-age=31536000, immutable';
+
 export type OpcoesDeArmazenamento = {
   /** Sobrescreve o bucket padrão (ex.: mayahtrip-places). */
   bucket?: string;
+  /** Cabeçalho Cache-Control aplicado ao objeto no GCS (ex.: public, max-age=31536000, immutable). */
+  cacheControl?: string;
 };
 
 /** ARCHITECTURE.md: o binário fica no Cloud Storage. O Postgres guarda a chave. */

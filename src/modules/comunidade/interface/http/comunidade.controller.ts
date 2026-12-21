@@ -44,7 +44,7 @@ import {
 } from '../../domain/comunidade.port';
 import { ComentarioDto, DenunciaDto, EditarPublicacaoDto, PublicacaoDto } from './dto/comunidade.dto';
 import { normalizarEtiquetas } from '../../domain/etiquetas-review';
-import { LIMITE_MIDIA_AVULSA_BYTES, MSG_MIDIA_REVIEW, opcoesMulterReview } from './review-upload.multer';
+import { LIMITE_MIDIA_AVULSA_BYTES, MAX_ARQUIVOS_REVIEW, MSG_MIDIA_REVIEW, opcoesMulterReview } from './review-upload.multer';
 
 const LIMITE_MULTER = 50 * 1024 * 1024;
 /** Abas públicas sem token: para-voce e em-alta (KAN-119). */
@@ -161,7 +161,7 @@ export class ComunidadeController {
   @Post('posts/:id/media')
   @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.CREATED)
-  @UseInterceptors(FileInterceptor('arquivo', { limits: { fileSize: LIMITE_MULTER } }))
+  @UseInterceptors(FileInterceptor('arquivo', opcoesMulterReview(LIMITE_MIDIA_AVULSA_BYTES, 1)))
   anexar(
     @Req() request: RequestComConta,
     @Param('id') id: string,
@@ -398,7 +398,7 @@ export class ComunidadeController {
   @Post('media')
   @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.CREATED)
-  @UseInterceptors(FileInterceptor('arquivo', opcoesMulterReview(LIMITE_MIDIA_AVULSA_BYTES)))
+  @UseInterceptors(FileInterceptor('arquivo', opcoesMulterReview(LIMITE_MIDIA_AVULSA_BYTES, 1)))
   enviarMidia(
     @Req() request: RequestComConta,
     @UploadedFile() arquivo: { buffer?: Buffer; mimetype?: string; originalname?: string } | undefined,
@@ -411,7 +411,7 @@ export class ComunidadeController {
   @Post('places/:id/reviews')
   @UseGuards(AccessTokenGuard)
   @HttpCode(HttpStatus.CREATED)
-  @UseInterceptors(FilesInterceptor('arquivos', 10, opcoesMulterReview(LIMITE_MULTER)))
+  @UseInterceptors(FilesInterceptor('arquivos', MAX_ARQUIVOS_REVIEW, opcoesMulterReview(LIMITE_MULTER, MAX_ARQUIVOS_REVIEW)))
   avaliar(
     @Req() request: RequestComConta,
     @Param('id') id: string,
