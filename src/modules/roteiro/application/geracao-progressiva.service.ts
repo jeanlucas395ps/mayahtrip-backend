@@ -58,6 +58,13 @@ import {
 } from '../domain/normalizacao-dia';
 import { cidadeLongeDosDestinos, comTimeout } from '../domain/resolucao-lugar';
 import { completarComCatalogoDaCidade, restringirACidadeDoDia, type LugarDoCatalogo } from '../domain/cidade-planejada-dia';
+import {
+  aplicarRegraUltimoDia,
+  aplicarTransferDeTrocaNoDia,
+  planejarCidadesDosDias,
+  removerTransicoesDoDia,
+  type EstimativaTransfer,
+} from '../domain/transfer-intercidade';
 
 export type { EventoGeracao, StatsGeracao } from '../domain/progresso-geracao';
 
@@ -641,6 +648,13 @@ export class GeracaoProgressivaService {
       const contexto = await this.carregarContextoViagem(viagemId, jobId);
       // KAN-192 (QA 10545): coordenadas dos destinos para recusar «bate-voltas» longe demais (Lisboa numa viagem só do Porto).
       const coordsDestinos = await this.coordenadasDosDestinos(viagemId);
+      // KAN-332: planejamento contíguo de cidades por dia (evita vaivém entre cidades e detecta trocas reais).
+      const destinosPlanejamento: DestinoViagem[] = contexto.trip.destinations.map((nome, idx) => ({
+        id: `dest-${idx}`,
+        cityId: null,
+        cityName: nome,
+      }));
+      const planoCidades = planejarCidadesDosDias(dias, destinosPlanejamento);
       const cacheLonge = new Map<string, EstadoCidade>();
       const previous: ResumoDiaAnterior[] = [];
       const titulosAnteriores: string[] = [];
@@ -653,7 +667,8 @@ export class GeracaoProgressivaService {
       let codigoDominante: ReturnType<typeof codigoDeErroGeracao> | null = null;
       const limiteTotal = orcamentoTotalMs(dias.length);
 
-      for (const dia of dias) {
+      for (let diaIdx = 0; diaIdx < dias.length; diaIdx += 1) {
+        const dia = dias[diaIdx];
         const dayNumber = Number(dia.day_number);
         if (Date.now() - iniciado > limiteTotal) {
           for (const restante of dias.filter((d) => Number(d.day_number) >= dayNumber)) {
@@ -681,7 +696,17 @@ export class GeracaoProgressivaService {
 
         this.emitir(jobId, { type: 'day_started', jobId, dayNumber, date: dia.date });
         const cityFallback = contexto.trip.destinations[0] || 'o destino';
-        const planejada = (dia.cidade_planejada ?? '').trim() || null;
+        const temPlanejamentoExplicito = dias.some((d) => !!(d.cidade_planejada ?? '').trim());
+        const planejada = (dia.cidade_planejada ?? '').trim() || (temPlanejamentoExplicito ? planoCidades[diaIdx]?.cidade ?? null : null);
+        const planejadaAnterior =
+          diaIdx > 0
+            ? (dias[diaIdx - 1].cidade_planejada ?? '').trim() || (temPlanejamentoExplicito ? planoCidades[diaIdx - 1]?.cidade ?? null : null)
+            : null;
+        const ehTrocaPlanejada =
+          contexto.trip.destinations.length > 1 &&
+          !!planejada &&
+          !!planejadaAnterior &&
+          !mesmaCidade(planejadaAnterior, planejada);
         let atividades: AtividadeValida[] = [];
         let erroDoDia: string | null = null;
         let codigoDoDia: ReturnType<typeof codigoDeErroGeracao> | null = null;
@@ -920,6 +945,35 @@ export class GeracaoProgressivaService {
           if (fim && ehCidadeDoDestino(fim, contexto.trip.destinations)) cidadeAtual = fim;
         }
 
+        let transferDoDia: EstimativaTransfer | null = null;
+        if (!codigoDoDia) {
+          if (contexto.trip.destinations.length <= 1 && temPlanejamentoExplicito) {
+            // KAN-332 AC-O4: viagem de 1 cidade com dias planejados não cria nenhum transfer
+            atividades = removerTransicoesDoDia(atividades);
+          } else if (ehTrocaPlanejada && planejadaAnterior && planejada) {
+            // KAN-332 AC-O1/AC-O2: 1 transfer oficial na troca real de cidade, sem sobreposição
+            const cOrig = coordsDestinos.find((c) => mesmaCidade(c.name, planejadaAnterior)) ?? null;
+            const cDest = coordsDestinos.find((c) => mesmaCidade(c.name, planejada)) ?? null;
+            const comTransfer = aplicarTransferDeTrocaNoDia(atividades, {
+              origem: planejadaAnterior,
+              destino: planejada,
+              coordsOrigem: cOrig && cOrig.lat != null && cOrig.lng != null ? { lat: cOrig.lat, lng: cOrig.lng } : null,
+              coordsDestino: cDest && cDest.lat != null && cDest.lng != null ? { lat: cDest.lat, lng: cDest.lng } : null,
+            });
+            atividades = comTransfer.atividades;
+            transferDoDia = comTransfer.transfer;
+          } else if (temPlanejamentoExplicito && planejada) {
+            // Dia sem troca de cidade planejada: não gera transfer inter-cidades em vaivém
+            atividades = removerTransicoesDoDia(atividades);
+          }
+
+          if (dayNumber === dias.length && dias.length >= 2 && temPlanejamentoExplicito) {
+            // KAN-332 AC-O3: último dia termina até 15:00 + cartão "Volta para casa"
+            const cidadeUltimoDia = planejada || cidadeAtual || cityFallback;
+            atividades = aplicarRegraUltimoDia(atividades, { cidadeDoDia: cidadeUltimoDia });
+          }
+        }
+
         await this.dados.query(`DELETE FROM itinerary.itinerary_transfers WHERE itinerary_day_id = $1`, [dia.id]);
         await this.dados.query(`DELETE FROM itinerary.itinerary_stops WHERE itinerary_day_id = $1`, [dia.id]);
         await this.dados.query(`UPDATE itinerary.itinerary_days SET generation_error = $2 WHERE id = $1`, [
@@ -927,6 +981,15 @@ export class GeracaoProgressivaService {
           erroDoDia,
         ]);
         const gravadas = await this.inserirAtividadesDoDia(dia.id, atividades);
+        if (transferDoDia && gravadas.length > 0) {
+          const transferStop = gravadas.find((g) => g.isTransition) ?? gravadas[0];
+          const primeiraParada = gravadas.find((g) => !g.isTransition) ?? null;
+          await this.dados.query(
+            `INSERT INTO itinerary.itinerary_transfers (itinerary_day_id, from_stop_id, to_stop_id, transport_type, duration_seconds)
+             VALUES ($1, $2, $3, $4, $5)`,
+            [dia.id, transferStop?.id ?? null, primeiraParada?.id ?? null, transferDoDia.mode, transferDoDia.durationSeconds],
+          );
+        }
         this.emitirStopsCriadas(jobId, dayNumber, gravadas);
         criadas.push(
           ...gravadas.map((g) => ({ id: g.id, title: g.title, place_id: null, day_number: dayNumber })),
@@ -1268,40 +1331,76 @@ export class GeracaoProgressivaService {
     atividadesDoDia: AtividadeValida[],
   ): Promise<{ id: string; title: string; time: string | null; city: string | null; isTransition: boolean }[]> {
     const gravadas: { id: string; title: string; time: string | null; city: string | null; isTransition: boolean }[] = [];
-    // KAN-153 (QA 10551): nenhum caminho grava uma transição solta (idempotente se já foi aplicado).
-    const atividades = garantirTransicoes(atividadesDoDia).atividades;
+    // KAN-153 (QA 10551): nenhum caminho grava uma transição solta (exceto cartão de transporte KAN-332).
+    const temCartaoTransporte = atividadesDoDia.some((a) => !!a.kind);
+    const atividades = temCartaoTransporte ? atividadesDoDia : garantirTransicoes(atividadesDoDia).atividades;
     for (let i = 0; i < atividades.length; i += 1) {
       const a = atividades[i];
-      const linhas = await this.dados.query<{ id: string }[]>(
-        `INSERT INTO itinerary.itinerary_stops (
-           itinerary_day_id, title, description, start_time, duration_minutes,
-           estimated_cost, sort_order, enrichment_status, city, style, tips,
-           location_name, location_address, location_lat, location_lng,
-           from_city, to_city, transport_mode
-         ) VALUES (
-           $1, $2, $3, $4::time, $5, $6, $7, 'skeleton', $8, $9, $10::jsonb,
-           $11, $12, $13, $14, $15, $16, $17
-         ) RETURNING id`,
-        [
-          diaId,
-          a.title,
-          a.description,
-          a.time,
-          a.durationMinutes,
-          a.estimatedCost,
-          i,
-          a.city,
-          a.style,
-          JSON.stringify(a.tips),
-          a.locationName,
-          a.locationAddress,
-          a.locationLat,
-          a.locationLng,
-          a.fromCity,
-          a.toCity,
-          a.transportMode,
-        ],
-      );
+      const linhas = a.kind
+        ? await this.dados.query<{ id: string }[]>(
+            `INSERT INTO itinerary.itinerary_stops (
+               itinerary_day_id, title, description, start_time, duration_minutes,
+               estimated_cost, sort_order, enrichment_status, city, style, tips,
+               location_name, location_address, location_lat, location_lng,
+               from_city, to_city, transport_mode, end_time, kind, origin_label, destination_label
+             ) VALUES (
+               $1, $2, $3, $4::time, $5, $6, $7, 'ready', $8, $9, $10::jsonb,
+               $11, $12, $13, $14, $15, $16, $17, $18::time, $19, $20, $21
+             ) RETURNING id`,
+            [
+              diaId,
+              a.title,
+              a.description,
+              a.time,
+              a.durationMinutes,
+              a.estimatedCost,
+              i,
+              a.city,
+              a.style,
+              JSON.stringify(a.tips),
+              a.locationName,
+              a.locationAddress,
+              a.locationLat,
+              a.locationLng,
+              a.fromCity,
+              a.toCity,
+              a.transportMode,
+              a.endTime ?? null,
+              a.kind,
+              a.originLabel ?? null,
+              a.destinationLabel ?? null,
+            ],
+          )
+        : await this.dados.query<{ id: string }[]>(
+            `INSERT INTO itinerary.itinerary_stops (
+               itinerary_day_id, title, description, start_time, duration_minutes,
+               estimated_cost, sort_order, enrichment_status, city, style, tips,
+               location_name, location_address, location_lat, location_lng,
+               from_city, to_city, transport_mode
+             ) VALUES (
+               $1, $2, $3, $4::time, $5, $6, $7, 'skeleton', $8, $9, $10::jsonb,
+               $11, $12, $13, $14, $15, $16, $17
+             ) RETURNING id`,
+            [
+              diaId,
+              a.title,
+              a.description,
+              a.time,
+              a.durationMinutes,
+              a.estimatedCost,
+              i,
+              a.city,
+              a.style,
+              JSON.stringify(a.tips),
+              a.locationName,
+              a.locationAddress,
+              a.locationLat,
+              a.locationLng,
+              a.fromCity,
+              a.toCity,
+              a.transportMode,
+            ],
+          );
       if (linhas[0]) gravadas.push({ id: linhas[0].id, title: a.title, time: a.time, city: a.city, isTransition: a.transition });
     }
     return gravadas;

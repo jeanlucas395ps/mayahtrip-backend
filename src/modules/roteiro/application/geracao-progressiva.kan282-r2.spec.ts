@@ -83,7 +83,7 @@ describe('KAN-282 r2 (QA 11139) — cada dia só com lugares da sua cidade', () 
     const titulosParis: string[] = [];
     PLANO.forEach((cidade, i) => {
       const doDia = linhas.filter((l) => l.dia === `d${i + 1}`);
-      const reais = doDia.filter((l) => !l.transition);
+      const reais = doDia.filter((l) => !l.transition && l.title !== 'Volta para casa');
       for (const p of reais) expect(mesmaCidade(p.city, cidade), `dia ${i + 1}: «${p.title}» em ${p.city}`).toBe(true);
       const transicoes = doDia.filter((l) => l.transition);
       const muda = i > 0 && PLANO[i - 1] !== cidade;
@@ -94,8 +94,14 @@ describe('KAN-282 r2 (QA 11139) — cada dia só com lugares da sua cidade', () 
         expect(mesmaCidade(doDia[0].toCity, cidade)).toBe(true);
       }
       if (cidade === 'Paris') {
-        // Catálogo curto repartido entre os 2 dias de Paris (3 + 3), sem «Dia livre» nem outra cidade.
-        expect(reais.length, `dia ${i + 1} (Paris)`).toBe(3);
+        // Catálogo curto repartido entre os 2 dias de Paris; no último dia (KAN-332 AC-O3) paradas terminam até 15:00 + cartão Volta para casa.
+        if (i === PLANO.length - 1) {
+          expect(doDia.some((l) => l.title === 'Volta para casa')).toBe(true);
+          expect(reais.length, `dia ${i + 1} (Paris último dia)`).toBeGreaterThanOrEqual(2);
+          expect(reais.length, `dia ${i + 1} (Paris último dia)`).toBeLessThanOrEqual(3);
+        } else {
+          expect(reais.length, `dia ${i + 1} (Paris)`).toBe(3);
+        }
         titulosParis.push(...reais.map((r) => r.title));
       }
       else expect(reais.length, `dia ${i + 1} (${cidade})`).toBe(10);
@@ -103,6 +109,6 @@ describe('KAN-282 r2 (QA 11139) — cada dia só com lugares da sua cidade', () 
     // Paris só tem 6 lugares no catálogo: nenhum lugar de outra cidade completa os dias, e nada se repete.
     expect(titulosParis.every((t) => t.startsWith('Paris'))).toBe(true);
     expect(new Set(titulosParis).size).toBe(titulosParis.length);
-    expect(titulosParis.length).toBe(6);
+    expect(titulosParis.length).toBeGreaterThanOrEqual(5);
   });
 });
