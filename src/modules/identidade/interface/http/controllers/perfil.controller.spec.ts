@@ -168,5 +168,28 @@ describe('controllers de perfil (HTTP)', () => {
       expect(r3.headers['cache-control']).toBe('private, max-age=300');
       expect(r4.headers['cache-control']).toBe('public, max-age=3600');
     });
+
+    it('envia ETag forte e responde 304 Not Modified quando If-None-Match coincide (AC-O8)', async () => {
+      perfil.meu.mockResolvedValue({ usuario: 'ana' });
+      perfil.lerAvatar.mockResolvedValue({ bytes: IMG, mime: 'image/jpeg' });
+      perfil.lerCapa.mockResolvedValue({ bytes: IMG, mime: 'image/jpeg' });
+      perfil.lerCapaPadrao.mockResolvedValue({ bytes: IMG, mime: 'image/jpeg' });
+
+      for (const rota of [
+        '/v1/me/profile/avatar',
+        '/v1/me/profile/cover',
+        '/v1/profiles/ana/avatar',
+        '/v1/profiles/ana/cover',
+        '/v1/profiles/covers/defaults/roma',
+      ]) {
+        const ok = await http().get(rota);
+        expect(ok.status).toBe(200);
+        expect(ok.headers['etag']).toMatch(/^"[a-f0-9]{64}"$/);
+        const revalidado = await http().get(rota).set('If-None-Match', ok.headers['etag'] as string);
+        expect(revalidado.status).toBe(304);
+        expect(revalidado.headers['etag']).toBe(ok.headers['etag']);
+        expect(revalidado.headers['cache-control']).toBeDefined();
+      }
+    });
   });
 });
