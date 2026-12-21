@@ -16,10 +16,13 @@ export const MIMES_REVIEW = new Set([
   'video/mov',
 ]);
 
-const EXT_REVIEW = /\.(jpe?g|png|webp|heic|heif|mp4|mov|webm)$/i;
+const EXT_REVIEW = /.(jpe?g|png|webp|heic|heif|mp4|mov|webm)$/i;
 
 /** Uma mídia por `POST /media`, abaixo do teto de 32 MB do Cloud Run. */
 export const LIMITE_MIDIA_AVULSA_BYTES = 15 * 1024 * 1024;
+
+/** Limite máximo de arquivos por requisição multipart de avaliação (KAN-420 / OWASP API4). */
+export const MAX_ARQUIVOS_REVIEW = 10;
 
 export const MSG_MIDIA_REVIEW =
   'Envie 1 a 10 fotos (JPG/PNG/WebP/HEIC) ou vídeos (MP4/MOV/WebM), até 50 MB cada.';
@@ -38,9 +41,12 @@ export function mimeReviewAceite(mimetype?: string, originalname?: string): bool
   return false;
 }
 
-export function opcoesMulterReview(limiteBytes: number): MulterOptions {
+export function opcoesMulterReview(limiteBytes: number, maxArquivos?: number): MulterOptions {
   return {
-    limits: { fileSize: limiteBytes },
+    limits: {
+      fileSize: limiteBytes,
+      ...(maxArquivos ? { files: maxArquivos } : {}),
+    },
     fileFilter: (_req, file, cb) => {
       if (mimeReviewAceite(file.mimetype, file.originalname)) {
         cb(null, true);
@@ -52,7 +58,7 @@ export function opcoesMulterReview(limiteBytes: number): MulterOptions {
   };
 }
 
-/** Multer/ Nest: LIMIT_* e erros de filtro sem status HTTP → 400 estável. */
+/** Multer/ Nest: LIMIT_* e erros de filtro sem status HTTP → 400/413 estável. */
 export function httpDeErroUpload(erro: unknown): HttpException | null {
   if (erro instanceof HttpException) return erro;
   if (!erro || typeof erro !== 'object') return null;
@@ -60,7 +66,7 @@ export function httpDeErroUpload(erro: unknown): HttpException | null {
   const multer =
     e.name === 'MulterError' ||
     (typeof e.code === 'string' && e.code.startsWith('LIMIT_')) ||
-    /unexpected field|file too large|multer/i.test(e.message ?? '');
+    /unexpected field|file too large|too many files|multer/i.test(e.message ?? '');
   if (!multer) return null;
   if (e.code === 'LIMIT_FILE_SIZE') {
     return new HttpException({ message: MSG_MIDIA_REVIEW }, HttpStatus.PAYLOAD_TOO_LARGE);

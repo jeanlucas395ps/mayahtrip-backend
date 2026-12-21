@@ -180,12 +180,32 @@ describe('ComunidadeController (HTTP)', () => {
         http().post('/v1/posts/p1/media').field('width', '1').field('height', '1').attach('arquivo', PNG, { filename: nome, contentType: 'application/octet-stream' });
       const esperados: Record<string, string> = {
         'a.png': 'image/png', 'a.webp': 'image/webp', 'a.mp4': 'video/mp4', 'a.MOV': 'video/quicktime',
-        'a.webm': 'video/webm', 'a.jpg': 'image/jpeg', 'a.JPEG': 'image/jpeg', 'a.bin': 'application/octet-stream',
+        'a.webm': 'video/webm', 'a.jpg': 'image/jpeg', 'a.JPEG': 'image/jpeg', 'a.heic': 'image/heic',
       };
       for (const [nome, mime] of Object.entries(esperados)) {
         await enviar(nome);
         expect(uc.anexar.mock.lastCall![2].mime, nome).toBe(mime);
       }
+    });
+
+    it('KAN-420: rejeita arquivo com extens�o desconhecida (.bin) no Multer com 400 sem chamar use-case', async () => {
+      const res = await http()
+        .post('/v1/posts/p1/media')
+        .field('width', '1')
+        .field('height', '1')
+        .attach('arquivo', PNG, { filename: 'a.bin', contentType: 'application/octet-stream' });
+      expect(res.status).toBe(400);
+      expect(uc.anexar).not.toHaveBeenCalled();
+    });
+
+    it('KAN-420 AC-O2: POST /places/:id/reviews rejeita > 10 arquivos com 400 sem chamar use-case', async () => {
+      let req = http().post('/v1/places/l1/reviews').field('rating', '5');
+      for (let i = 0; i < 11; i++) {
+        req = req.attach('arquivos', PNG, { filename: 'f' + i + '.png', contentType: 'image/png' });
+      }
+      const res = await req;
+      expect(res.status).toBe(400);
+      expect(uc.avaliar).not.toHaveBeenCalled();
     });
 
     it('normaliza image/jpg do cliente para image/jpeg', async () => {

@@ -11,7 +11,11 @@ export class GcsArmazenamento implements ArmazenamentoDeArquivo {
   constructor(@Inject(storageConfig.KEY) private readonly config: ConfigType<typeof storageConfig>) {}
 
   async guardar(chave: string, bytes: Buffer, mime: string, opcoes?: OpcoesDeArmazenamento): Promise<void> {
-    await this.arquivo(chave, opcoes).save(bytes, { contentType: mime, resumable: false });
+    await this.arquivo(chave, opcoes).save(bytes, {
+      contentType: mime,
+      resumable: false,
+      ...(opcoes?.cacheControl ? { metadata: { cacheControl: opcoes.cacheControl } } : {}),
+    });
   }
 
   async ler(chave: string, opcoes?: OpcoesDeArmazenamento): Promise<{ bytes: Buffer; mime: string } | null> {

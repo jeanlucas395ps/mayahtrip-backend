@@ -7,31 +7,53 @@ export const MAX_BYTES_FOTO_ENVIO = 1024 * 1024;
 /** Corpo aceito antes de comprimir — abaixo do teto de 32 MB do Cloud Run. */
 export const LIMITE_ENTRADA_FOTO = 15 * 1024 * 1024;
 
+/** Formatos reais aceitos após inspeção de magic bytes via sharp (KAN-420). */
+const FORMATOS_FOTO_ACEITOS = new Set(['jpeg', 'png', 'webp', 'heif']);
+
+const MIMES_FOTO_ENTRADA = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+  'image/heic-sequence',
+]);
+
+export type FotoNormalizada = {
+  bytes: Buffer;
+  width: number;
+  height: number;
+  mime: 'image/webp';
+};
+
 /**
- * Redimensiona e reencoda em JPEG (~qualidade 80) até caber em 1 MB e 1920 px.
- * Devolve null quando os bytes não são uma imagem que o sharp consegue ler.
+ * KAN-420: normaliza qualquer foto (JPEG/PNG/WebP/HEIC) para WebP (≤ 1 MB, ≤ 1920 px),
+ * aplicando .rotate() para preservar orientação e descartando EXIF/GPS (LGPD).
+ * Devolve null quando os bytes não são uma imagem suportada ou HEIC não decodificável.
  */
-export async function comprimirFotoReview(
-  bytes: Buffer,
-): Promise<{ bytes: Buffer; width: number; height: number } | null> {
+export async function comprimirFotoReview(bytes: Buffer): Promise<FotoNormalizada | null> {
+  if (!bytes || bytes.length === 0 || bytes.length > LIMITE_ENTRADA_FOTO) return null;
   try {
     const meta = await sharp(bytes, { failOn: 'none' }).metadata();
-    if (!meta.width || !meta.height) return null;
+    if (!meta.width || !meta.height || !meta.format || !FORMATOS_FOTO_ACEITOS.has(meta.format)) {
+      return null;
+    }
   } catch {
     return null;
   }
 
   let lado = MAX_LADO_FOTO_ENVIO;
-  let quality = 80;
-  let ultimo: { bytes: Buffer; width: number; height: number } | null = null;
+  let quality = 82;
+  let ultimo: FotoNormalizada | null = null;
   for (let i = 0; i < 8; i++) {
     try {
       const out = await sharp(bytes, { failOn: 'none' })
         .rotate()
         .resize({ width: lado, height: lado, fit: 'inside', withoutEnlargement: true })
-        .jpeg({ quality })
+        .webp({ quality })
         .toBuffer({ resolveWithObject: true });
-      ultimo = { bytes: out.data, width: out.info.width, height: out.info.height };
+      ultimo = { bytes: out.data, width: out.info.width, height: out.info.height, mime: 'image/webp' };
       if (
         out.data.length <= MAX_BYTES_FOTO_ENVIO &&
         out.info.width <= MAX_LADO_FOTO_ENVIO &&
@@ -58,39 +80,24 @@ export async function comprimirFotoReview(
 
 type FotoComBytes = { bytes: Buffer; mime: string; width: number; height: number };
 
-/** JPEG já dentro do teto passa direto. PNG/WebP/HEIC e fotos grandes viram JPEG. */
-export async function encolherFotoSePrecisar<T extends FotoComBytes>(arquivo: T): Promise<T> {
+/**
+ * KAN-420: normaliza sempre via sharp (sem bypass para JPEG pequeno), garantindo
+ * remoção de EXIF GPS, preservação de orientação (.rotate()) e saída em image/webp.
+ * Retorna null quando o arquivo não é uma imagem válida ou HEIC não suportado.
+ */
+export async function normalizarFotoUpload<T extends FotoComBytes>(arquivo: T): Promise<T | null> {
   const mime = (arquivo.mime || '').toLowerCase().trim();
-  const heic = mime === 'image/heic' || mime === 'image/heif' || mime === 'image/heic-sequence';
-  const foto =
-    mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/png' || mime === 'image/webp' || heic;
-  if (!foto) return arquivo;
-  const jpegPequeno =
-    (mime === 'image/jpeg' || mime === 'image/jpg') &&
-    arquivo.bytes.length > 0 &&
-    arquivo.bytes.length <= MAX_BYTES_FOTO_ENVIO &&
-    Number.isFinite(arquivo.width) &&
-    Number.isFinite(arquivo.height) &&
-    arquivo.width >= 1 &&
-    arquivo.height >= 1 &&
-    arquivo.width <= MAX_LADO_FOTO_ENVIO &&
-    arquivo.height <= MAX_LADO_FOTO_ENVIO;
-  if (jpegPequeno) {
-    try {
-      const meta = await sharp(arquivo.bytes, { failOn: 'none' }).metadata();
-      if (
-        meta.width &&
-        meta.height &&
-        meta.width <= MAX_LADO_FOTO_ENVIO &&
-        meta.height <= MAX_LADO_FOTO_ENVIO
-      ) {
-        return arquivo;
-      }
-    } catch {
-      return arquivo;
-    }
-  }
+  if (!MIMES_FOTO_ENTRADA.has(mime)) return null;
   const comprimida = await comprimirFotoReview(arquivo.bytes);
-  if (!comprimida) return arquivo;
-  return { ...arquivo, bytes: comprimida.bytes, mime: 'image/jpeg', width: comprimida.width, height: comprimida.height };
+  if (!comprimida) return null;
+  return {
+    ...arquivo,
+    bytes: comprimida.bytes,
+    mime: comprimida.mime,
+    width: comprimida.width,
+    height: comprimida.height,
+  };
 }
+
+/** Alias compatível mantido para callers/testes legados. */
+export const encolherFotoSePrecisar = normalizarFotoUpload;

@@ -1,6 +1,6 @@
 import { BadRequestException, HttpException } from '@nestjs/common';
 import { describe, expect, it } from 'vitest';
-import { httpDeErroUpload, mimeReviewAceite, MSG_MIDIA_REVIEW, opcoesMulterReview } from './review-upload.multer';
+import { httpDeErroUpload, MAX_ARQUIVOS_REVIEW, mimeReviewAceite, MSG_MIDIA_REVIEW, opcoesMulterReview } from './review-upload.multer';
 
 describe('review-upload.multer (KAN-185)', () => {
   it('aceita JPEG/PNG/WebP/vídeo e octet-stream com extensão', () => {
@@ -41,5 +41,12 @@ describe('review-upload.multer (KAN-185)', () => {
     const campo = httpDeErroUpload({ name: 'MulterError', code: 'LIMIT_UNEXPECTED_FILE', message: 'Unexpected field' });
     expect(campo!.getStatus()).toBe(400);
     expect(httpDeErroUpload(new Error('outro'))).toBeNull();
+  });
+  it('KAN-420 AC-O2: configura limits.files e mapeia LIMIT_FILE_COUNT para 400 e LIMIT_FILE_SIZE para 413', () => {
+    const opts = opcoesMulterReview(15 * 1024 * 1024, MAX_ARQUIVOS_REVIEW);
+    expect(opts.limits).toEqual({ fileSize: 15 * 1024 * 1024, files: 10 });
+    const excesso = httpDeErroUpload({ name: 'MulterError', code: 'LIMIT_FILE_COUNT', message: 'Too many files' });
+    expect(excesso).toBeInstanceOf(HttpException);
+    expect(excesso!.getStatus()).toBe(400);
   });
 });

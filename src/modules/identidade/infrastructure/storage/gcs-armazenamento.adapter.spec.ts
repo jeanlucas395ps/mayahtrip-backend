@@ -77,4 +77,15 @@ describe('GcsArmazenamento', () => {
     await new GcsArmazenamento(config()).apagar('k');
     expect(arquivo.delete).toHaveBeenCalledWith({ ignoreNotFound: true });
   });
+  it('KAN-420 AC-D1: aplica metadata.cacheControl quando informado nas opcoes de armazenamento', async () => {
+    const gcs = new GcsArmazenamento(config({ bucket: 'b-midia' }));
+    await gcs.guardar('comunidade/p1/foto.webp', Buffer.from('webp'), 'image/webp', {
+      cacheControl: 'public, max-age=31536000, immutable',
+    });
+    expect(arquivo.save).toHaveBeenCalledWith(Buffer.from('webp'), {
+      contentType: 'image/webp',
+      resumable: false,
+      metadata: { cacheControl: 'public, max-age=31536000, immutable' },
+    });
+  });
 });
