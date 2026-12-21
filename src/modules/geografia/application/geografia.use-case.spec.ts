@@ -26,11 +26,11 @@ describe('GeografiaUseCase', () => {
   };
   const arquivos = { ler: vi.fn() };
   const unsplash = { fotoExata: vi.fn() };
-  const google = { capaCidade: vi.fn() };
+  const google = { capaCidade: vi.fn(), textSearch: vi.fn(), detalhes: vi.fn() };
   let uc: GeografiaUseCase;
 
   beforeEach(() => {
-    for (const mock of [...Object.values(repo), arquivos.ler, unsplash.fotoExata, google.capaCidade]) mock.mockReset();
+    for (const mock of [...Object.values(repo), arquivos.ler, unsplash.fotoExata, google.capaCidade, google.textSearch, google.detalhes]) mock.mockReset();
     uc = new GeografiaUseCase(repo as never, arquivos as never, { bucket: 'b-geral', bucketPlaces: 'b-places' } as never, unsplash as never, google as never);
   });
 
@@ -47,6 +47,53 @@ describe('GeografiaUseCase', () => {
       expect(repo.buscarDestinos).toHaveBeenCalledWith('', 'es', 3, 100);
       await uc.destinos('x', 'en', undefined, '25');
       expect(repo.buscarDestinos).toHaveBeenLastCalledWith('x', 'en', 1, 25);
+    });
+  });
+
+  describe('googleDaCidade', () => {
+    it('cidade inexistente continua 404 e não consulta o Google', async () => {
+      repo.cidade.mockResolvedValue(null);
+      await expect(uc.googleDaCidade(ID, 'pt-BR')).rejects.toBeInstanceOf(CidadeAusenteError);
+      expect(google.textSearch).not.toHaveBeenCalled();
+    });
+
+    it('sem hit do Google devolve nome e país sem inventar nota', async () => {
+      repo.cidade.mockResolvedValue(cidade({ countryIso2: 'PT' }));
+      google.textSearch.mockResolvedValue({ items: [], total: 0, temMais: false });
+      const lida = await uc.googleDaCidade(ID, 'en');
+      expect(lida).toMatchObject({
+        cityName: 'Lisboa',
+        countryName: 'Portugal',
+        rating: null,
+        userRatingsTotal: null,
+        reviews: [],
+      });
+      expect(google.textSearch).toHaveBeenCalledWith(expect.objectContaining({ query: 'Lisboa, Portugal' }));
+    });
+
+    it('com locality devolve nota e reviews do detalhe', async () => {
+      repo.cidade.mockResolvedValue(cidade({ countryIso2: 'PT' }));
+      google.textSearch.mockResolvedValue({
+        items: [{ placeId: 'g1', name: 'Lisboa', lat: 38.7, lng: -9.1, types: ['locality'], rating: 4.2, userRatingsTotal: 10 }],
+        total: 1,
+        temMais: false,
+      });
+      google.detalhes.mockResolvedValue({
+        placeId: 'g1',
+        name: 'Lisboa',
+        lat: 38.7,
+        lng: -9.1,
+        types: ['locality'],
+        rating: 4.6,
+        userRatingsTotal: 1200,
+        photos: [],
+        reviews: [{ authorName: 'Ana', rating: 5, text: 'Linda', relativeTime: 'há 1 mês' }],
+      });
+      const lida = await uc.googleDaCidade(ID, 'pt-BR');
+      expect(lida.rating).toBe(4.6);
+      expect(lida.userRatingsTotal).toBe(1200);
+      expect(lida.reviews).toEqual([{ authorName: 'Ana', rating: 5, text: 'Linda', relativeTime: 'há 1 mês' }]);
+      expect(lida.coverUrl).toBe(`/v1/geography/cities/${ID}/cover`);
     });
   });
 
