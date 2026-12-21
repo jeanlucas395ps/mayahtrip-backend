@@ -52,8 +52,14 @@ export class CriarContaUseCase {
     const idioma = new Idioma(input.idioma);
     const agora = this.relogio.agora();
 
-    const existente = await this.repositorio.buscarPorEmail(email);
-    await this.garantirUsernameLivre(usuario.valor, existente?.id ?? null);
+    // KAN-141: busca email e username em paralelo (duas queries independentes).
+    const [existente, outroUsername] = await Promise.all([
+      this.repositorio.buscarPorEmail(email),
+      this.perfis.buscarPorUsername(usuario.valor),
+    ]);
+    if (outroUsername && outroUsername.userId !== (existente?.id ?? null)) {
+      throw new UsernameEmUsoError();
+    }
 
     if (existente) {
       // Conta já confirmada: mesma resposta genérica, sem e-mail (AC-6).
@@ -106,10 +112,4 @@ export class CriarContaUseCase {
     return { contaCriada: true, codigoDev: envio.codigoDev };
   }
 
-  private async garantirUsernameLivre(username: string, contaIdAtual: string | null): Promise<void> {
-    const outro = await this.perfis.buscarPorUsername(username);
-    if (outro && outro.userId !== contaIdAtual) {
-      throw new UsernameEmUsoError();
-    }
-  }
 }
