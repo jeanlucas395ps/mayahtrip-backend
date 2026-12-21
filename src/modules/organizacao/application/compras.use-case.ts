@@ -28,6 +28,10 @@ export class ComprasUseCase {
     return this.compras.editar(userId, viagemId, itemId, item);
   }
 
+  marcar(userId: string, viagemId: string, itemId: string, isPurchased: boolean): Promise<ListaDeCompras | FalhaCompra> {
+    return this.compras.marcar(userId, viagemId, itemId, isPurchased);
+  }
+
   remover(userId: string, viagemId: string, itemId: string): Promise<ListaDeCompras | FalhaCompra> {
     return this.compras.remover(userId, viagemId, itemId);
   }

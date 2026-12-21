@@ -13,7 +13,7 @@ const gastoValido = {
 };
 
 describe('ComprasController (HTTP)', () => {
-  const compras = { listar: vi.fn(), criar: vi.fn(), editar: vi.fn(), remover: vi.fn(), abrirGasto: vi.fn() };
+  const compras = { listar: vi.fn(), criar: vi.fn(), editar: vi.fn(), marcar: vi.fn(), remover: vi.fn(), abrirGasto: vi.fn() };
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
 
@@ -53,6 +53,18 @@ describe('ComprasController (HTTP)', () => {
   ])('recusa %s com 400 sem chamar o use case', async (_nome, corpo) => {
     expect((await http().post('/v1/trips/t1/shopping').send(corpo)).status).toBe(400);
     expect(compras.criar).not.toHaveBeenCalled();
+  });
+
+  it('KAN-347: marca/desmarca comprado com PATCH { isPurchased } sem exigir name e preserva preço decimal 12.9', async () => {
+    compras.marcar.mockResolvedValue({ items: [] });
+    compras.criar.mockResolvedValue({ items: [] });
+    expect((await http().patch('/v1/trips/t1/shopping/i1').send({ isPurchased: true })).status).toBe(200);
+    expect(compras.marcar).toHaveBeenCalledWith(CONTA_DE_TESTE, 't1', 'i1', true);
+    expect((await http().patch('/v1/trips/t1/shopping/i1').send({ isPurchased: false })).status).toBe(200);
+    expect(compras.marcar).toHaveBeenCalledWith(CONTA_DE_TESTE, 't1', 'i1', false);
+    expect((await http().patch('/v1/trips/t1/shopping/i1').send({})).status).toBe(400);
+    expect((await http().post('/v1/trips/t1/shopping').send({ name: 'Adaptador', estimatedPrice: 12.9 })).status).toBe(201);
+    expect(compras.criar).toHaveBeenCalledWith(CONTA_DE_TESTE, 't1', expect.objectContaining({ name: 'Adaptador', estimatedPrice: 12.9 }));
   });
 
   it('edita e remove um item', async () => {

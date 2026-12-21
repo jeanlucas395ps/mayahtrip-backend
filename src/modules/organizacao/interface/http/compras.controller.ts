@@ -20,7 +20,7 @@ import { FalhaGasto } from '../../../financeiro/domain/gasto.port';
 import { GastoDto } from '../../../financeiro/interface/http/dto/gasto.dto';
 import { ComprasUseCase } from '../../application/compras.use-case';
 import { CompraNova, FalhaCompra, ListaDeCompras } from '../../domain/compras.port';
-import { CompraDto } from './dto/compra.dto';
+import { CompraDto, PatchCompraDto } from './dto/compra.dto';
 
 @ApiTags('trips')
 @Controller('trips/:id/shopping')
@@ -44,9 +44,25 @@ export class ComprasController {
     @Req() request: RequestComConta,
     @Param('id') id: string,
     @Param('itemId') itemId: string,
-    @Body(corpo(CompraDto)) dto: CompraDto,
+    @Body(corpo(PatchCompraDto)) dto: PatchCompraDto,
   ): Promise<ListaDeCompras> {
-    return responder(this.compras.editar(request.contaId, id, itemId, compraDe(dto)));
+    const nome = dto.name?.trim() ?? '';
+    if (!nome && typeof dto.isPurchased === 'boolean') {
+      return responder(this.compras.marcar(request.contaId, id, itemId, dto.isPurchased));
+    }
+    if (!nome) {
+      throw new HttpException({ message: 'Diga o nome ou se o item foi comprado.' }, HttpStatus.BAD_REQUEST);
+    }
+    return responder(
+      this.compras.editar(request.contaId, id, itemId, {
+        name: nome,
+        quantity: dto.quantity ?? 1,
+        estimatedPrice: dto.estimatedPrice ?? null,
+        storeName: dto.storeName?.trim() || null,
+        url: dto.url?.trim() || null,
+        isPurchased: dto.isPurchased ?? false,
+      }),
+    );
   }
 
   @Delete(':itemId')
