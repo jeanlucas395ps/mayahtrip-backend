@@ -171,6 +171,14 @@ describe('GooglePlacesHttpCliente — capa de cidade, URLs de foto e filtros de 
   });
 
   describe('textSearch: o que conta como lugar útil', () => {
+    it('KAN-430: buscarLocalidade mantém a cidade que o textSearch do roteiro descarta', async () => {
+      fetchMock.mockResolvedValueOnce(json({
+        places: [lugar('lisboa', { types: ['locality', 'political'] })],
+      }));
+      const hits = await cliente().buscarLocalidade({ query: 'Lisboa, Portugal', lat: 38.7, lng: -9.1, idioma: 'pt-BR' });
+      expect(hits.map((h) => h.placeId)).toEqual(['lisboa']);
+    });
+
     it('fica só com tipo da lista do roteiro', async () => {
       fetchMock.mockResolvedValueOnce(json({
         places: [
