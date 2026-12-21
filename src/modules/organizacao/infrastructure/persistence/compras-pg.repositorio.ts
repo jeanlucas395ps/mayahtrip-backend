@@ -61,6 +61,20 @@ export class ComprasPgRepositorio implements ComprasRepositorio {
     return this.montar(viagemId);
   }
 
+  async marcar(userId: string, viagemId: string, itemId: string, isPurchased: boolean): Promise<ListaDeCompras | FalhaCompra> {
+    const acesso = await this.acesso(userId, viagemId);
+    if (acesso !== 'ok') return acesso;
+    const linhas = await this.dados.query<{ id: string }[]>(
+      `UPDATE organization.shopping_items
+       SET is_purchased = $3, updated_at = clock_timestamp()
+       WHERE id = $1 AND trip_id = $2
+       RETURNING id`,
+      [itemId, viagemId, isPurchased],
+    );
+    if (linhasRetornadas(linhas).length === 0) return 'sumido';
+    return this.montar(viagemId);
+  }
+
   async remover(userId: string, viagemId: string, itemId: string): Promise<ListaDeCompras | FalhaCompra> {
     const acesso = await this.acesso(userId, viagemId);
     if (acesso !== 'ok') return acesso;

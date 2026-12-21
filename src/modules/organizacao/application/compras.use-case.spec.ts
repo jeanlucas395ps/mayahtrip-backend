@@ -6,7 +6,7 @@ const gasto = { amount: 10 } as never;
 const compra = { name: 'x', quantity: 1, estimatedPrice: null, storeName: null, url: null, isPurchased: false };
 
 describe('ComprasUseCase', () => {
-  const repo = { listar: vi.fn(), listarComoAdmin: vi.fn(), criar: vi.fn(), editar: vi.fn(), remover: vi.fn(), vincularGasto: vi.fn() };
+  const repo = { listar: vi.fn(), listarComoAdmin: vi.fn(), criar: vi.fn(), editar: vi.fn(), marcar: vi.fn(), remover: vi.fn(), vincularGasto: vi.fn() };
   const gastos = { criar: vi.fn() };
   let uc: ComprasUseCase;
 
@@ -28,6 +28,9 @@ describe('ComprasUseCase', () => {
     expect(await uc.remover('u', 'v', 'i1')).toEqual({ items: [] });
     expect(repo.editar).toHaveBeenCalledWith('u', 'v', 'i1', compra);
     expect(repo.remover).toHaveBeenCalledWith('u', 'v', 'i1');
+    repo.marcar.mockResolvedValue({ items: [item({ isPurchased: true })] });
+    expect(await uc.marcar('u', 'v', 'i1', true)).toEqual({ items: [item({ isPurchased: true })] });
+    expect(repo.marcar).toHaveBeenCalledWith('u', 'v', 'i1', true);
   });
 
   describe('abrirGasto', () => {

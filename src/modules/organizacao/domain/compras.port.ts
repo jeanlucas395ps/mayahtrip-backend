@@ -33,6 +33,7 @@ export interface ComprasRepositorio {
   listarComoAdmin(viagemId: string): Promise<ListaDeCompras | 'ausente'>;
   criar(userId: string, viagemId: string, item: CompraNova): Promise<ListaDeCompras | FalhaCompra>;
   editar(userId: string, viagemId: string, itemId: string, item: CompraNova): Promise<ListaDeCompras | FalhaCompra>;
+  marcar(userId: string, viagemId: string, itemId: string, isPurchased: boolean): Promise<ListaDeCompras | FalhaCompra>;
   remover(userId: string, viagemId: string, itemId: string): Promise<ListaDeCompras | FalhaCompra>;
   vincularGasto(userId: string, viagemId: string, itemId: string): Promise<ListaDeCompras | FalhaCompra>;
 }
