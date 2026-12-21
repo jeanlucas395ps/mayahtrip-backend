@@ -14,6 +14,13 @@ import {
   slugDeTypesGoogle,
 } from '../domain/categoria-lugar';
 import { nomeVisivel, textoCanonico } from '../domain/aliases-lugar';
+import {
+  classificarTipoEntidadeBusca,
+  normalizarTermoBusca,
+  ordenarPorRelevanciaBusca,
+  rotuloTipoEntidadeBusca,
+  TipoEntidadeBusca,
+} from '../domain/relevancia-busca';
 import { cidadesDaBusca, itensDasCidades, normalizarCidadesPedido } from '../domain/cidades-da-busca';
 import { CACHE_BUSCA_CATALOGO, CacheBuscaCatalogo } from '../domain/ports/cache-busca.port';
 import {
@@ -156,7 +163,7 @@ export class CatalogoUseCase {
       q: busca,
       // v3: city_id/cityName opcionais na lista (preenche quando houver).
       // KAN-359 (QA 11094): v4 descarta páginas gravadas antes da cidade localizada (Rome → Roma).
-      filtro: category === 'lodging' ? 'text-lodging-v2' : busca.length === 0 ? 'nearby-inicial-v4' : 'text-v4',
+      filtro: category === 'lodging' ? 'text-lodging-v2' : busca.length === 0 ? 'nearby-inicial-v4' : 'text-v5',
       idioma: idiomaOk,
       page: pagina,
       pageSize: tamanho,
@@ -164,7 +171,10 @@ export class CatalogoUseCase {
       lng: geo.lng,
     });
     const cached = await this.cache.ler(chaveCache);
-    if (cached) return soDaCidade(await this.semOcultos(apresentarPagina(localizarCidadesDaPagina(cached, idiomaOk))));
+    if (cached) {
+      const base = soDaCidade(await this.semOcultos(apresentarPagina(localizarCidadesDaPagina(cached, idiomaOk))));
+      return busca.length > 0 ? this.ordenarEEnriquecerBusca(base, textoPedido, idiomaOk, false) : base;
+    }
 
     const googlePage =
       busca.length === 0
@@ -188,7 +198,8 @@ export class CatalogoUseCase {
     if (googlePage.items.length === 0) {
       // Google sem billing/key/erro → OSM (digitação) ou base local (nearby vazio).
       if (busca.length > 0) {
-        return soDaCidade(await this.semOcultos(await this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, geo)));
+        const osm = soDaCidade(await this.semOcultos(await this.buscarOsmFallback(busca, idiomaOk, pagina, tamanho, geo)));
+        return this.ordenarEEnriquecerBusca(osm, textoPedido, idiomaOk, !nomePedido && category !== 'lodging' && pagina === 1);
       }
       const local = await this.catalogo.buscar({
         texto: '',
@@ -215,14 +226,66 @@ export class CatalogoUseCase {
       items.push(await this.deGoogleHit(hit, idiomaOk, geo));
     }
 
-    const paginaOut = soDaCidade(apresentarPagina(localizarCidadesDaPagina({
+    const paginaBase = soDaCidade(apresentarPagina(localizarCidadesDaPagina({
       items,
       total: items.length,
       page: pagina,
       pageSize: tamanho,
     }, idiomaOk)));
+    const paginaOut = busca.length > 0
+      ? await this.ordenarEEnriquecerBusca(paginaBase, textoPedido, idiomaOk, !nomePedido && category !== 'lodging' && pagina === 1)
+      : paginaBase;
     await this.cache.gravar(chaveCache, paginaOut);
     return paginaOut;
+  }
+
+  /** KAN-408: enriquece com entidades geográficas (país/estado/cidade) e ordena por relevância hierárquica. */
+  private async ordenarEEnriquecerBusca(
+    pagina: PaginaDeLugares,
+    termo: string,
+    idioma: IdiomaCatalogo,
+    incluirGeografia: boolean,
+  ): Promise<PaginaDeLugares> {
+    const termoOk = termo.trim();
+    if (!termoOk) return pagina;
+    const classificados: LugarBuscado[] = pagina.items.map((item) => {
+      if (!item.name && !item.entityType) return item;
+      const { entityType } = classificarTipoEntidadeBusca({
+        entityType: item.entityType,
+        categorySlug: item.categorySlug,
+      });
+      const catNome = item.categories?.[0]?.name ?? null;
+      return {
+        ...item,
+        entityType,
+        entityTypeLabel: item.entityTypeLabel ?? rotuloTipoEntidadeBusca(entityType, idioma, catNome, item.categorySlug),
+      };
+    });
+    const combinados = [...classificados];
+    if (incluirGeografia && termoOk.length >= 2) {
+      const geoItems = await this.buscarEntidadesGeograficas(termoOk, idioma);
+      const chaves = new Set(combinados.map((i) => `${i.entityType ?? ''}:${normalizarTermoBusca(i.name)}`));
+      for (const g of geoItems) {
+        const chave = `${g.entityType ?? ''}:${normalizarTermoBusca(g.name)}`;
+        if (!chaves.has(chave)) {
+          chaves.add(chave);
+          combinados.push(g);
+        }
+      }
+    }
+    const ordenados = ordenarPorRelevanciaBusca(combinados, termoOk);
+    return { ...pagina, items: ordenados, total: ordenados.length };
+  }
+
+  /** KAN-408: busca países, estados/regiões e cidades via repositório de catálogo. */
+  private async buscarEntidadesGeograficas(termo: string, idioma: IdiomaCatalogo): Promise<LugarBuscado[]> {
+    if (!this.catalogo.buscarEntidadesGeograficas) return [];
+    try {
+      return await this.catalogo.buscarEntidadesGeograficas(termo, idioma);
+    } catch (erro) {
+      this.log.warn(`buscarEntidadesGeograficas falhou: ${erro instanceof Error ? erro.message : String(erro)}`);
+      return [];
+    }
   }
 
   /** KAN-357: ids/place_ids externos arquivados ou não listados no catálogo. */
@@ -837,6 +900,12 @@ export class CatalogoUseCase {
     const placeId = idEstavelGoogle(hit.placeId);
     const categorySlug = slugDeTypesGoogle(hit.types, hit.primaryType);
     const catMeta = categoriaPorSlug(categorySlug);
+    const { entityType } = classificarTipoEntidadeBusca({
+      googleTypes: hit.types,
+      primaryType: hit.primaryType,
+      categorySlug,
+    });
+    const entityTypeLabel = rotuloTipoEntidadeBusca(entityType, idioma, catMeta.nomes[idioma], categorySlug);
     const categoryId = idEstavelCategoria(categorySlug);
     const dist = distanciaKm(coordenadas.lat, coordenadas.lng, hit.lat, hit.lng);
     const cidade = await this.resolverCidade(hit.lat, hit.lng, idioma, hit.address ?? null);
@@ -900,6 +969,8 @@ export class CatalogoUseCase {
       skeleton: false,
       googlePlaceId: hit.placeId,
       googlePhotoReference: hit.photoReference ?? null,
+      entityType,
+      entityTypeLabel,
     };
   }
 

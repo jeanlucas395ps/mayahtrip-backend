@@ -1,3 +1,5 @@
+import { idEstavelCategoria } from '../../domain/categoria-lugar';
+import { normalizarTermoBusca, rotuloTipoEntidadeBusca, TipoEntidadeBusca } from '../../domain/relevancia-busca';
 import { Inject, Injectable } from '@nestjs/common';
 import { dicaDeCidade, dicaDeCidadeDeReferencias, escolherCidadeDoLugar, fallbackNomeCidadeSql } from '../../domain/cidade-do-lugar';
 import { DataSource } from 'typeorm';
@@ -748,6 +750,63 @@ export class CatalogoPgRepositorio implements CatalogoRepositorio {
   }
 
   /** KAN-357: arquivados (status <> active) ou não listados, por id ou por place_id externo. */
+  async buscarEntidadesGeograficas(termo: string, idioma: IdiomaCatalogo): Promise<LugarBuscado[]> {
+    const norm = normalizarTermoBusca(termo);
+    if (norm.length < 2) return [];
+    const padrao = `%${norm}%`;
+    const normSql = (col: string) =>
+      `translate(lower(${col}), 'áàãâäéèêëíìîïóòõôöúùûüçñ', 'aaaaaeeeeiiiiooooouuuucn')`;
+    const linhas = await this.dados.query<{ id: string; nome: string; tipo: TipoEntidadeBusca; contexto: string | null }[]>(
+      `(SELECT c.id, COALESCE(tr.translated_name, c.name) AS nome, 'pais'::text AS tipo, NULL::text AS contexto
+        FROM geography.countries c
+        LEFT JOIN geography.geographic_translations tr
+          ON tr.entity_type = 'country' AND tr.entity_id = c.id AND tr.locale = $2
+        WHERE ${normSql('COALESCE(tr.translated_name, c.name)')} LIKE $1 OR ${normSql('c.name')} LIKE $1
+        LIMIT 5)
+       UNION ALL
+       (SELECT r.id, COALESCE(tr.translated_name, r.name) AS nome, 'estado'::text AS tipo, COALESCE(trc.translated_name, c.name) AS contexto
+        FROM geography.regions r
+        JOIN geography.countries c ON c.id = r.country_id
+        LEFT JOIN geography.geographic_translations tr
+          ON tr.entity_type = 'region' AND tr.entity_id = r.id AND tr.locale = $2
+        LEFT JOIN geography.geographic_translations trc
+          ON trc.entity_type = 'country' AND trc.entity_id = c.id AND trc.locale = $2
+        WHERE ${normSql('COALESCE(tr.translated_name, r.name)')} LIKE $1 OR ${normSql('r.name')} LIKE $1
+        LIMIT 5)
+       UNION ALL
+       (SELECT ci.id, COALESCE(tr.translated_name, ci.name) AS nome, 'cidade'::text AS tipo, COALESCE(trc.translated_name, c.name) AS contexto
+        FROM geography.cities ci
+        JOIN geography.countries c ON c.id = ci.country_id
+        LEFT JOIN geography.geographic_translations tr
+          ON tr.entity_type = 'city' AND tr.entity_id = ci.id AND tr.locale = $2
+        LEFT JOIN geography.geographic_translations trc
+          ON trc.entity_type = 'country' AND trc.entity_id = c.id AND trc.locale = $2
+        WHERE ${normSql('COALESCE(tr.translated_name, ci.name)')} LIKE $1 OR ${normSql('ci.name')} LIKE $1
+        LIMIT 8)`,
+      [padrao, idioma],
+    );
+    return linhas.map((l) => {
+      const rotulo = rotuloTipoEntidadeBusca(l.tipo, idioma);
+      return {
+        id: l.id,
+        slug: `geo-${l.tipo}-${l.id}`,
+        name: l.nome,
+        cityId: l.tipo === 'cidade' ? l.id : null,
+        cityName: l.contexto,
+        categories: [{ id: idEstavelCategoria(l.tipo), slug: l.tipo, name: rotulo, parentId: null }],
+        categorySlug: 'outros',
+        averageRating: null,
+        totalReviews: 0,
+        mediaCount: 0,
+        coverMediaId: null,
+        distanceKm: null,
+        source: 'local',
+        entityType: l.tipo,
+        entityTypeLabel: rotulo,
+      };
+    });
+  }
+
   async ocultos(ids: string[], externos: string[]): Promise<{ ids: Set<string>; externos: Set<string> }> {
     const linhas = await this.dados.query<{ id: string; external_id: string | null }[]>(
       `SELECT p.id, r.external_id
