@@ -78,7 +78,61 @@ export function lugarERelevante(nomeAtividade: string, nomeLugar: string, cidade
   return false;
 }
 
+/** KAN-335 AC-O1: rejeita prefixos tipo "[LA] ..." e barracas/stands específicos ("banco di ..."). */
+const PADRAO_LUGAR_RUIDOSO = /^\s*\[[^\]]+\]|\bbanco\s+di\b|\bbarraca\s+d[eao]s?\b|\bstand\s+\d+/i;
+
+const TIPOS_ESTABELECIMENTO = new Set([
+  'taberna', 'tasca', 'restaurante', 'restaurant', 'osteria', 'trattoria', 'pizzeria', 'marina',
+  'hotel', 'hostel', 'pousada', 'loja', 'shop', 'store', 'boutique', 'bar', 'pub', 'cervejaria',
+  'padaria', 'pastelaria', 'gelateria', 'sorveteria', 'quiosque', 'barraca', 'cafe', 'cafeteria',
+]);
+
+const TIPOS_AREA_OU_MERCADO = new Set([
+  'bairro', 'parque', 'park', 'parco', 'mercado', 'market', 'mercato', 'markt',
+  'jardim', 'garden', 'giardino', 'garten', 'lago', 'lake', 'see',
+  'praca', 'square', 'piazza', 'platz', 'plaza', 'distrito', 'district', 'zona', 'area',
+]);
+
+const TOKENS_MERCADO = new Set(['mercado', 'market', 'mercato', 'markt']);
+const TOKENS_PRACA = new Set(['praca', 'square', 'piazza', 'platz', 'plaza']);
+
+const SINONIMOS_LUGAR: string[][] = [
+  ['duomo', 'catedral', 'cathedral', 'dom'],
+  ['museu', 'museum', 'museo', 'kunsthaus'],
+  ['parque', 'park', 'parco'],
+  ['lago', 'lake', 'see'],
+  ['castelo', 'castle', 'castello', 'schloss'],
+  ['palacio', 'palace', 'palazzo'],
+  ['igreja', 'church', 'chiesa', 'kirche'],
+  ['jardim', 'garden', 'giardino', 'garten'],
+  ['praca', 'square', 'piazza', 'platz', 'plaza'],
+  ['ponte', 'bridge', 'brucke'],
+  ['mercado', 'market', 'mercato', 'markt'],
+  ['torre', 'tower', 'turm'],
+  ['basilica', 'basilika'],
+  ['teatro', 'theater', 'theatre'],
+  ['milao', 'milan', 'milano'],
+  ['zurique', 'zurich', 'zuerich'],
+  ['lisboa', 'lisbon'],
+  ['roma', 'rome'],
+  ['florenca', 'florence', 'firenze'],
+  ['veneza', 'venice', 'venezia'],
+];
+
+const MAPA_SINONIMO = new Map<string, number>();
+SINONIMOS_LUGAR.forEach((grupo, idx) => {
+  for (const tk of grupo) MAPA_SINONIMO.set(tk, idx);
+});
+
+export function contarTokensExtras(nomeAtividade: string, nomeLugar: string, cidade?: string | null): number {
+  const principal = nomeLugar.split(/\s[-–|]\s/)[0] ?? nomeLugar;
+  const alvo = tokensDistintivos(nomeAtividade, cidade);
+  const doLugar = tokensDistintivos(principal, cidade);
+  return doLugar.filter((tk) => !alvo.some((a) => tokensEquivalentes(a, tk))).length;
+}
+
 function relevantePorTexto(nomeAtividade: string, nomeLugar: string, cidade?: string | null): boolean {
+  if (PADRAO_LUGAR_RUIDOSO.test(nomeLugar)) return false;
   const atividade = normalizarChaveLugar(nomeAtividade);
   const lugar = normalizarChaveLugar(nomeLugar);
   if (!atividade || !lugar) return false;
@@ -88,26 +142,61 @@ function relevantePorTexto(nomeAtividade: string, nomeLugar: string, cidade?: st
   const alvo = tokensDistintivos(nomeAtividade, cidade);
   const doLugar = tokensDistintivos(principal, null);
   if (alvo.length === 0 || doLugar.length === 0) return false;
+  const tokensAtividadeLista = normalizarChaveLugar(nomeAtividade).split(/[^a-z0-9]+/).filter(Boolean);
+  const tokensAtividade = new Set(tokensAtividadeLista);
+  const tokensLugarLista = normalizarChaveLugar(principal).split(/[^a-z0-9]+/).filter(Boolean);
+
   // Negócio sem relação com turismo («Clínica Palácio de Cristal», «Aeroporto de Belém») que a parada não pede.
-  const tokensAtividade = new Set(normalizarChaveLugar(nomeAtividade).split(/[^a-z0-9]+/).filter(Boolean));
-  if (normalizarChaveLugar(principal).split(/[^a-z0-9]+/).some((tk) => NAO_TURISTICOS.has(tk) && !tokensAtividade.has(tk))) {
+  if (tokensLugarLista.some((tk) => NAO_TURISTICOS.has(tk) && !tokensAtividade.has(tk))) {
     return false;
   }
+
+  // KAN-335 AC-O1: parada de mercado («Time Out Market») não pode casar com uma banca/restaurante sem "market/mercado" («Monte Mar Time Out»).
+  if (tokensAtividadeLista.some((tk) => TOKENS_MERCADO.has(tk)) && !tokensLugarLista.some((tk) => TOKENS_MERCADO.has(tk))) {
+    return false;
+  }
+
+  // KAN-335 AC-O1: parada de monumento («Duomo di Milano») não pode casar com a praça («Piazza del Duomo»).
+  const paradaTemMonumento = tokensAtividadeLista.some((tk) => TIPOS_DE_LUGAR.has(tk));
+  const paradaTemPraca = tokensAtividadeLista.some((tk) => TOKENS_PRACA.has(tk));
+  if (paradaTemMonumento && !paradaTemPraca && tokensLugarLista.some((tk) => TOKENS_PRACA.has(tk))) {
+    return false;
+  }
+
+  // KAN-335 AC-O1: bairro/parque/mercado/monumento não pode casar com estabelecimento comercial (ex.: «Bairro Alto» ≠ «Taberna do Bairro alto», «Parque das Nações» ≠ «Marina Parque das Nações»).
+  const paradaEhAreaOuMonumento =
+    paradaTemMonumento || tokensAtividadeLista.some((tk) => TIPOS_AREA_OU_MERCADO.has(tk));
+  if (
+    paradaEhAreaOuMonumento &&
+    tokensLugarLista.some((tk) => TIPOS_ESTABELECIMENTO.has(tk) && !tokensAtividade.has(tk))
+  ) {
+    return false;
+  }
+
   // KAN-192 (QA 10545): a palavra que diz o TIPO do lugar tem de estar no nome do lugar
   // («Castelo de São Jorge» ≠ «São Jorge Padaria e Pastelaria»: faltam «castelo»).
   const tiposDaParada = alvo.filter((tk) => TIPOS_DE_LUGAR.has(tk));
   if (tiposDaParada.some((tk) => !doLugar.some((outro) => tokensEquivalentes(tk, outro)))) return false;
+
   // Tokens do estabelecimento que a parada não tem: lugar diferente («Café Ribeira» ≠ «Ribeira»).
-  const extrasDoLugar = doLugar.filter((tk) => !alvo.some((a) => tokensEquivalentes(a, tk)));
+  const doLugarSemCidade = tokensDistintivos(principal, cidade);
+  const extrasDoLugar = doLugarSemCidade.filter((tk) => !alvo.some((a) => tokensEquivalentes(a, tk)));
   if (principal !== nomeLugar && extrasDoLugar.length > 0) return false;
+  if (tokensAtividadeLista.some((tk) => TIPOS_AREA_OU_MERCADO.has(tk)) && extrasDoLugar.length > 0) {
+    return false;
+  }
+  if (extrasDoLugar.length >= 2 && extrasDoLugar.length >= alvo.length) return false;
+
   const comuns = alvo.filter((tk) => doLugar.some((outro) => tokensEquivalentes(tk, outro))).length;
   if (comuns === 0) return false;
   return comuns * 3 >= alvo.length * 2;
 }
 
-/** Iguais, ou variação mínima de palavras longas (plural/acentuação): «jeronimos» ≈ «jeronimo». */
+/** Iguais, sinônimos de tradução (duomo ≈ catedral), ou variação mínima de palavras longas: «jeronimos» ≈ «jeronimo». */
 function tokensEquivalentes(a: string, b: string): boolean {
   if (a === b) return true;
+  const sa = MAPA_SINONIMO.get(a);
+  if (sa !== undefined && sa === MAPA_SINONIMO.get(b)) return true;
   if (a.length < 5 || b.length < 5) return false;
   const [curto, longo] = a.length <= b.length ? [a, b] : [b, a];
   return longo.startsWith(curto) && longo.length - curto.length <= 2;
@@ -168,7 +257,7 @@ const NAO_TURISTICOS = new Set([
 /** Palavras que dizem que tipo de lugar é (monumentos): quando a parada tem uma, o lugar também tem de ter. */
 const TIPOS_DE_LUGAR = new Set([
   'castelo', 'palacio', 'mosteiro', 'convento', 'torre', 'ponte', 'miradouro', 'capela', 'basilica', 'catedral',
-  'forte', 'farol', 'aqueduto', 'teatro', 'estacao', 'oceanario', 'aquario', 'fundacao',
+  'forte', 'farol', 'aqueduto', 'teatro', 'estacao', 'oceanario', 'aquario', 'fundacao', 'duomo', 'kunsthaus',
 ]);
 
 const GENERICOS = new Set([
@@ -181,7 +270,14 @@ const GENERICOS = new Set([
 
 /** Palavras que distinguem o lugar (≥3 letras, sem genéricos nem a cidade). */
 export function tokensDistintivos(texto: string, cidade?: string | null): string[] {
-  const daCidade = new Set(normalizarChaveLugar(cidade ?? '').split(/[^a-z0-9]+/).filter(Boolean));
+  const tokensCidade = normalizarChaveLugar(cidade ?? '').split(/[^a-z0-9]+/).filter(Boolean);
+  const daCidade = new Set<string>(tokensCidade);
+  for (const tk of tokensCidade) {
+    const grupo = MAPA_SINONIMO.get(tk);
+    if (grupo !== undefined) {
+      for (const s of SINONIMOS_LUGAR[grupo]) daCidade.add(s);
+    }
+  }
   return [
     ...new Set(
       normalizarChaveLugar(texto)

@@ -53,6 +53,7 @@ import {
   garantirBateVoltas,
   garantirTransicoes,
   mesmaCidade,
+  normalizarNomeCidadePtBr,
   normalizarDia,
   variantesDeCidade,
 } from '../domain/normalizacao-dia';
@@ -484,7 +485,7 @@ export class GeracaoProgressivaService {
          ORDER BY d.sort_order, d.id`,
         [tripId],
       );
-      destinos = linhas.map((d) => ({ id: d.id, cityId: d.city_id, cityName: d.city_name }));
+      destinos = linhas.map((d) => ({ id: d.id, cityId: d.city_id, cityName: d.city_name ? normalizarNomeCidadePtBr(d.city_name) : null }));
       linhas.forEach((d) => countryCodePorDestinoId.set(d.id, d.country_code ?? null));
       const cityIds = [...new Set(destinos.map((d) => d.cityId).filter((id): id is string => !!id))];
       if (cityIds.length > 0) {
@@ -700,11 +701,13 @@ export class GeracaoProgressivaService {
         this.emitir(jobId, { type: 'day_started', jobId, dayNumber, date: dia.date });
         const cityFallback = contexto.trip.destinations[0] || 'o destino';
         const temPlanejamentoExplicito = dias.some((d) => !!(d.cidade_planejada ?? '').trim());
-        const planejada = (dia.cidade_planejada ?? '').trim() || (temPlanejamentoExplicito ? planoCidades[diaIdx]?.cidade ?? null : null);
-        const planejadaAnterior =
+        const planejadaBruta = (dia.cidade_planejada ?? '').trim() || (temPlanejamentoExplicito ? planoCidades[diaIdx]?.cidade ?? null : null);
+        const planejada = planejadaBruta ? normalizarNomeCidadePtBr(planejadaBruta) : null;
+        const planejadaAnteriorBruta =
           diaIdx > 0
             ? (dias[diaIdx - 1].cidade_planejada ?? '').trim() || (temPlanejamentoExplicito ? planoCidades[diaIdx - 1]?.cidade ?? null : null)
             : null;
+        const planejadaAnterior = planejadaAnteriorBruta ? normalizarNomeCidadePtBr(planejadaAnteriorBruta) : null;
         const ehTrocaPlanejada =
           contexto.trip.destinations.length > 1 &&
           !!planejada &&
@@ -1371,7 +1374,7 @@ export class GeracaoProgressivaService {
       trip: {
         title: trip.title,
         description: trip.description,
-        destinations: destinos.map((d) => d.nome),
+        destinations: destinos.map((d) => normalizarNomeCidadePtBr(d.nome)),
         adultCount: Number(trip.adult_count) || 1,
         childCount: Number(trip.child_count) || 0,
         budget: trip.budget != null ? Number(trip.budget) : null,

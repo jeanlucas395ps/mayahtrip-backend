@@ -18,12 +18,106 @@ const ALIASES: Record<string, string> = {
   venezia: 'veneza',
   milan: 'milao',
   milano: 'milao',
+  'milano mi': 'milao',
   naples: 'napoles',
   napoli: 'napoles',
   seville: 'sevilha',
   sevilla: 'sevilha',
   london: 'londres',
+  munich: 'munique',
+  munchen: 'munique',
+  vienna: 'viena',
+  wien: 'viena',
+  prague: 'praga',
+  praha: 'praga',
+  athens: 'atenas',
+  brussels: 'bruxelas',
+  bruxelles: 'bruxelas',
+  geneva: 'genebra',
+  geneve: 'genebra',
+  turin: 'turim',
+  torino: 'turim',
+  genoa: 'genova',
+  bologna: 'bolonha',
+  cologne: 'colonia',
+  koln: 'colonia',
+  zurique: 'zurich',
 };
+
+/** KAN-335 AC-O2: nomes canônicos em pt-BR para cidades que chegam em inglês/local (ex.: GeoNames "Milan" → "Milão"). */
+const CIDADE_PT_BR: Record<string, string> = {
+  lisbon: 'Lisboa',
+  oporto: 'Porto',
+  rome: 'Roma',
+  florence: 'Florença',
+  firenze: 'Florença',
+  venice: 'Veneza',
+  venezia: 'Veneza',
+  milan: 'Milão',
+  milano: 'Milão',
+  'milano mi': 'Milão',
+  milao: 'Milão',
+  naples: 'Nápoles',
+  napoli: 'Nápoles',
+  seville: 'Sevilha',
+  sevilla: 'Sevilha',
+  london: 'Londres',
+  munich: 'Munique',
+  munchen: 'Munique',
+  vienna: 'Viena',
+  wien: 'Viena',
+  prague: 'Praga',
+  praha: 'Praga',
+  athens: 'Atenas',
+  brussels: 'Bruxelas',
+  bruxelles: 'Bruxelas',
+  geneva: 'Genebra',
+  geneve: 'Genebra',
+  turin: 'Turim',
+  torino: 'Turim',
+  genoa: 'Gênova',
+  bologna: 'Bolonha',
+  cologne: 'Colônia',
+  koln: 'Colônia',
+};
+
+export function normalizarNomeCidadePtBr(cidade: string | null | undefined): string {
+  const bruto = (cidade ?? '').trim();
+  if (!bruto) return '';
+  const principal = bruto.split(',')[0].trim();
+  const norm = principal
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  const mapeada = CIDADE_PT_BR[norm];
+  if (mapeada) return mapeada;
+  const semSigla = norm.replace(/\s+[a-z]{2}$/, '');
+  if (semSigla !== norm && CIDADE_PT_BR[semSigla]) return CIDADE_PT_BR[semSigla];
+  return principal;
+}
+
+const TRADUCOES_TITULO_PT_BR: [RegExp, string][] = [
+  [/\bSempione\s+Park\b/gi, 'Parque Sempione'],
+  [/\bZ[uü]rich\s+Lake\b/gi, 'Lago de Zurique'],
+  [/\bLake\s+Z[uü]rich\b/gi, 'Lago de Zurique'],
+  [/\bSwiss\s+National\s+Museum\b/gi, 'Museu Nacional Suíço'],
+  [/\bSchweizerisches\s+Nationalmuseum\b/gi, 'Museu Nacional Suíço'],
+  [/\bBotanical\s+Garden\b/gi, 'Jardim Botânico'],
+  [/\bMilan\b/g, 'Milão'],
+  [/\bMilano\s+MI\b/g, 'Milão'],
+];
+
+/** KAN-335 AC-O2: normaliza nomes de cidade e termos estrangeiros vazados nos títulos das paradas para pt-BR. */
+export function normalizarTituloPtBr(titulo: string): string {
+  let out = (titulo ?? '').trim();
+  if (!out) return out;
+  for (const [re, sub] of TRADUCOES_TITULO_PT_BR) {
+    out = out.replace(re, sub);
+  }
+  return out;
+}
 
 const TITULO_DE_TRANSICAO = /^transi[cç][aã]o\s+(para|de|entre)\b/i;
 const INTERVALO_MINIMO_MIN = 30;
@@ -61,10 +155,10 @@ export function mesmaCidade(a: string | null | undefined, b: string | null | und
 
 /** Usa o nome do destino da viagem quando a cidade da IA é o mesmo lugar escrito de outra forma. */
 function canonica(cidade: string | null | undefined, destinos: string[]): string | null {
-  const c = (cidade ?? '').trim();
+  const c = normalizarNomeCidadePtBr(cidade);
   if (!c) return null;
   const destino = destinos.find((d) => mesmaCidade(d, c));
-  return destino ?? c;
+  return destino ? normalizarNomeCidadePtBr(destino) : c;
 }
 
 export function paraMinutos(hhmm: string): number {
@@ -443,7 +537,7 @@ function transicaoSintetica(de: string, para: string, existentes: AtividadeValid
   const duracao = 120;
   return {
     time: deMinutos(Math.max(5 * 60, primeiro - duracao)),
-    title: `Transição para ${para}`,
+    title: `Transição para ${normalizarNomeCidadePtBr(para)}`,
     description: `Deslocamento de ${de} para ${para}.`,
     city: de,
     style: 'transporte',

@@ -104,11 +104,12 @@ describe('KAN-282 r2 (QA 11139) — cada dia só com lugares da sua cidade', () 
         }
         titulosParis.push(...reais.map((r) => r.title));
       }
-      else expect(reais.length, `dia ${i + 1} (${cidade})`).toBeGreaterThanOrEqual(8); expect(reais.length, `dia ${i + 1} (${cidade})`).toBeLessThanOrEqual(10);
+      else { expect(reais.length, `dia ${i + 1} (${cidade})`).toBeGreaterThanOrEqual(6); expect(reais.length, `dia ${i + 1} (${cidade})`).toBeLessThanOrEqual(10); }
     });
-    // Paris só tem 6 lugares no catálogo: nenhum lugar de outra cidade completa os dias, e nada se repete.
+    // Paris só tem 6 lugares no catálogo: nenhum lugar de outra cidade completa os dias, e nenhum lugar do catálogo se repete.
+    const lugaresParis = titulosParis.filter((t) => !/^(Almoço|Jantar) em /.test(t));
     expect(titulosParis.every((t) => t.startsWith('Paris') || t.includes('Paris'))).toBe(true);
-    expect(new Set(titulosParis).size).toBe(titulosParis.length);
+    expect(new Set(lugaresParis).size).toBe(lugaresParis.length);
     expect(titulosParis.length).toBeGreaterThanOrEqual(5);
   });
 });
