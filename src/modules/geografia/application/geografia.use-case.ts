@@ -30,6 +30,24 @@ export class MidiaAusenteError extends Error {
 }
 
 export type CapaResolvida = { bytes: Buffer; mime: string };
+
+export type ReviewCidadeGoogle = {
+  authorName: string | null;
+  rating: number | null;
+  text: string | null;
+  relativeTime: string | null;
+};
+
+export type CidadeGoogleLida = {
+  cityId: string;
+  cityName: string;
+  countryName: string;
+  countryIso2: string | null;
+  rating: number | null;
+  userRatingsTotal: number | null;
+  reviews: ReviewCidadeGoogle[];
+  coverUrl: string;
+};
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const IDIOMAS = ['pt-BR', 'en', 'es'] as const;
 const PAGE_SIZE = 100;
@@ -61,6 +79,56 @@ export class GeografiaUseCase {
     const cidade = await this.geografia.cidade(id, idiomaDe(idioma));
     if (!cidade) throw new CidadeAusenteError();
     return cidade;
+  }
+
+  /**
+   * KAN-430: review do Google da cidade. Sem chave ou sem hit, devolve nome e país
+   * sem inventar nota. A capa continua no proxy `/cities/:id/cover`.
+   */
+  async googleDaCidade(id: string, idioma: string | undefined): Promise<CidadeGoogleLida> {
+    const cidade = await this.cidade(id, idioma);
+    const base: CidadeGoogleLida = {
+      cityId: cidade.cityId,
+      cityName: cidade.cityName,
+      countryName: cidade.countryName,
+      countryIso2: cidade.countryIso2,
+      rating: null,
+      userRatingsTotal: null,
+      reviews: [],
+      coverUrl: `/v1/geography/cities/${cidade.cityId}/cover`,
+    };
+    const idiomaEfetivo = idiomaDe(idioma);
+    const query = [cidade.cityName, cidade.countryName].filter(Boolean).join(', ');
+    if (!query) return base;
+    try {
+      const busca = await this.google.textSearch({
+        query,
+        lat: cidade.latitude ?? 0,
+        lng: cidade.longitude ?? 0,
+        idioma: idiomaEfetivo,
+        page: 1,
+        pageSize: 5,
+      });
+      const hit =
+        busca.items.find((item) => item.types.includes('locality') || item.primaryType === 'locality') ??
+        busca.items[0];
+      if (!hit) return base;
+      const detalhe = await this.google.detalhes(hit.placeId, idiomaEfetivo);
+      const fonte = detalhe ?? hit;
+      return {
+        ...base,
+        rating: fonte.rating ?? null,
+        userRatingsTotal: fonte.userRatingsTotal ?? null,
+        reviews: (detalhe?.reviews ?? []).map((r) => ({
+          authorName: r.authorName,
+          rating: r.rating,
+          text: r.text,
+          relativeTime: r.relativeTime,
+        })),
+      };
+    } catch {
+      return base;
+    }
   }
 
   paises(idioma: string | undefined): Promise<PaisLido[]> {

@@ -11,6 +11,7 @@ describe('GeografiaController (HTTP)', () => {
     cidadesPopulares: vi.fn(),
     cidade: vi.fn(),
     capaCidade: vi.fn(),
+    googleDaCidade: vi.fn(),
     paisesPopulares: vi.fn(),
     paises: vi.fn(),
     capaPais: vi.fn(),
@@ -62,6 +63,19 @@ describe('GeografiaController (HTTP)', () => {
       );
       expect(uc.cidadesPopulares).toHaveBeenLastCalledWith(idioma);
     }
+  });
+
+  it('KAN-430: cities/:id/google não cai na ficha e devolve 404 se a cidade não existe', async () => {
+    uc.googleDaCidade.mockResolvedValueOnce({ cityName: 'Lisboa', rating: null, reviews: [] });
+    const ok = await request(app.getHttpServer()).get('/v1/geography/cities/abc/google?idioma=en');
+    expect(ok.status).toBe(200);
+    expect(ok.body.cityName).toBe('Lisboa');
+    expect(uc.googleDaCidade).toHaveBeenCalledWith('abc', 'en');
+    expect(uc.cidade).not.toHaveBeenCalled();
+
+    uc.googleDaCidade.mockRejectedValueOnce(new CidadeAusenteError());
+    const res = await request(app.getHttpServer()).get('/v1/geography/cities/abc/google');
+    expect(res.status).toBe(404);
   });
 
   it('a ficha da cidade devolve 404 em português quando ela não existe', async () => {
