@@ -173,4 +173,30 @@ describe('KAN-408 — Relevância hierárquica de pesquisa e promoção de nome 
     expect(rotuloTipoEntidadeBusca('experiencia_estabelecimento', 'pt-BR', 'Restaurante', 'restaurante')).toBe('Restaurante');
     expect(rotuloTipoEntidadeBusca('experiencia_estabelecimento', 'pt-BR', 'Outros e não identificados', 'outros')).toBe('Experiência');
   });
+
+  it('regressão rework AC-O3: cidade «Paris» (match exato) vence paróquias «... Parish» (estado com match parcial)', () => {
+    const parishes = ['Saint John', 'Saint Mary', 'Saint Paul', 'Saint Peter', 'Saint Philip'].map((n, i) =>
+      item('par' + i, n + ' Parish', 'estado', { _classificado: true }),
+    );
+    const out = ordenarPorRelevanciaBusca(
+      [...parishes, item('rest', 'Restaurante Paris', 'experiencia_estabelecimento', { _classificado: true }), item('paris', 'Paris', 'cidade', { _classificado: true })],
+      'Paris',
+    );
+    expect(out[0].id).toBe('paris');
+    expect(out.slice(1, 6).map((x) => x.entityType)).toEqual(Array(5).fill('estado'));
+    expect(out[6].id).toBe('rest');
+  });
+
+  it('regressão rework: «São Paulo» estado e cidade ambos exatos mantêm Estado antes de Cidade; «Brasil» país primeiro', () => {
+    const sp = ordenarPorRelevanciaBusca(
+      [item('c', 'São Paulo', 'cidade', { _classificado: true }), item('x', 'Estado de São Paulo Norte', 'estado', { _classificado: true }), item('e', 'São Paulo', 'estado', { _classificado: true })],
+      'sao paulo',
+    );
+    expect(sp.map((x) => x.id)).toEqual(['e', 'c', 'x']);
+    const br = ordenarPorRelevanciaBusca(
+      [item('ci', 'Brasilia', 'cidade', { _classificado: true }), item('br', 'Brasil', 'pais', { _classificado: true })],
+      'Brasil',
+    );
+    expect(br[0].id).toBe('br');
+  });
 });
