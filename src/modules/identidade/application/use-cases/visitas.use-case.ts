@@ -78,9 +78,19 @@ export class VisitasUseCase {
   }
 
   async sincronizarViagensEncerradas(userId: string): Promise<void> {
+    await this.visitas.limparVisitasOrfasDoUsuario?.(userId);
     const ids = await this.visitas.viagensEncerradasDoUsuario(userId);
     for (const tripId of ids) {
       await this.registrarDaViagem(tripId);
+    }
+  }
+
+  /** KAN-407: reconcilia o mapa quando uma viagem é editada, excluída ou tem participantes removidos. */
+  async reconciliarViagem(tripId: string): Promise<void> {
+    const afetados = (await this.visitas.removerVisitasDaViagem?.(tripId)) ?? [];
+    await this.registrarDaViagem(tripId);
+    for (const userId of afetados) {
+      await this.sincronizarViagensEncerradas(userId);
     }
   }
 

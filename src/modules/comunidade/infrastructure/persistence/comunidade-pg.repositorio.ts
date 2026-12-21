@@ -139,7 +139,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
                 JOIN travel.trip_destinations dest ON dest.city_id = lugar.city_id
                 JOIN travel.trips viagem ON viagem.id = dest.trip_id AND viagem.deleted_at IS NULL AND viagem.is_active
                 JOIN travel.trip_participants pessoa
-                  ON pessoa.trip_id = viagem.id AND pessoa.user_id = $1 AND pessoa.removed_at IS NULL
+                  ON pessoa.trip_id = viagem.id AND pessoa.user_id = $1 AND pessoa.joined_at IS NOT NULL AND pessoa.removed_at IS NULL
                 WHERE marca.post_id = p.id
                   AND (
                     viagem.end_date IS NULL AND (viagem.start_date IS NULL OR viagem.start_date >= CURRENT_DATE)
@@ -313,7 +313,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
                  t.owner_user_id = $1
                  OR EXISTS (
                    SELECT 1 FROM travel.trip_participants part
-                   WHERE part.trip_id = t.id AND part.user_id = $1 AND part.removed_at IS NULL
+                   WHERE part.trip_id = t.id AND part.user_id = $1 AND part.joined_at IS NOT NULL AND part.removed_at IS NULL
                  )
                )
              UNION ALL
@@ -327,7 +327,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
                  t.owner_user_id = $1
                  OR EXISTS (
                    SELECT 1 FROM travel.trip_participants part
-                   WHERE part.trip_id = t.id AND part.user_id = $1 AND part.removed_at IS NULL
+                   WHERE part.trip_id = t.id AND part.user_id = $1 AND part.joined_at IS NOT NULL AND part.removed_at IS NULL
                  )
                )
              UNION ALL
@@ -359,7 +359,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
                  t.owner_user_id = $1
                  OR EXISTS (
                    SELECT 1 FROM travel.trip_participants part
-                   WHERE part.trip_id = t.id AND part.user_id = $1 AND part.removed_at IS NULL
+                   WHERE part.trip_id = t.id AND part.user_id = $1 AND part.joined_at IS NOT NULL AND part.removed_at IS NULL
                  )
                )
              UNION ALL

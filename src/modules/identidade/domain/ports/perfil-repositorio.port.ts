@@ -52,5 +52,5 @@ export interface PerfilRepositorio {
   bloqueioEntre(espectadorId: string, perfilUserId: string): Promise<'nenhum' | 'bloqueei' | 'bloqueou'>;
   jornada(userId: string): Promise<JornadaDoPerfil>;
   /** KAN-383. Jornada pública: apenas viagens encerradas, agrupada por país/continente. */
-  jornadaPublica(userId: string, locale: string): Promise<JornadaPublica>;
+  jornadaPublica(userId: string, locale: string, opcoes?: { apenasPublicas?: boolean }): Promise<JornadaPublica>;
 }

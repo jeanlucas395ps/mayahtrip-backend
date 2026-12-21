@@ -57,4 +57,8 @@ export interface VisitaRepositorio {
   removerPais(userId: string, paisId: string): Promise<'removido' | 'ausente' | 'viagem'>;
   removerCidade(userId: string, cidadeId: string): Promise<'removido' | 'ausente' | 'viagem'>;
   viagem(tripId: string): Promise<ViagemParaMapa | null>;
+  /** KAN-407: remove visitas com visit_source='trip' cuja viagem foi excluída, inativada, reaberta ou perdeu o destino. */
+  limparVisitasOrfasDoUsuario?(userId: string): Promise<void>;
+  /** KAN-407: remove visitas com visit_source='trip' vinculadas a uma viagem específica e retorna os userIds afetados. */
+  removerVisitasDaViagem?(tripId: string): Promise<string[]>;
 }
