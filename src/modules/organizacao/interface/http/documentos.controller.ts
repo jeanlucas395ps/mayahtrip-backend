@@ -66,7 +66,7 @@ export class DocumentosController {
     if (arquivo === 'ausente') throw new HttpException({ message: 'Viagem não encontrada.' }, HttpStatus.NOT_FOUND);
     if (arquivo === 'proibido') throw new HttpException({ message: 'Você não vê os documentos desta viagem.' }, HttpStatus.FORBIDDEN);
     if (typeof arquivo === 'string') throw new HttpException({ message: 'Documento não encontrado.' }, HttpStatus.NOT_FOUND);
-    return new StreamableFile(arquivo.bytes, { type: arquivo.mime });
+    return new StreamableFile(arquivo.bytes, { type: arquivo.mime, disposition: 'attachment' });
   }
 
   @Delete('documents/:documentId')

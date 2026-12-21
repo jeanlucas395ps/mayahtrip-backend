@@ -1,4 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpException, HttpStatus, Inject, Param, Patch, Post, Query, Req, UseGuards, ValidationPipe } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { ApiTags } from '@nestjs/swagger';
 import { AdministradoresUseCase, AdministradorAusenteError, AdministradorUnicoError, EmailDeAdministradorEmUsoError } from '../../../application/administradores.use-case';
 import { FiltroInvalidoError, UsuarioAusenteError, UsuarioExcluidoError, UsuariosUseCase } from '../../../application/usuarios.use-case';
@@ -21,6 +22,7 @@ export class AdminController {
 
   @Post('sign-in')
   @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   async entrar(@Req() request: RequestComAdmin, @Body(corpo(EntrarAdminDto)) dto: EntrarAdminDto): Promise<{ accessToken: string }> {
     const accessToken = await this.sessoes.entrar(dto.email, dto.senha, ipDe(request));
     if (!accessToken) throw new HttpException({ message: 'Não foi possível entrar.' }, HttpStatus.UNAUTHORIZED);

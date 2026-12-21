@@ -7,6 +7,15 @@ import { exceptionFactoryComEscopo } from './identidade-exception-factory';
 import { VERSAO_API } from './versao';
 export { VERSAO_API, VERSAO_URI } from './versao';
 
+function middlewareHeadersSeguranca(_req: Request, res: Response, next: NextFunction): void {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  next();
+}
+
 /** Limiar ≈ 1 KB: respostas menores não pagam compressão. */
 const LIMIAR_COMPRESSAO_BYTES = 1024;
 
@@ -26,6 +35,7 @@ export function prepararAplicacao(app: INestApplication): void {
 
   const qualquer = app as unknown as { use?: (...args: unknown[]) => unknown };
   if (typeof qualquer.use === 'function') {
+    qualquer.use(middlewareHeadersSeguranca);
     qualquer.use(compression({ threshold: LIMIAR_COMPRESSAO_BYTES }));
     qualquer.use(middlewareCachePublico);
     qualquer.use((req: Request, _res: Response, next: NextFunction) => {

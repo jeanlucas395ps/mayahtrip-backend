@@ -14,6 +14,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
+import { Throttle } from '@nestjs/throttler';
 import { Request } from 'express';
 import { NotificacaoUseCase } from '../../../../notificacao/application/notificacao.use-case';
 import { ConfirmarContaUseCase, ReenviarCodigoUseCase } from '../../../application/use-cases/confirmar-conta.use-case';
@@ -80,6 +81,7 @@ export class AuthController {
 
   @Get('email-availability')
   @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 15, ttl: 60_000 } })
   async emailDisponivel(
     @Query(new ValidationPipe({ expectedType: VerificarEmailQueryDto, transform: true, whitelist: true }))
     query: VerificarEmailQueryDto,
@@ -89,6 +91,7 @@ export class AuthController {
 
   @Get('username-availability')
   @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 15, ttl: 60_000 } })
   async usernameDisponivel(
     @Query(new ValidationPipe({ expectedType: VerificarUsernameQueryDto, transform: true, whitelist: true }))
     query: VerificarUsernameQueryDto,
@@ -105,6 +108,7 @@ export class AuthController {
 
   @Post('sign-up')
   @HttpCode(HttpStatus.ACCEPTED)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   async criar(
     @Body(corpo(CriarContaDto))
     dto: CriarContaDto,
@@ -131,6 +135,7 @@ export class AuthController {
 
   @Post('confirm')
   @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   async confirmar(@Body(corpo(ConfirmarContaDto)) dto: ConfirmarContaDto): Promise<{ mensagem: string }> {
     const locale = localeDe(dto.idioma);
     const resultado = await this.confirmarConta.executar(dto.email, dto.codigo);
@@ -162,6 +167,7 @@ export class AuthController {
 
   @Post('resend-code')
   @HttpCode(HttpStatus.ACCEPTED)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   async reenviar(@Body(corpo(ReenviarCodigoDto)) dto: ReenviarCodigoDto): Promise<{ mensagem: string; codigoDev?: string }> {
     const locale = localeDe(dto.idioma);
     const resultado = await this.reenviarCodigo.executar(dto.email, locale);
@@ -175,6 +181,7 @@ export class AuthController {
 
   @Post('sign-in')
   @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   async entrar(@Body(corpo(EntrarComSenhaDto)) dto: EntrarComSenhaDto): Promise<ParDeTokens> {
     const resultado = await this.entrarComSenha.executar(dto.email, dto.senha, dto.manterConectado !== false);
     if (resultado.tipo === 'recusado') {
@@ -260,6 +267,7 @@ export class AuthController {
 
   @Post('forgot-password')
   @HttpCode(HttpStatus.ACCEPTED)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   async esqueci(@Body(corpo(PedirSenhaDto)) dto: PedirSenhaDto): Promise<{ mensagem: string; codigoDev?: string }> {
     const locale = localeDe(dto.idioma);
     const resultado = await this.pedirSenha.executar(dto.email, locale);
@@ -285,6 +293,7 @@ export class AuthController {
 
   @Post('forgot-password/confirm')
   @HttpCode(HttpStatus.NO_CONTENT)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   async conferirCodigo(@Body(corpo(ConfirmarContaDto)) dto: ConfirmarContaDto): Promise<void> {
     const resultado = await this.conferirSenha.executar(dto.email, dto.codigo);
     if (resultado.tipo !== 'aceito') {

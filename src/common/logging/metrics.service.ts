@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { Counter, Histogram, Registry } from '@prometheus-io/client';
+import { Counter, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
 
 /**
  * DEVELOPMENT.md §11: métrica do próprio processo exposta para o
@@ -8,6 +8,10 @@ import { Counter, Histogram, Registry } from '@prometheus-io/client';
 @Injectable()
 export class MetricsService {
   readonly registry = new Registry();
+
+  constructor() {
+    collectDefaultMetrics({ register: this.registry });
+  }
 
   readonly httpRequestDuration = new Histogram({
     name: 'http_request_duration_seconds',

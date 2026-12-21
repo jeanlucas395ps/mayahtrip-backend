@@ -176,6 +176,14 @@ fi
 
 a2enmod proxy proxy_http headers rewrite >/dev/null
 
+# KAN-91: fechar portas internas expostas à internet.
+if command -v ufw >/dev/null 2>&1; then
+  ufw --force deny in 3000/tcp 2>/dev/null || true
+  ufw --force deny in 9090/tcp 2>/dev/null || true
+  ufw --force deny in 3306/tcp 2>/dev/null || true
+  echo "UFW: portas 3000, 9090 e 3306 bloqueadas"
+fi
+
 # KAN-104: o PM2 passa a arrancar no boot como deploy (pm2-root fica desativado).
 if id deploy >/dev/null 2>&1; then
   pm2 startup systemd -u deploy --hp /home/deploy >/dev/null 2>&1 || true
@@ -238,7 +246,6 @@ repl = {
   "DB_USERNAME": "mayahtrip",
   "DB_PASSWORD": "mayahtrip",
   "DB_NAME": "mayahtrip",
-  "REDIS_URL": "redis://mayahtrip:M%40yahtr1pRed1s@127.0.0.1:6379",
   "PANEL_ORIGIN": "https://web.mayahtrip.com,https://admin-painel.mayahtrip.com,https://painel.mayahtrip.com",
   "CORS_ALLOWED_ORIGINS": "https://web.mayahtrip.com,https://admin-painel.mayahtrip.com,https://painel.mayahtrip.com",
   "KAFKA_BROKERS": "127.0.0.1:9092",
@@ -268,7 +275,6 @@ grep -q '^DB_HOST=' .env && sed -i 's/^DB_HOST=.*/DB_HOST=127.0.0.1/' .env || ec
 grep -q '^DB_NAME=' .env && sed -i 's/^DB_NAME=.*/DB_NAME=mayahtrip/' .env || echo 'DB_NAME=mayahtrip' >> .env
 grep -q '^DB_USERNAME=' .env && sed -i 's/^DB_USERNAME=.*/DB_USERNAME=mayahtrip/' .env || echo 'DB_USERNAME=mayahtrip' >> .env
 grep -q '^DB_PASSWORD=' .env && sed -i 's/^DB_PASSWORD=.*/DB_PASSWORD=mayahtrip/' .env || echo 'DB_PASSWORD=mayahtrip' >> .env
-grep -q '^REDIS_URL=' .env && sed -i 's|^REDIS_URL=.*|REDIS_URL=redis://mayahtrip:M%40yahtr1pRed1s@127.0.0.1:6379|' .env || echo 'REDIS_URL=redis://mayahtrip:M%40yahtr1pRed1s@127.0.0.1:6379' >> .env
 grep -q '^KAFKA_BROKERS=' .env && sed -i 's|^KAFKA_BROKERS=.*|KAFKA_BROKERS=127.0.0.1:9092|' .env || echo 'KAFKA_BROKERS=127.0.0.1:9092' >> .env
 grep -q '^KAFKA_CLIENT_ID=' .env && sed -i 's|^KAFKA_CLIENT_ID=.*|KAFKA_CLIENT_ID=mayahtrip-api|' .env || echo 'KAFKA_CLIENT_ID=mayahtrip-api' >> .env
 grep -q '^KAFKA_GROUP_ID=' .env && sed -i 's|^KAFKA_GROUP_ID=.*|KAFKA_GROUP_ID=mayahtrip-notification|' .env || echo 'KAFKA_GROUP_ID=mayahtrip-notification' >> .env
