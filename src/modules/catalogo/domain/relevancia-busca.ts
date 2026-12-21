@@ -280,6 +280,14 @@ export function ordenarPorRelevanciaBusca<T extends ItemOrdenavelBusca>(
       }
     }
 
+    if (temGeoExato) {
+      // KAN-408 (rework): entidade geográfica com match exato vence entidades de tier superior
+      // com match parcial (ex.: cidade «Paris» antes de «Saint John Parish»). Entre exatos, a hierarquia se mantém.
+      const aGeoExato = a.tierBase <= 3 && a.nomeNorm === queryNorm ? 0 : 1;
+      const bGeoExato = b.tierBase <= 3 && b.nomeNorm === queryNorm ? 0 : 1;
+      if (aGeoExato !== bGeoExato) return aGeoExato - bGeoExato;
+    }
+
     if (a.tierEfetivo !== b.tierEfetivo) return a.tierEfetivo - b.tierEfetivo;
     if (a.matchRank !== b.matchRank) return a.matchRank - b.matchRank;
     if (Math.abs(b.popularidade - a.popularidade) > 0.0001) return b.popularidade - a.popularidade;
