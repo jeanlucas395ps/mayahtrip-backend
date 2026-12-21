@@ -11,5 +11,6 @@ import { GeografiaController } from './interface/http/geografia.controller';
   imports: [IdentidadeModule, MidiaModule, CatalogoModule],
   controllers: [GeografiaController],
   providers: [GeografiaUseCase, { provide: GEOGRAFIA, useClass: GeografiaPgRepositorio }],
+  exports: [GEOGRAFIA, GeografiaUseCase],
 })
 export class GeografiaModule {}
