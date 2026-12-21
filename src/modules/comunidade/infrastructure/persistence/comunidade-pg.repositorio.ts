@@ -55,6 +55,9 @@ ${comSilencio ? FILTRO_SILENCIO : ""}      AND (
 
 const VISIVEL = visivelPara(true);
 
+/** KAN-427: o feed logado não devolve o post do próprio leitor. Perfil e leitura por id continuam com VISIVEL. */
+const SEM_POST_PROPRIO = `AND p.user_id <> $1`;
+
 /** Grade do perfil de outra pessoa: bloqueio e privacidade valem; silêncio não. */
 const VISIVEL_NO_PERFIL = visivelPara(false);
 
@@ -128,7 +131,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
     }
     const extra =
       aba === 'seguindo'
-        ? `AND (p.user_id = $1 OR EXISTS (SELECT 1 FROM community.user_follows segue WHERE segue.follower_user_id = $1 AND segue.followed_user_id = p.user_id))`
+        ? `AND EXISTS (SELECT 1 FROM community.user_follows segue WHERE segue.follower_user_id = $1 AND segue.followed_user_id = p.user_id)`
         : aba === 'salvos'
           ? `AND EXISTS (SELECT 1 FROM community.saved_posts salvo WHERE salvo.user_id = $1 AND salvo.post_id = p.id)`
           : aba === 'proximas-viagens'
@@ -147,7 +150,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
                   )
               )`
             : '';
-    return this.listar(`WHERE ${VISIVEL} ${extra} ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`, [userId, pageSize, offset]);
+    return this.listar(`WHERE ${VISIVEL} ${SEM_POST_PROPRIO} ${extra} ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`, [userId, pageSize, offset]);
   }
 
   /** KAN-324: posts publicados do próprio autor, do mais novo ao mais antigo. */
@@ -263,7 +266,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
             [limit, offset],
           )
         : await this.listar(
-            `WHERE ${VISIVEL} AND ${score} > 0
+            `WHERE ${VISIVEL} ${SEM_POST_PROPRIO} AND ${score} > 0
              ORDER BY ${score} DESC, p.updated_at DESC, p.created_at DESC
              LIMIT $2 OFFSET $3`,
             [userId, limit, offset],
@@ -284,7 +287,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
     const linhas = await this.dados.query<{ ok: number }[]>(
       `SELECT 1 AS ok FROM community.posts p
        JOIN identity.user_profiles perfil ON perfil.user_id = p.user_id
-       WHERE ${VISIVEL} AND ${score} > 0
+       WHERE ${VISIVEL} ${SEM_POST_PROPRIO} AND ${score} > 0
        LIMIT 1`,
       [userId],
     );
@@ -297,7 +300,7 @@ export class ComunidadePgRepositorio implements ComunidadeRepositorio {
    */
   private async feedParaVoce(userId: string, limit: number, offset: number): Promise<PublicacaoLida[]> {
     return this.listar(
-      `WHERE ${VISIVEL}
+      `WHERE ${VISIVEL} ${SEM_POST_PROPRIO}
        ORDER BY (
          COALESCE((
            SELECT sum(sinal.peso)
