@@ -59,6 +59,7 @@ import {
 import { cidadeLongeDosDestinos, comTimeout } from '../domain/resolucao-lugar';
 import { completarComCatalogoDaCidade, restringirACidadeDoDia, type LugarDoCatalogo } from '../domain/cidade-planejada-dia';
 import { agendarAtividadesDoDia } from '../domain/agendador-dia';
+import { chaveCanonicaLugar, garantirRefeicoesDoDia, idsDeParadasDuplicadas } from '../domain/refeicoes-e-deduplicacao';
 import {
   aplicarRegraUltimoDia,
   aplicarTransferDeTrocaNoDia,
@@ -659,6 +660,7 @@ export class GeracaoProgressivaService {
       const cacheLonge = new Map<string, EstadoCidade>();
       const previous: ResumoDiaAnterior[] = [];
       const titulosAnteriores: string[] = [];
+      const chavesCanonicaUsadas = new Set<string>();
       let tokensEntrada = 0;
       let tokensSaida = 0;
       const diasFalhos: number[] = [];
@@ -755,6 +757,7 @@ export class GeracaoProgressivaService {
             .map((item) => validarAtividade(item, planejada || lido.city || cityAtualOuPadrao(cidadeAtual, cityFallback)))
             .filter((item): item is AtividadeValida => !!item);
           atividades = filtrarTitulosRepetidos(atividades, titulosAnteriores);
+          atividades = atividades.filter((a) => a.transition || !chavesCanonicaUsadas.has(chaveCanonicaLugar(a.title)));
           const cidadeDoDia = planejada || lido.city || cityAtualOuPadrao(cidadeAtual, cityFallback);
           // KAN-189: cidade coerente, transição só quando a cidade muda, horários sem sobreposição.
           const normalizar = async (listaBruta: AtividadeValida[]) => {
@@ -949,6 +952,27 @@ export class GeracaoProgressivaService {
         let transferDoDia: EstimativaTransfer | null = null;
         if (!codigoDoDia) {
           if (temPlanejamentoExplicito) {
+            // KAN-334: 1 almoço + 1 jantar por dia (exceto jantar no último dia até 15:00) e cafés/docerias como lanche
+            const cidadeRef = planejada || cidadeAtual || cityFallback;
+            const ultimoDiaAte15h = dayNumber === dias.length && dias.length >= 2;
+            const tetoDia = tetoParadasPorDia(normalizarRitmo(contexto.pace));
+            const comRefeicoes = garantirRefeicoesDoDia(atividades, {
+              cidadeDoDia: cidadeRef,
+              ultimoDiaAte15h,
+              chavesUsadas: chavesCanonicaUsadas,
+            });
+            // Mantém o teto do ritmo sem perder as refeições garantidas
+            const transicoesRef = comRefeicoes.filter((a) => a.transition);
+            const reaisRef = comRefeicoes.filter((a) => !a.transition);
+            const reaisLimitadas =
+              reaisRef.length > tetoDia
+                ? [
+                    ...reaisRef.filter((a) => a.style === 'alimentacao'),
+                    ...reaisRef.filter((a) => a.style !== 'alimentacao'),
+                  ].slice(0, tetoDia)
+                : reaisRef;
+            atividades = [...transicoesRef, ...reaisLimitadas];
+
             // KAN-333: agendamento sequencial dinâmico com duração realista, deslocamento e luz do dia (pôr do sol)
             const coordDia = planejada ? coordsDestinos.find((c) => mesmaCidade(c.name, planejada)) : null;
             atividades = agendarAtividadesDoDia(atividades, {
@@ -1011,6 +1035,7 @@ export class GeracaoProgressivaService {
         const titulos = atividades.map((a) => a.title);
         previous.push({ dayNumber, titles: titulos, city: cidadeAtual });
         titulosAnteriores.push(...titulos);
+        for (const a of atividades) { if (!a.transition) chavesCanonicaUsadas.add(chaveCanonicaLugar(a.title)); }
       }
 
       // KAN-194 (QA 10538): todos os dias falharam (ex.: OpenAI fora do ar). O «Dia livre» de fallback só serve
@@ -1039,6 +1064,7 @@ export class GeracaoProgressivaService {
       } else {
         try {
           await this.resolucao.resolverDoRoteiro(itineraryId);
+          await this.deduplicarLugaresDoRoteiro(itineraryId);
         } catch (erro) {
           this.log.warn(`Resolução de lugares ${jobId}: ${erro instanceof Error ? erro.message : String(erro)}`);
         }
@@ -1268,6 +1294,27 @@ export class GeracaoProgressivaService {
       if (iguais.length > 0 && cidadeLongeDosDestinos(iguais, [destino])) fora.push(a);
     }
     return fora;
+  }
+
+  /** KAN-334 AC-O2: remove paradas duplicadas pelo mesmo place_id ou google_place_id após a resolução. */
+  private async deduplicarLugaresDoRoteiro(itineraryId: string): Promise<void> {
+    try {
+      const linhas = await this.dados.query<
+        { id: string; place_id: string | null; google_place_id: string | null; title: string | null; kind: string | null }[]
+      >(
+        'SELECT s.id, s.place_id, p.google_place_id, s.title, s.kind FROM itinerary.itinerary_stops s JOIN itinerary.itinerary_days d ON d.id = s.itinerary_day_id LEFT JOIN catalog.places p ON p.id = s.place_id WHERE d.itinerary_id = $1 AND s.deleted_at IS NULL ORDER BY d.day_number, s.sort_order, s.id',
+        [itineraryId],
+      );
+      const duplicadas = idsDeParadasDuplicadas(linhas ?? []);
+      if (duplicadas.length === 0) return;
+      await this.dados.query(
+        'DELETE FROM itinerary.itinerary_transfers WHERE from_stop_id = ANY($1::uuid[]) OR to_stop_id = ANY($1::uuid[])',
+        [duplicadas],
+      );
+      await this.dados.query('DELETE FROM itinerary.itinerary_stops WHERE id = ANY($1::uuid[])', [duplicadas]);
+    } catch (erro) {
+      this.log.warn('Deduplicação de lugares ' + itineraryId + ': ' + (erro instanceof Error ? erro.message : String(erro)));
+    }
   }
 
   /** Remove paradas e deslocamentos do roteiro (os dias ficam, com o generation_error de cada um). */
