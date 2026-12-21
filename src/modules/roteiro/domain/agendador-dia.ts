@@ -52,7 +52,7 @@ export function calcularPorDoSolMinutos(dateIso?: string | null, lat?: number | 
   const latRad = latitude * rad;
   const cosH = Math.max(-0.98, Math.min(0.98, -Math.tan(latRad) * Math.tan(decl)));
   const halfDayHours = (Math.acos(cosH) / rad) / 15;
-  const sunsetHours = 12.4 + halfDayHours;
+  const sunsetHours = 12.6 + halfDayHours;
   const sunsetMin = Math.round(sunsetHours * 60);
   return Math.max(16 * 60, Math.min(21 * 60 + 30, sunsetMin));
 }

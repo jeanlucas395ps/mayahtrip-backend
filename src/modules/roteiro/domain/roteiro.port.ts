@@ -69,6 +69,8 @@ export interface ParadaLida {
   placeCategory?: string | null;
   /** KAN-367: id da mídia de capa do lugar; evita N+1 do app. */
   placeCoverMediaId?: string | null;
+  /** KAN-333 AC-O2: horários de funcionamento do lugar no catálogo (por dia da semana). */
+  openingHours?: { weekday: number; open: string | null; close: string | null; closed: boolean }[] | null;
 }
 
 export interface DeslocamentoLido {

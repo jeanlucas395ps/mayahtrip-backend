@@ -58,6 +58,7 @@ import {
 } from '../domain/normalizacao-dia';
 import { cidadeLongeDosDestinos, comTimeout } from '../domain/resolucao-lugar';
 import { completarComCatalogoDaCidade, restringirACidadeDoDia, type LugarDoCatalogo } from '../domain/cidade-planejada-dia';
+import { agendarAtividadesDoDia } from '../domain/agendador-dia';
 import {
   aplicarRegraUltimoDia,
   aplicarTransferDeTrocaNoDia,
@@ -947,6 +948,14 @@ export class GeracaoProgressivaService {
 
         let transferDoDia: EstimativaTransfer | null = null;
         if (!codigoDoDia) {
+          if (temPlanejamentoExplicito) {
+            // KAN-333: agendamento sequencial dinâmico com duração realista, deslocamento e luz do dia (pôr do sol)
+            const coordDia = planejada ? coordsDestinos.find((c) => mesmaCidade(c.name, planejada)) : null;
+            atividades = agendarAtividadesDoDia(atividades, {
+              date: dia.date,
+              lat: coordDia?.lat ?? null,
+            });
+          }
           if (contexto.trip.destinations.length <= 1 && temPlanejamentoExplicito) {
             // KAN-332 AC-O4: viagem de 1 cidade com dias planejados não cria nenhum transfer
             atividades = removerTransicoesDoDia(atividades);
